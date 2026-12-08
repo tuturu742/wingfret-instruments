@@ -1,6 +1,6 @@
 # Wingfret Guitars: implementation plan
 
-Companion to `wingfret-architecture.md` (revision 7). The architecture says *what* to build; this file says
+Companion to `architecture.md` (revision 7). The architecture says *what* to build; this file says
 *in what order*, what each step delivers, how it is checked, and which design points need attention before
 code is written.
 
