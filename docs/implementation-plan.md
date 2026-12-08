@@ -1,0 +1,195 @@
+# Wingfret Guitars: implementation plan
+
+Companion to `wingfret-architecture.md` (revision 7). The architecture says *what* to build; this file says
+*in what order*, what each step delivers, how it is checked, and which design points need attention before
+code is written.
+
+Status: draft, written 2026-12-08, before any code.
+
+## 1. Review of the architecture
+
+The design is solid and has already absorbed the hard lessons (length vs tension split, coupling inside the
+per-sample loop, one note per string, fixed parameter layout, real-time capacity). The points below are
+refinements and risks to settle while building, not reasons to change direction.
+
+### 1.1 DSP points to settle in M0/M1
+
+1. **Fractional delay under modulation.** Bends, vibrato, whammy and slides change the delay length every
+   sample. A Thiran allpass produces transients when its coefficient moves quickly. Plan: Lagrange
+   (3rd order) interpolation for the modulated read, and include its magnitude loss in the loop-filter
+   tuning compensation. Keep Thiran as an option for static notes and compare in the pitch tests.
+2. **Pitch reference for stiff strings.** With dispersion, partials follow `f_n = n·f0·sqrt(1 + B·n²)`.
+   The pitch test fits `f0` and `B` to the measured partials (least squares) and compares `f0` to the
+   target within ±1 cent. Low bass notes have weak fundamentals, so the fit uses partials 2..N.
+3. **Bridge junction.** The bridge is a junction where all strings meet a shared admittance. To keep it
+   passive, it is written as a scattering junction solved in closed form each sample (linear, so no
+   iteration), not as a one-sample-delayed feedback (which can add energy). M0 uses the same junction
+   code with a rigid (infinite-impedance) bridge, so M3 only swaps the admittance filter.
+4. **Collision (slap, fret buzz) in a waveguide.** A waveguide only knows displacement at chosen points.
+   Collision is evaluated at a small fixed set of contact points (frets just above the stop, the end of
+   the fingerboard for slap), with local oversampling. This is the biggest realism risk in the design
+   (already listed in section 13). If it does not sound right by M5, fall back to a short local
+   finite-difference segment near the contact region, behind the same `StringBank` interface.
+5. **Capacity numbers (worked out).** Lowest note: 5-string bass low B (30.87 Hz), minus a 24-semitone
+   whammy dive = 7.72 Hz. At 192 kHz the loop is about 24 900 samples (about 12 450 per rail), plus margin.
+   Round to 16 384 samples per rail, 12 strings + 12 tail voices: about 3 MB of `f32`. Trivial; no reason
+   to size per instrument. Highest supported sample rate: 192 kHz.
+6. **Humaniser seed when the transport is stopped.** Song position does not advance while stopped
+   (playing live). Fall back to a running per-instance note counter in that case; reproducibility is only
+   promised during playback.
+
+### 1.2 Plugin and GUI points
+
+1. **Framework.** nih-plug is in maintenance mode and points to community forks. The successor
+   **nice-plug** (RustAudio, on Codeberg and crates.io, ISC licence, CLAP + VST3) is the default choice;
+   confirm release activity when M1 starts. All framework code stays in `wingfret-plugin`.
+2. **Vector assets in egui.** egui does not draw SVG paths on its own. Plan: parse body and headstock
+   SVGs with `usvg` at load time and rasterise with `resvg` into a texture whenever the GUI scale changes
+   (cheap, rare). The code-drawn fretboard, strings and pickups are drawn directly with egui shapes.
+3. **Linux windowing.** baseview (used by the nih-plug family) uses X11; under Wayland the window goes
+   through XWayland. That is the normal case for Linux plugins today; test in at least two hosts.
+4. **Repository layout.** The workspace sits at the repository root (not in a `wingfret/` subfolder).
+   The architecture file moves to `docs/architecture.md`.
+
+### 1.3 Gaps the architecture does not cover yet
+
+- **Reference test material.** Listening checks need a fixed set of MIDI clips (single notes, chords,
+  riffs, bass lines, strums) stored in the repo, rendered by the CLI at each milestone.
+- **Output level target.** Still open (8.7). NAM and TONE3000 captures record an input calibration level;
+  pick the default DI peak level from what they expect, during M1.
+- **Event script format** for the CLI renderer: plain TOML or RON describing timed performance events,
+  plus a MIDI-file input so the same clips work in the CLI and in a DAW.
+
+### 1.4 Concept art notes
+
+- The concepts match section 15.1: Wren (one short horn, feather scallops), Kestrel (swept falcon wing on
+  the treble side), Noctule (broad bat wing, level scalloped edge), Tawny (broad owl wing, dense fringe),
+  Vesper (swept bat wing, slanted trailing edge, three scallops).
+- The Noctule concept shows 6 saddles and a straight neck. That is fine: bridge, saddles and fanned frets
+  are drawn by code from the instrument file.
+- Noctule and Vesper share horn shapes on purpose; their body outlines must stay clearly different when
+  redrawn as vectors (M6).
+
+## 2. Working method
+
+- Every milestone ends with: tests green in CI, a set of reference renders (WAV) for listening, and a short
+  written note of what changed in the sound.
+- Work is split into small pull requests, one topic each. Sound-changing PRs include before/after renders.
+- Metrics, not golden audio, gate CI (pitch, decay times, energy, level, CPU). Listening is for judgement.
+- Real-time safety is enforced by test (an allocator that panics on the audio thread) from M1.
+
+## 3. Milestones
+
+Each milestone lists deliverables, then the checks that must pass.
+
+### Phase 0: repository bootstrap (small, first)
+
+- Git repo, GitHub remote, licence (GPLv3), README, `.gitignore`, `rust-toolchain.toml` (stable),
+  `rustfmt.toml`, Cargo workspace with the five crates as empty skeletons.
+- Move architecture into `docs/`; keep `design/concepts/`.
+- GitHub Actions: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` on Linux.
+- `CLAUDE.md` / `AGENTS.md` with the project rules (real-time safety, units, crate dependency direction).
+
+Check: CI green on an empty workspace.
+
+### M0: string engine foundations (CLI only, no plugin)
+
+Deliverables
+1. `wingfret-instrument`: minimal `InstrumentDef` (string count, tuning, scale length per string, gauge,
+   tension, stiffness, loss), TOML loading, validation and clamping, `schema_version`.
+2. `wingfret-core`:
+   - `Capacity` computation (1.1.5) and preallocated buffers.
+   - Fractional delay line (Lagrange 3, Thiran option), loss filter (one-pole/biquad with frequency-dependent
+     decay), dispersion allpass chain.
+   - Bidirectional waveguide string: stop (length) and tension (wave speed) as separate controls, smoothed
+     per sample; excitation at a position in metres; taps in metres; tuning compensation.
+   - `StringBank` trait and `WaveguideBank` (SoA, per-sample loop over all strings) with the bridge junction
+     in the loop (rigid for now).
+   - Denormal flush; NaN/runaway detection per string with reset.
+3. `wingfret-cli`: render an event script (TOML) to WAV; `wingfret-cli pitch` and `decay` analysis tools.
+4. Test instrument: `instruments/test6.toml` (plain 6-string, single scale).
+
+Checks
+- Pitch within ±1 cent across frets 0–24, all strings, 44.1/48/96/192 kHz, with and without dispersion.
+- Bend of +2 semitones lands within ±1 cent; tap/pick positions in metres unchanged during bends.
+- Changing pick position changes the spectrum as predicted (comb notches at the expected harmonics).
+- Capacity test: lowest tuning + deepest dive at 192 kHz fits.
+- Energy never grows with rigid bridge; injected NaN resets only that string.
+
+Listen: plucked single notes and an open chord, rendered straight from string displacement.
+
+### M1: first playable plugin
+
+Deliverables
+1. Magnetic pickup model: taps (single coil, humbucker as two taps), aperture, coil resonance lowpass,
+   selector and coil split, angled pickups (per-string distance).
+2. `instruments/wren.toml` (6-string), full schema for pickups.
+3. Output calibration stage (trim, DI shaping tilt/resonance) and safety limiter. Settle the DI level target.
+4. `wingfret-plugin` on nice-plug: CLAP + VST3, fixed parameter layout (globals + 12 per-string slots),
+   stereo main out (mono duplicated) plus declared per-string aux outs (filled in M6).
+5. Input: keyboard mode with a *naive* string choice (lowest free string that can play the note), MPE
+   (per-note bend/pressure/CC74), MIDI guitar mode (channel per string).
+6. Minimal generic GUI (parameter list) so the plugin is usable; the real GUI comes in M2.
+7. CI: build the plugin bundles, run clap-validator and pluginval; panicking allocator test.
+
+Checks: validators pass; no audio-thread allocation; DI level test; plugin loads in two Linux hosts.
+
+Listen: the plugin played live in a DAW; first renders through NAM.
+
+### M2: performance layer and fretboard
+
+Deliverables: fingering solver (note and chord), scheduler (fixed capacity, cross-block, transport,
+panic), articulation state and keyswitch/CC mapping, palm mute (localized loss), bends, vibrato,
+legato (hammer/pull, stepped and continuous slides), MIDI mapping rules (octave, out-of-range,
+too many notes, pitch wheel modes), reference pitch, code-drawn horizontal fretboard with live fingering
+(lock-free channel), manual fretboard override.
+
+Checks: solver property tests (no impossible stretches, deterministic); scheduler tests; legato does not
+re-excite; palm mute decay metrics.
+
+### M3: realism pass
+
+Deliverables: parametric noises (fret, slide, pick, release, buzz), humaniser (seeded), tail voices and
+crossfade, bridge admittance and coupling (sympathetic ringing), harmonics (natural, pinch, tapped),
+tapping, dead/ghost notes, sustain pedal and idle string damping, versioned plugin state with
+embedded instrument copy.
+
+Checks: coupling energy never grows; retaken string has no click (spectral check); humaniser identical from
+different start points; old state loads.
+
+### M4: strummer
+
+Deliverables: chord detection, chord/voicing library per string count (with muted strings), chucks,
+strum direction/speed/spread/velocity curve, pattern player synced to host tempo, lookahead mode with
+latency reporting.
+
+Checks: strums cross block boundaries correctly; pattern sync across tempo changes and loops.
+
+### M5: basses and extended range
+
+Deliverables: Tawny (4-string bass), Vesper (5-string bass), Kestrel (7), Noctule (9, multiscale),
+slap/pop with collision, fretless with finger termination, multiscale drawing (fanned frets, slanted bridge).
+
+Checks: pitch tests on all instruments and on multiscale; low-end level/sub content checks for basses.
+
+### M6: complete instrument
+
+Deliverables: built-in amp (voicings, gain, 3-band tone, level, oversampled drive) and cabinet with
+built-in responses and user IR loader (partitioned convolution), per-string outputs, piezo output,
+vector wing bodies and headstocks (redrawn from concepts), left-handed view, GUI polish, factory presets.
+Name/trademark check before first public release.
+
+### M7: modal engine
+
+Modal `StringBank` behind the same interface; A/B against the waveguide on the reference clips.
+
+## 4. Suggested first release points
+
+- **0.1 (after M2):** playable 6-string plugin with fingering, bends and palm mute. Enough to judge whether
+  the sound is on the right track before the big realism work.
+- **0.5 (after M4):** guitar with strummer.
+- **1.0 (after M6):** all five instruments, GUI, amp/cab.
+
+## 5. Open questions for the owner
+
+Tracked in the conversation that produced this plan; answers are folded into the architecture as they come.
