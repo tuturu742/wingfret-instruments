@@ -8,6 +8,8 @@ pub mod bridge;
 pub mod capacity;
 pub mod delay;
 pub mod filters;
+pub mod output;
+pub mod pickup;
 pub mod pitch;
 pub mod waveguide;
 

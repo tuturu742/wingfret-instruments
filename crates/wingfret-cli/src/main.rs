@@ -25,6 +25,15 @@ enum Cmd {
     },
     /// Render every script in a directory into an output directory (normalised).
     RenderAll { dir: PathBuf, out: PathBuf },
+    /// Measure CPU use: render a strummed chord on every string through the full engine.
+    Bench {
+        #[arg(long, default_value = "instruments/wren.toml")]
+        instrument: PathBuf,
+        #[arg(long, default_value_t = 48_000.0)]
+        sample_rate: f32,
+        #[arg(long, default_value_t = 20.0)]
+        seconds: f32,
+    },
     /// Estimate the pitch of a single note in a WAV file.
     Pitch {
         wav: PathBuf,
@@ -82,6 +91,44 @@ fn run(cli: Cli) -> Result<(), String> {
                 wav::write_mono(&o, fs, &x).map_err(|e| e.to_string())?;
                 println!("{}", o.display());
             }
+        }
+        Cmd::Bench { instrument, sample_rate, seconds } => {
+            let inst = wingfret_instrument::load(&instrument).map_err(|e| e.to_string())?.def;
+            let n = inst.strings.len();
+            let mut e = wingfret_perform::Engine::new(inst.clone(), sample_rate);
+            let block = 256;
+            let mut buf = vec![0.0f32; block];
+            let total = (seconds * sample_rate) as usize;
+            let strum_every = (sample_rate * 0.5) as usize;
+            let start = std::time::Instant::now();
+            let mut pos = 0;
+            while pos < total {
+                if pos % strum_every < block {
+                    for (s, d) in inst.strings.iter().enumerate().take(n) {
+                        let key = (d.note as u8).saturating_add(((pos / strum_every) % 5) as u8);
+                        e.handle(wingfret_perform::InputEvent::NoteOff {
+                            channel: 0,
+                            key: key.saturating_sub(1),
+                            voice_id: None,
+                        });
+                        let _ = s;
+                        e.handle(wingfret_perform::InputEvent::NoteOn {
+                            channel: 0,
+                            key,
+                            velocity: 0.9,
+                            voice_id: None,
+                        });
+                    }
+                }
+                e.render(&mut buf);
+                pos += block;
+            }
+            let secs = start.elapsed().as_secs_f64();
+            println!(
+                "{n} strings at {sample_rate} Hz: {:.1}x real time ({:.2}% of one core)",
+                seconds as f64 / secs,
+                100.0 * secs / seconds as f64
+            );
         }
         Cmd::Pitch { wav: path, expect, b, start, len, verbose } => {
             let (fs, x) = wav::read_mono(&path).map_err(|e| e.to_string())?;

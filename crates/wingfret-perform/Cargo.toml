@@ -8,6 +8,8 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+wingfret-core.workspace = true
+wingfret-instrument.workspace = true
 
 [lints]
 workspace = true

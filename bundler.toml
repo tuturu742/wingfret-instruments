@@ -1,0 +1,3 @@
+# Plugin bundle names for `cargo xtask bundle <package>`.
+[wingfret-plugin]
+name = "Wingfret Guitars"

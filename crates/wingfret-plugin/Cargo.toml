@@ -7,7 +7,14 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[lib]
+crate-type = ["cdylib", "lib"]
+
 [dependencies]
+wingfret-core.workspace = true
+wingfret-instrument.workspace = true
+wingfret-perform.workspace = true
+nice-plug = { version = "0.4.2", features = ["assert_process_allocs"] }
 
 [lints]
 workspace = true

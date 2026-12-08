@@ -232,6 +232,145 @@ pub fn design_dispersion(
     DispersionDesign { a: 0.5 * (lo + hi), stages }
 }
 
+/// Second-order IIR section (transposed direct form II), RBJ cookbook designs.
+#[derive(Debug, Clone, Copy)]
+pub struct Biquad {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl Default for Biquad {
+    fn default() -> Self {
+        Self { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, z1: 0.0, z2: 0.0 }
+    }
+}
+
+impl Biquad {
+    fn set_raw(&mut self, b: [f64; 3], a: [f64; 3]) {
+        let inv = 1.0 / a[0];
+        self.b0 = (b[0] * inv) as f32;
+        self.b1 = (b[1] * inv) as f32;
+        self.b2 = (b[2] * inv) as f32;
+        self.a1 = (a[1] * inv) as f32;
+        self.a2 = (a[2] * inv) as f32;
+    }
+
+    fn w0(f_hz: f64, fs: f64) -> f64 {
+        2.0 * PI * f_hz.clamp(1.0, 0.45 * fs) / fs
+    }
+
+    /// Resonant lowpass (unity gain at DC).
+    pub fn set_lowpass(&mut self, f_hz: f64, q: f64, fs: f64) {
+        let w = Self::w0(f_hz, fs);
+        let (c, alpha) = (w.cos(), w.sin() / (2.0 * q.max(0.1)));
+        self.set_raw(
+            [(1.0 - c) / 2.0, 1.0 - c, (1.0 - c) / 2.0],
+            [1.0 + alpha, -2.0 * c, 1.0 - alpha],
+        );
+    }
+
+    /// Low shelf with gain `db` below `f_hz` (shelf slope 1).
+    pub fn set_low_shelf(&mut self, f_hz: f64, db: f64, fs: f64) {
+        let a = 10f64.powf(db / 40.0);
+        let w = Self::w0(f_hz, fs);
+        let (c, s) = (w.cos(), w.sin());
+        let alpha = s / 2.0 * 2f64.sqrt();
+        let k = 2.0 * a.sqrt() * alpha;
+        self.set_raw(
+            [
+                a * ((a + 1.0) - (a - 1.0) * c + k),
+                2.0 * a * ((a - 1.0) - (a + 1.0) * c),
+                a * ((a + 1.0) - (a - 1.0) * c - k),
+            ],
+            [
+                (a + 1.0) + (a - 1.0) * c + k,
+                -2.0 * ((a - 1.0) + (a + 1.0) * c),
+                (a + 1.0) + (a - 1.0) * c - k,
+            ],
+        );
+    }
+
+    /// High shelf with gain `db` above `f_hz` (shelf slope 1).
+    pub fn set_high_shelf(&mut self, f_hz: f64, db: f64, fs: f64) {
+        let a = 10f64.powf(db / 40.0);
+        let w = Self::w0(f_hz, fs);
+        let (c, s) = (w.cos(), w.sin());
+        let alpha = s / 2.0 * 2f64.sqrt();
+        let k = 2.0 * a.sqrt() * alpha;
+        self.set_raw(
+            [
+                a * ((a + 1.0) + (a - 1.0) * c + k),
+                -2.0 * a * ((a - 1.0) + (a + 1.0) * c),
+                a * ((a + 1.0) + (a - 1.0) * c - k),
+            ],
+            [
+                (a + 1.0) - (a - 1.0) * c + k,
+                2.0 * ((a - 1.0) - (a + 1.0) * c),
+                (a + 1.0) - (a - 1.0) * c - k,
+            ],
+        );
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+
+    pub fn reset(&mut self) {
+        self.z1 = 0.0;
+        self.z2 = 0.0;
+    }
+
+    /// Magnitude at `f_hz`.
+    pub fn magnitude(&self, f_hz: f64, fs: f64) -> f64 {
+        let w = 2.0 * PI * f_hz / fs;
+        let z1 = num(w);
+        let z2 = num(2.0 * w);
+        let nr = self.b0 as f64 + self.b1 as f64 * z1.0 + self.b2 as f64 * z2.0;
+        let ni = self.b1 as f64 * z1.1 + self.b2 as f64 * z2.1;
+        let dr = 1.0 + self.a1 as f64 * z1.0 + self.a2 as f64 * z2.0;
+        let di = self.a1 as f64 * z1.1 + self.a2 as f64 * z2.1;
+        ((nr * nr + ni * ni) / (dr * dr + di * di)).sqrt()
+    }
+}
+
+fn num(w: f64) -> (f64, f64) {
+    (w.cos(), -w.sin())
+}
+
+/// One-pole lowpass `y += k (x - y)`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OnePole {
+    k: f32,
+    y: f32,
+}
+
+impl OnePole {
+    /// Set the -3 dB frequency.
+    pub fn set_cutoff(&mut self, f_hz: f32, fs: f32) {
+        let f = f_hz.clamp(1.0, 0.49 * fs);
+        self.k = 1.0 - (-2.0 * std::f32::consts::PI * f / fs).exp();
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        self.y += self.k * (x - self.y);
+        self.y
+    }
+
+    pub fn reset(&mut self) {
+        self.y = 0.0;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +386,20 @@ mod tests {
         let wh = 2.0 * PI * LOSS_REF_HIGH_HZ / fs;
         let gh = 10f64.powf(-3.0 / (1.0 * 110.0));
         assert!((c.magnitude(wh) - gh).abs() < 1e-6, "{} vs {gh}", c.magnitude(wh));
+    }
+
+    #[test]
+    fn biquad_designs() {
+        let fs = 48000.0;
+        let mut b = Biquad::default();
+        b.set_lowpass(4000.0, 2.0, fs);
+        assert!((b.magnitude(20.0, fs) - 1.0).abs() < 1e-3);
+        assert!((b.magnitude(4000.0, fs) - 2.0).abs() < 0.05);
+        b.set_high_shelf(1000.0, 6.0, fs);
+        assert!((20.0 * b.magnitude(15000.0, fs).log10() - 6.0).abs() < 0.3);
+        assert!((20.0 * b.magnitude(20.0, fs).log10()).abs() < 0.1);
+        b.set_low_shelf(1000.0, -6.0, fs);
+        assert!((20.0 * b.magnitude(20.0, fs).log10() + 6.0).abs() < 0.3);
     }
 
     #[test]

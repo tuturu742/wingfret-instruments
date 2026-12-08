@@ -33,6 +33,13 @@ impl Capacity {
         }
     }
 
+    /// Standard capacity, raised to cover `sample_rate` if it is above the usual maximum.
+    pub fn for_rate(max_block: usize, sample_rate: f32) -> Self {
+        let mut c = Self::standard(max_block);
+        c.max_sample_rate = c.max_sample_rate.max(sample_rate);
+        c
+    }
+
     /// Lowest frequency any string loop may ever reach.
     pub fn lowest_hz(&self) -> f32 {
         self.min_open_hz * (-self.max_dive_semitones / 12.0).exp2()

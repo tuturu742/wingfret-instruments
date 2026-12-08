@@ -1,0 +1,64 @@
+//! M1 tests on the full engine (performer + bank + pickups + output).
+
+use wingfret_cli::analysis::peak;
+use wingfret_core::output::TARGET_NOTE_PEAK_DBFS;
+use wingfret_core::pickup::Selector;
+use wingfret_instrument::InstrumentDef;
+use wingfret_perform::{Engine, EngineSettings, InputEvent};
+
+fn wren() -> InstrumentDef {
+    wingfret_instrument::parse(include_str!("../../../instruments/wren.toml")).unwrap().def
+}
+
+fn note_peak_db(settings: &EngineSettings, key: u8, velocity: f32) -> f32 {
+    let mut e = Engine::new(wren(), 48_000.0);
+    e.set_settings(settings);
+    e.handle(InputEvent::NoteOn { channel: 0, key, velocity, voice_id: None });
+    let mut buf = vec![0.0f32; 48_000];
+    e.render(&mut buf);
+    20.0 * peak(&buf).log10()
+}
+
+const NOTES: [u8; 6] = [40, 47, 52, 57, 62, 67];
+
+fn median(mut v: Vec<f32>) -> f32 {
+    v.sort_by(f32::total_cmp);
+    v[v.len() / 2]
+}
+
+#[test]
+fn di_level_is_calibrated() {
+    let s = EngineSettings::default();
+    let peaks: Vec<f32> = NOTES.iter().map(|&k| note_peak_db(&s, k, 0.8)).collect();
+    let m = median(peaks.clone());
+    eprintln!("bridge pickup note peaks (dBFS): {peaks:.1?}, median {m:.1}");
+    assert!((m - TARGET_NOTE_PEAK_DBFS).abs() <= 2.0, "median note peak {m:.1} dBFS");
+}
+
+#[test]
+fn neck_pickup_is_within_a_few_db_of_bridge() {
+    let mut s = EngineSettings::default();
+    s.pickups.selector = Selector::Neck;
+    let neck = median(NOTES.iter().map(|&k| note_peak_db(&s, k, 0.8)).collect());
+    s.pickups.selector = Selector::Middle;
+    let both = median(NOTES.iter().map(|&k| note_peak_db(&s, k, 0.8)).collect());
+    eprintln!("neck {neck:.1} dBFS, both {both:.1} dBFS");
+    assert!((neck - TARGET_NOTE_PEAK_DBFS).abs() <= 4.0);
+    assert!((both - TARGET_NOTE_PEAK_DBFS).abs() <= 4.0);
+}
+
+#[test]
+fn full_strum_does_not_clip() {
+    let mut e = Engine::new(wren(), 48_000.0);
+    let mut buf = vec![0.0f32; 480];
+    for (i, k) in [40u8, 47, 52, 56, 59, 64].iter().enumerate() {
+        e.handle(InputEvent::NoteOn { channel: 0, key: *k, velocity: 1.0, voice_id: None });
+        let _ = i;
+        e.render(&mut buf);
+    }
+    let mut tail = vec![0.0f32; 48_000];
+    e.render(&mut tail);
+    let p = 20.0 * peak(&tail).log10();
+    eprintln!("full strum peak {p:.1} dBFS");
+    assert!(p < -2.0, "strum peak {p:.1} dBFS");
+}
