@@ -1,0 +1,169 @@
+# Muted chord stabs: A5 power chord, damped after each hit.
+instrument = "../../instruments/test6.toml"
+tap_m = 0.1
+duration_s = 3.0
+[[events]]
+t = 0.1
+kind = "pluck"
+string = 6
+fret = 5
+velocity = 0.9
+[[events]]
+t = 0.28
+kind = "damp"
+string = 6
+amount = 0.9
+[[events]]
+t = 0.1
+kind = "pluck"
+string = 5
+fret = 7
+velocity = 0.9
+[[events]]
+t = 0.28
+kind = "damp"
+string = 5
+amount = 0.9
+[[events]]
+t = 0.1
+kind = "pluck"
+string = 4
+fret = 7
+velocity = 0.9
+[[events]]
+t = 0.28
+kind = "damp"
+string = 4
+amount = 0.9
+[[events]]
+t = 0.6
+kind = "pluck"
+string = 6
+fret = 5
+velocity = 0.9
+[[events]]
+t = 0.78
+kind = "damp"
+string = 6
+amount = 0.9
+[[events]]
+t = 0.6
+kind = "pluck"
+string = 5
+fret = 7
+velocity = 0.9
+[[events]]
+t = 0.78
+kind = "damp"
+string = 5
+amount = 0.9
+[[events]]
+t = 0.6
+kind = "pluck"
+string = 4
+fret = 7
+velocity = 0.9
+[[events]]
+t = 0.78
+kind = "damp"
+string = 4
+amount = 0.9
+[[events]]
+t = 1.1
+kind = "pluck"
+string = 6
+fret = 5
+velocity = 0.9
+[[events]]
+t = 1.28
+kind = "damp"
+string = 6
+amount = 0.9
+[[events]]
+t = 1.1
+kind = "pluck"
+string = 5
+fret = 7
+velocity = 0.9
+[[events]]
+t = 1.28
+kind = "damp"
+string = 5
+amount = 0.9
+[[events]]
+t = 1.1
+kind = "pluck"
+string = 4
+fret = 7
+velocity = 0.9
+[[events]]
+t = 1.28
+kind = "damp"
+string = 4
+amount = 0.9
+[[events]]
+t = 1.35
+kind = "pluck"
+string = 6
+fret = 5
+velocity = 0.9
+[[events]]
+t = 1.53
+kind = "damp"
+string = 6
+amount = 0.9
+[[events]]
+t = 1.35
+kind = "pluck"
+string = 5
+fret = 7
+velocity = 0.9
+[[events]]
+t = 1.53
+kind = "damp"
+string = 5
+amount = 0.9
+[[events]]
+t = 1.35
+kind = "pluck"
+string = 4
+fret = 7
+velocity = 0.9
+[[events]]
+t = 1.53
+kind = "damp"
+string = 4
+amount = 0.9
+[[events]]
+t = 1.6
+kind = "pluck"
+string = 6
+fret = 5
+velocity = 0.9
+[[events]]
+t = 1.78
+kind = "damp"
+string = 6
+amount = 0.9
+[[events]]
+t = 1.6
+kind = "pluck"
+string = 5
+fret = 7
+velocity = 0.9
+[[events]]
+t = 1.78
+kind = "damp"
+string = 5
+amount = 0.9
+[[events]]
+t = 1.6
+kind = "pluck"
+string = 4
+fret = 7
+velocity = 0.9
+[[events]]
+t = 1.78
+kind = "damp"
+string = 4
+amount = 0.9

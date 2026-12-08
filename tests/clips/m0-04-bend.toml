@@ -1,0 +1,22 @@
+# B string, 8th fret, whole-step bend and release.
+instrument = "../../instruments/test6.toml"
+tap_m = 0.1
+duration_s = 3.0
+[[events]]
+t = 0.1
+kind = "pluck"
+string = 2
+fret = 8
+velocity = 0.9
+[[events]]
+t = 0.5
+kind = "bend"
+string = 2
+semitones = 2.0
+glide_ms = 180
+[[events]]
+t = 1.5
+kind = "bend"
+string = 2
+semitones = 0.0
+glide_ms = 220

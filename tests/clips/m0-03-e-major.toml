@@ -1,0 +1,40 @@
+# Open E major chord, slow downstroke (15 ms between strings).
+instrument = "../../instruments/test6.toml"
+tap_m = 0.1
+duration_s = 5.0
+[[events]]
+t = 0.1
+kind = "pluck"
+string = 6
+fret = 0
+velocity = 0.75
+[[events]]
+t = 0.115
+kind = "pluck"
+string = 5
+fret = 2
+velocity = 0.75
+[[events]]
+t = 0.13
+kind = "pluck"
+string = 4
+fret = 2
+velocity = 0.75
+[[events]]
+t = 0.145
+kind = "pluck"
+string = 3
+fret = 1
+velocity = 0.75
+[[events]]
+t = 0.16
+kind = "pluck"
+string = 2
+fret = 0
+velocity = 0.75
+[[events]]
+t = 0.175
+kind = "pluck"
+string = 1
+fret = 0
+velocity = 0.75

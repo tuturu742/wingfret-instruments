@@ -7,11 +7,23 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[lib]
+name = "wingfret_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "wingfret"
 path = "src/main.rs"
 
 [dependencies]
+wingfret-core.workspace = true
+wingfret-instrument.workspace = true
+serde.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+hound.workspace = true
+rustfft.workspace = true
+clap.workspace = true
 
 [lints]
 workspace = true

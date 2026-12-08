@@ -15,9 +15,10 @@ wingfret-core = { path = "crates/wingfret-core" }
 wingfret-instrument = { path = "crates/wingfret-instrument" }
 wingfret-perform = { path = "crates/wingfret-perform" }
 serde = { version = "1", features = ["derive"] }
-toml = "0.9"
+toml = "1"
 thiserror = "2"
 hound = "3.5"
+rustfft = "6.4"
 clap = { version = "4", features = ["derive"] }
 
 [workspace.lints.rust]
@@ -26,6 +27,7 @@ unsafe_code = "deny"
 [workspace.lints.clippy]
 excessive_precision = "allow"
 too_many_arguments = "allow"
+needless_range_loop = "allow"
 
 [profile.release]
 lto = "thin"

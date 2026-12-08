@@ -190,6 +190,31 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
 - **0.5 (after M4):** guitar with strummer.
 - **1.0 (after M6):** all five instruments, GUI, amp/cab.
 
-## 5. Open questions for the owner
+## 5. Decisions from the owner (2026-12-09)
 
-Tracked in the conversation that produced this plan; answers are folded into the architecture as they come.
+- Repository: private `tuturu742/wingfret-guitars`, standalone (not part of Spinus Plugins), its own rules.
+- Testing host: **Spinus DAW**.
+- Work through **M2** before checking in; pull requests per milestone, continuing without waiting for merges.
+- Concept images: use them to draw the vector bodies (M6); delete the originals once the vectors are done.
+- No real DI recordings or amp captures yet. Freely licensed DI datasets to use for comparison (local
+  only, never committed): GOAT (electric guitar DI, CC BY 4.0), GuitarSet (acoustic hexaphonic, CC BY 4.0).
+
+## 6. Implementation notes (what was decided while building)
+
+### M0
+- **Fractional delay:** third-order Lagrange only. Its central interval is passive, it is smooth under
+  modulation, and the pitch tests pass to 0.001 cent, so Thiran was not needed.
+- **Folded loop:** one delay line per string holds both travelling waves (nut inversion folded away,
+  second half stores the negated left-going wave). All loop filters and the bridge junction sit at the
+  bridge end.
+- **Position mapping over the whole loop:** pick and tap positions are mapped over buffer *plus* filter
+  delay (bridge in the middle of the filter section). Mapping over the buffer alone shifted the phase of
+  each partial along the string and filled in pick-position notches (found by the notch test).
+- **Dispersion:** cascade of 1–8 first-order allpasses, coefficient fitted by least squares to the
+  stiff-string series at partials 2–20 (below 4 kHz). Partials follow `n·f0·sqrt(1+B·n²)` within about
+  ±2 cents. Redesigned every 0.15 semitone of pitch change (about 8 µs), with the coefficient ramped over
+  32 samples so glides do not click.
+- **Analysis crate:** analysis and rendering live in `wingfret-cli` (library + `wingfret` binary), so tests
+  and the CLI share them. No extra crate.
+- **Performance (first measurement, unoptimised, no SIMD):** 6 strings render at about 90x real time at
+  48 kHz.
