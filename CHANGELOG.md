@@ -11,6 +11,9 @@ glibc 2.35 or newer).
 ### Instruments
 - Physically modelled strings, no samples. Guitars: Wren (6-string), Kestrel (7), Noctule (9,
   multiscale). Basses: Tawny (4-string), Vesper (5-string, low B). Instruments are TOML files.
+- Fretless switch for any instrument: the fingertip stops the string (softer, faster-dying highs),
+  slides glide instead of stepping over frets, the board is drawn without frets. Factory preset
+  "Vesper Fretless".
 - Two string models: Waveguide (default; bright, light on CPU, bridge coupling and sympathetic
   ringing) and Modal (smoother and darker, every partial tuned and damped exactly, about four times
   the CPU).
