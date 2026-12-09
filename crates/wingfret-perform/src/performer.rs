@@ -21,6 +21,9 @@ const CC_ALL_NOTES_OFF: u8 = 123;
 const BEND_GLIDE_MS: f32 = 4.0;
 /// Notes closer together than this are a (rolled) chord, not legato.
 const LEGATO_MIN_GAP_MS: f64 = 40.0;
+/// Widest fret span one hand position covers: one finger per fret, plus a stretch. A run of
+/// hammer-ons and pull-offs on one string stays inside it.
+const HAND_REACH_FRETS: f32 = 4.0;
 /// Slide time per fret, and its limits.
 const SLIDE_MS_PER_FRET: f32 = 18.0;
 const SLIDE_MS_MIN: f32 = 30.0;
@@ -149,6 +152,9 @@ struct StringState {
     /// A still-held note this string's legato note replaced: releasing the legato note pulls off
     /// back to it.
     prev: Option<(Note, f32)>,
+    /// Lowest and highest fret of the current run of hammers and pull-offs on this string (open
+    /// strings left out): the run must fit under one hand.
+    span: Option<(f32, f32)>,
 }
 
 /// What the fretboard view shows. Plain data, copied out once per block.
@@ -579,6 +585,15 @@ impl Performer {
         if dist < 0.01 {
             return None;
         }
+        // Hammers and pull-offs stay under the hand (or go to the open string); a note out of reach
+        // is placed again around the hand instead of dragging it along one string.
+        let fits_run =
+            to <= 0.0 || st.span.is_none_or(|(lo, hi)| hi.max(to) - lo.min(to) <= HAND_REACH_FRETS);
+        let fits_lock =
+            to <= 0.0 || self.hand_lock.is_none_or(|h| to >= h - 1.0 && to <= h + HAND_REACH_FRETS);
+        if !slide && !(fits_run && fits_lock) {
+            return None;
+        }
         let kind = if slide || dist > self.set.legato_max {
             LegatoKind::Slide
         } else if to > st.fret {
@@ -759,6 +774,7 @@ impl Performer {
             ringing: !dead && !ghost,
             fret: p.fret,
             age: self.clock,
+            span: (p.fret > 0.0).then_some((p.fret, p.fret)),
             ..Default::default()
         };
         self.track_hand(p.fret);
@@ -810,6 +826,14 @@ impl Performer {
         st.held = true;
         st.ringing = true;
         st.fret = fret;
+        st.span = if fret <= 0.0 {
+            st.span
+        } else if kind == LegatoKind::Slide {
+            // The hand moved with the slide.
+            Some((fret, fret))
+        } else {
+            st.span.map_or(Some((fret, fret)), |(lo, hi)| Some((lo.min(fret), hi.max(fret))))
+        };
         self.track_hand(fret);
         self.last_string = Some(s);
         self.last_note_ms = self.now_ms;
@@ -1493,6 +1517,74 @@ mod tests {
         let fretted = (0..6).filter(|&s| p.sounding(s).is_some_and(|f| f > 0.0)).count();
         assert!(fretted > 0);
         assert_eq!(out.len(), fretted);
+    }
+
+    /// A Bm(add9) arpeggio as written in a DAW: each note overlaps the next a little, so auto
+    /// legato joins them. Returns every placed note: (string, fret, legato?).
+    fn overlapping_arpeggio(p: &mut Performer) -> Vec<(u8, f32, bool)> {
+        let mut out = EventBuf::default();
+        let mut evs: Vec<(f64, bool, u8)> = vec![];
+        for (k, &n) in [59u8, 66, 71, 73, 74, 73, 71, 66, 59, 66, 71, 73].iter().enumerate() {
+            let t = k as f64 * 180.0;
+            evs.push((t, true, n));
+            evs.push((t + 195.0, false, n));
+        }
+        evs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let (mut now, mut placed) = (0.0, vec![]);
+        for (t, is_on, n) in evs {
+            p.tick(t - now);
+            now = t;
+            out.clear();
+            if is_on {
+                p.handle(on_ev(0, n), &mut out);
+            } else {
+                p.handle(off_ev(0, n), &mut out);
+            }
+            for e in out.as_slice() {
+                match *e {
+                    PerformanceEvent::Pluck { string, position, .. } => {
+                        placed.push((string, position, false))
+                    }
+                    PerformanceEvent::Legato { string, position, .. } => {
+                        placed.push((string, position, true))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        placed
+    }
+
+    #[test]
+    fn legato_never_drags_the_hand_along_one_string() {
+        let mut p = Performer::new(&inst(), PerformerSettings::default());
+        let placed = overlapping_arpeggio(&mut p);
+        // Each run of hammers and pull-offs on one string stays within one hand position.
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for &(_, fret, legato) in &placed {
+            if !legato {
+                (lo, hi) = (fret, fret);
+                continue;
+            }
+            if fret > 0.0 {
+                lo = lo.min(fret);
+                hi = hi.max(fret);
+            }
+            assert!(hi - lo <= 4.0, "{placed:?}");
+        }
+    }
+
+    #[test]
+    fn a_held_hand_position_keeps_legato_lines_in_it() {
+        let mut p = Performer::new(&inst(), PerformerSettings::default());
+        p.set_hand_lock(Some(7.0));
+        let placed = overlapping_arpeggio(&mut p);
+        for &(s, fret, _) in &placed {
+            assert!(
+                fret == 0.0 || (6.0..=11.0).contains(&fret),
+                "string {s} fret {fret}: {placed:?}"
+            );
+        }
     }
 
     #[test]
