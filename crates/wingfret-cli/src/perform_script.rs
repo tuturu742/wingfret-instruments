@@ -13,7 +13,7 @@
 //! velocity = 0.8
 //! [[events]]
 //! t = 0.5
-//! keyswitch = "palm_mute"    # normal | palm_mute | legato | slide | dead
+//! keyswitch = "palm_mute"    # normal | palm_mute | legato | slide | dead | harmonic | pinch | tap
 //! [[events]]
 //! t = 1.0
 //! cc = 1                     # controller number with value 0..1
@@ -62,6 +62,10 @@ struct RawSettings {
     pick_position_mm: Option<f32>,
     vibrato_depth: Option<f32>,
     auto_legato: Option<bool>,
+    noise: Option<f32>,
+    fret_buzz: Option<f32>,
+    humanize: Option<f32>,
+    idle_mute: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -144,6 +148,9 @@ fn articulation(name: &str) -> Option<Articulation> {
         "legato" => Articulation::Legato,
         "slide" => Articulation::Slide,
         "dead" => Articulation::Dead,
+        "harmonic" => Articulation::Harmonic,
+        "pinch" => Articulation::Pinch,
+        "tap" => Articulation::Tap,
         _ => return None,
     })
 }
@@ -170,6 +177,18 @@ pub fn load(path: &Path) -> Result<PlayScript, PlayError> {
     }
     if let Some(d) = raw.settings.vibrato_depth {
         settings.performer.vibrato_depth = d;
+    }
+    if let Some(v) = raw.settings.noise {
+        settings.noise = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = raw.settings.fret_buzz {
+        settings.fret_buzz = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = raw.settings.humanize {
+        settings.humanize = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = raw.settings.idle_mute {
+        settings.idle_mute = v;
     }
     if let Some(false) = raw.settings.auto_legato {
         settings.performer.legato = wingfret_perform::LegatoMode::Off;

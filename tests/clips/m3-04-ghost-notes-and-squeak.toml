@@ -1,0 +1,99 @@
+# Riff with ghost notes, string noise, humanising and a slide on a wound string.
+instrument = "../../instruments/wren.toml"
+duration_s = 4.0
+[settings]
+noise = 0.7
+humanize = 0.5
+[[events]]
+t = 0.0
+note = "E2"
+len = 0.1
+velocity = 0.8
+[[events]]
+t = 0.14
+note = "E2"
+len = 0.1
+velocity = 0.05
+[[events]]
+t = 0.28
+note = "G2"
+len = 0.1
+velocity = 0.8
+[[events]]
+t = 0.42
+note = "E2"
+len = 0.1
+velocity = 0.05
+[[events]]
+t = 0.56
+note = "A2"
+len = 0.1
+velocity = 0.85
+[[events]]
+t = 0.7
+note = "E2"
+len = 0.1
+velocity = 0.05
+[[events]]
+t = 0.84
+note = "A#2"
+len = 0.1
+velocity = 0.8
+[[events]]
+t = 0.98
+note = "A2"
+len = 0.1
+velocity = 0.8
+[[events]]
+t = 1.12
+note = "E2"
+len = 0.1
+velocity = 0.8
+[[events]]
+t = 1.26
+note = "E2"
+len = 0.1
+velocity = 0.05
+[[events]]
+t = 1.4
+note = "G2"
+len = 0.1
+velocity = 0.8
+[[events]]
+t = 1.54
+note = "E2"
+len = 0.1
+velocity = 0.05
+[[events]]
+t = 1.68
+note = "A2"
+len = 0.1
+velocity = 0.85
+[[events]]
+t = 1.82
+note = "E2"
+len = 0.1
+velocity = 0.05
+[[events]]
+t = 1.96
+note = "A#2"
+len = 0.1
+velocity = 0.8
+[[events]]
+t = 2.1
+note = "A2"
+len = 0.1
+velocity = 0.8
+[[events]]
+t = 2.4
+keyswitch = "slide"
+[[events]]
+t = 2.45
+note = "A2"
+len = 0.5
+velocity = 0.85
+[[events]]
+t = 2.75
+note = "E3"
+len = 0.8
+velocity = 0.8

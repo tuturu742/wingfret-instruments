@@ -1,0 +1,89 @@
+# Tapped arpeggio: every note hammered by the picking hand.
+instrument = "../../instruments/wren.toml"
+duration_s = 3.0
+[[events]]
+t = 0.0
+keyswitch = "tap"
+[[events]]
+t = 0.05
+note = "E5"
+len = 0.11
+velocity = 0.85
+[[events]]
+t = 0.17
+note = "B4"
+len = 0.11
+velocity = 0.85
+[[events]]
+t = 0.29
+note = "G#4"
+len = 0.11
+velocity = 0.85
+[[events]]
+t = 0.41
+note = "B4"
+len = 0.11
+velocity = 0.85
+[[events]]
+t = 0.53
+note = "E5"
+len = 0.11
+velocity = 0.85
+[[events]]
+t = 0.65
+note = "B4"
+len = 0.11
+velocity = 0.85
+[[events]]
+t = 0.77
+note = "G#4"
+len = 0.11
+velocity = 0.85
+[[events]]
+t = 0.89
+note = "B4"
+len = 0.11
+velocity = 0.85
+[[events]]
+t = 1.01
+note = "E5"
+len = 0.11
+velocity = 0.85
+[[events]]
+t = 1.13
+note = "B4"
+len = 0.11
+velocity = 0.85
+[[events]]
+t = 1.25
+note = "G#4"
+len = 0.11
+velocity = 0.85
+[[events]]
+t = 1.37
+note = "B4"
+len = 0.11
+velocity = 0.85
+[[events]]
+t = 1.49
+note = "E5"
+len = 0.11
+velocity = 0.85
+[[events]]
+t = 1.61
+note = "B4"
+len = 0.11
+velocity = 0.85
+[[events]]
+t = 1.73
+note = "G#4"
+len = 0.11
+velocity = 0.85
+[[events]]
+t = 1.85
+note = "B4"
+len = 0.11
+velocity = 0.85
+[[events]]
+t = 2.1
+keyswitch = "normal"

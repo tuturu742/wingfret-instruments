@@ -45,9 +45,16 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
 - **Keyboard mode** (default): play notes; Wingfret picks strings and frets like a guitarist. Notes struck
   together are fingered as a chord. A note played while the previous one is still held becomes a hammer-on
   or pull-off on the same string.
-- **Keyswitches** (from C1 = MIDI 24 upward, configurable): C1 normal, C#1 palm mute, D1 legato,
-  D#1 slide, E1 dead notes.
-- **Controllers:** mod wheel (CC 1) = vibrato, CC 4 = palm mute amount, CC 64 = let notes ring, pitch wheel
+- **Keyswitches** (from MIDI 24 upward, configurable; C1 when C4 = 60, C0 in hosts where C5 = 60):
+  normal, palm mute, legato, slide, dead notes, harmonics, pinch harmonics, tapping (24 to 31).
+- **Harmonics:** play the pitch you want to hear. Natural harmonics (12th, 7th, 5th fret...) when an open
+  string has one, otherwise an artificial harmonic: fretted an octave lower, touched 12 frets higher.
+- **Ghost notes:** notes softer than "Ghost Notes Below Velocity" (8 %) are picked and muted at once.
+- **Realism:** strings ring in sympathy through the bridge (turn off "Mute Unplayed Strings" to hear it
+  fully); "String Noise" sets pick scrape, finger squeak on wound strings and release noise; "Fret Buzz"
+  lets hard notes hit the next fret; "Humanize" varies timing (late only), velocity and pick position,
+  the same way at the same song position every time.
+- **Controllers:** mod wheel (CC 1) = vibrato, CC 4 = palm mute amount, CC 64 = sustain (let notes ring), pitch wheel
   bends the last note (2 semitones by default).
 - **MPE** and **MIDI guitar** (one channel per string) modes are under Input Mode.
 - **Fretboard window** ([preview](docs/images/fretboard-m2.png)): shows what is played where. Click a fret to keep the hand in that position; click the

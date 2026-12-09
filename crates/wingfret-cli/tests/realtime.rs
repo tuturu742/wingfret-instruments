@@ -64,16 +64,20 @@ fn engine_does_not_allocate_on_the_audio_path() {
         e.handle(InputEvent::NoteOff { channel: 1 + round % 4, key, voice_id: None });
         e.render(&mut buf);
     }
-    // M2 paths: queued chords across blocks, keyswitches, legato, slides, palm mute, vibrato,
+    // M2 and M3 paths: queued chords across blocks, keyswitches, legato, slides, palm mute, vibrato,
     // transport jumps, hand lock.
-    e.set_settings(&EngineSettings::default());
+    let mut m3 = EngineSettings { humanize: 1.0, fret_buzz: 1.0, noise: 1.0, ..Default::default() };
+    m3.performer.bend_open_strings = true;
+    e.set_settings(&m3);
+    e.set_transport(Some((0.0, 24_000.0)));
     let on = |key| InputEvent::NoteOn { channel: 0, key, velocity: 0.8, voice_id: None };
     let off = |key| InputEvent::NoteOff { channel: 0, key, voice_id: None };
     for round in 0..20u32 {
         for (i, k) in [48u8, 52, 55, 60, 64].into_iter().enumerate() {
             e.queue(round * 7 + i as u32 * 300, on(k));
         }
-        e.queue(10, on(24 + (round % 5) as u8));
+        // Every articulation keyswitch (normal .. tap).
+        e.queue(10, on(24 + (round % 8) as u8));
         e.queue(20, InputEvent::Cc { channel: 0, cc: 1, value: (round % 3) as f32 * 0.5 });
         e.queue(30, InputEvent::Cc { channel: 0, cc: 4, value: (round % 2) as f32 });
         e.render(&mut buf);

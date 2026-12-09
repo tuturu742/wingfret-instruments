@@ -61,3 +61,7 @@ wound = true
 inharmonicity = 6.0e-5
 t60_low_s = 10.0
 t60_high_s = 1.4
+
+# Rigid bridge: the bank-level tests check the waveguide tuning without string coupling.
+[bridge]
+admittance = 0.0

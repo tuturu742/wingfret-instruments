@@ -83,6 +83,47 @@ impl Excitation {
     }
 }
 
+/// A short burst of filtered noise driven into a string (pick scrape, finger squeak, release
+/// thump). It travels on the string, so the string and the pickups shape it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NoiseBurst {
+    /// Where it enters, as a fraction of the vibrating length from the bridge.
+    pub fraction: f32,
+    /// Peak displacement driven per sample, millimetres.
+    pub level_mm: f32,
+    pub attack_ms: f32,
+    /// Exponential decay time constant after the attack.
+    pub decay_ms: f32,
+    /// Hard end; the burst stops here even if it has not decayed.
+    pub length_ms: f32,
+    pub highpass_hz: f32,
+    pub lowpass_hz: f32,
+    /// Gate the noise into clicks at this rate (wound strings under a sliding finger); 0 = steady.
+    pub pulse_hz: f32,
+}
+
+impl NoiseBurst {
+    /// A steady band of noise, no pulses.
+    pub fn band(
+        fraction: f32,
+        level_mm: f32,
+        decay_ms: f32,
+        highpass_hz: f32,
+        lowpass_hz: f32,
+    ) -> Self {
+        Self {
+            fraction,
+            level_mm,
+            attack_ms: 0.3,
+            decay_ms,
+            length_ms: decay_ms * 6.0,
+            highpass_hz,
+            lowpass_hz,
+            pulse_hz: 0.0,
+        }
+    }
+}
+
 /// Extra damping on a string (note-off, finger mute, palm mute amount).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Damping {
@@ -199,6 +240,16 @@ pub trait StringBank {
     /// bridge. `amount` 0 = off, 1 = heavily muted. A localized loss at that point plus a little
     /// extra high-frequency loss.
     fn set_palm_mute(&mut self, s: usize, amount: f32, position_m: f32);
+    /// A light finger touch at `fraction` of the vibrating length from the bridge for `hold_ms`
+    /// (harmonics: modes without a node there are damped). `amount` 0..1.
+    fn touch(&mut self, s: usize, fraction: f32, amount: f32, hold_ms: f32);
+    /// Move what string `s` is playing into its tail voice, which fades out over `fade_ms`, and
+    /// leave the string at rest for a new note (no click when a string is played again).
+    fn retake(&mut self, s: usize, fade_ms: f32);
+    /// Drive a noise burst into string `s`.
+    fn inject(&mut self, s: usize, burst: &NoiseBurst);
+    /// How easily strings hit the next fret (0 = only very hard playing, 1 = a lot of buzz).
+    fn set_fret_buzz(&mut self, amount: f32);
     /// Constant damping on a string (user setting, 0..1), combined with the other damping.
     fn set_base_damping(&mut self, s: usize, amount: f32);
     /// Current transverse wave speed of string `s` (m/s): twice the vibrating length times the

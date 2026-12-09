@@ -59,6 +59,22 @@ pub enum InputEvent {
     AllNotesOff,
 }
 
+/// How a string is set in motion.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum PluckKind {
+    #[default]
+    Pick,
+    /// Picked with a finger lightly touching at `node` (fraction of the vibrating length from
+    /// the bridge), lifted right after.
+    Harmonic { node: f32 },
+    /// Picked with the thumb grazing the string just after the pick.
+    Pinch,
+    /// Hammered onto the fret by the picking hand.
+    Tap,
+    /// Picked and muted at once by the fretting hand: a short, quiet note (low velocities).
+    Ghost,
+}
+
 /// What happens to a string when its note ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseMode {
@@ -92,16 +108,26 @@ pub enum Articulation {
     Slide,
     /// Fully muted ("dead") notes.
     Dead,
+    /// Harmonics: natural where the pitch has one, otherwise fretted 12 frets below with the
+    /// finger touching over the 12th fret above the stop.
+    Harmonic,
+    /// Pinch harmonics: the thumb grazes the string right after the pick.
+    Pinch,
+    /// Tapping: the picking hand hammers the note onto the fret, no pick.
+    Tap,
 }
 
 impl Articulation {
     /// Keyswitch order, from the keyswitch base key upward.
-    pub const KEYSWITCHES: [Articulation; 5] = [
+    pub const KEYSWITCHES: [Articulation; 8] = [
         Articulation::Normal,
         Articulation::PalmMute,
         Articulation::Legato,
         Articulation::Slide,
         Articulation::Dead,
+        Articulation::Harmonic,
+        Articulation::Pinch,
+        Articulation::Tap,
     ];
 
     pub fn index(self) -> u8 {
@@ -149,7 +175,7 @@ pub enum NotePriority {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PerformanceEvent {
     /// Fret (continuous fret position, 0 = open/capo) and pick the string.
-    Pluck { string: u8, position: f32, velocity: f32 },
+    Pluck { string: u8, position: f32, velocity: f32, kind: PluckKind },
     /// Change the fretted position without picking.
     Legato { string: u8, position: f32, kind: LegatoKind, velocity: f32 },
     /// Palm mute amount (0..1) on one string or all.

@@ -2875,6 +2875,8 @@ dependencies = [
  "egui",
  "nice-plug",
  "nice-plug-egui",
+ "serde",
+ "serde_json",
  "wingfret-core",
  "wingfret-instrument",
  "wingfret-perform",

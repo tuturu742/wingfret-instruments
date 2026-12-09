@@ -15,11 +15,13 @@
 //! the loop, inside the per-sample loop over all strings.
 
 use crate::bank::{
-    BankOutput, Damping, Excitation, ExcitationKind, Glide, Stop, StringBank, Taps, Termination,
+    BankOutput, Damping, Excitation, ExcitationKind, Glide, NoiseBurst, Stop, StringBank, Taps,
+    Termination,
 };
 use crate::bridge::Bridge;
 use crate::delay::DelayLine;
 use crate::filters::{Dispersion, DispersionDesign, LossCoefs, LossFilter, design_dispersion};
+use crate::noise::{NoiseVoice, hash};
 use crate::pitch::{midi_to_hz, stop_length_m};
 use crate::{Capacity, MAX_TAPS};
 use std::f64::consts::PI;
@@ -39,6 +41,14 @@ const IDLE_MUTE_AMOUNT: f32 = 0.15;
 const DISPERSION_REDESIGN_SEMIS: f32 = 0.15;
 /// Smallest loop delay the reads support.
 const MIN_LOOP: f32 = 6.0;
+/// Noise bursts that can play on one string at once.
+const NOISE_VOICES: usize = 2;
+/// Mean-square displacement (mm^2) above which a retaken string's old note gets a tail voice.
+const TAIL_MIN_MS: f32 = 1.0e-8;
+/// Distance of the next fret from the stop, as a fraction of the vibrating length (one fret).
+const NEXT_FRET_FRAC: f32 = 0.0561;
+/// Clearance at the next fret relative to the static action there, with the buzz control at 0.
+const BUZZ_CLEARANCE_MAX: f32 = 4.5;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Ramp {
@@ -113,6 +123,50 @@ struct Voice {
     filt_delay: f32,
     n_line: f32,
     resets: u32,
+    /// Mean-square displacement over the last block.
+    level: f32,
+    /// Touch junction (harmonics): transmission, fraction from the bridge, samples left.
+    touch_alpha: f32,
+    touch_frac: f32,
+    touch_left: u32,
+    noise: [NoiseVoice; NOISE_VOICES],
+    noise_seed: u32,
+    tail: Tail,
+}
+
+/// The previous note of a retaken string, fading out on its own loop.
+#[derive(Debug, Clone)]
+struct Tail {
+    line: DelayLine,
+    disp: Dispersion,
+    loss: LossFilter,
+    n_line: f32,
+    map: LoopMap,
+    tap_frac: [f32; MAX_TAPS],
+    left: u32,
+    len: u32,
+}
+
+impl Tail {
+    fn new(len: usize) -> Self {
+        Self {
+            line: DelayLine::new(len),
+            disp: Dispersion::default(),
+            loss: LossFilter::default(),
+            n_line: MIN_LOOP,
+            map: LoopMap::new(MIN_LOOP, 0.0),
+            tap_frac: [0.0; MAX_TAPS],
+            left: 0,
+            len: 1,
+        }
+    }
+
+    /// Smooth fade from 1 to 0.
+    #[inline]
+    fn gain(&self) -> f32 {
+        let x = self.left as f32 / self.len as f32;
+        x * x * (3.0 - 2.0 * x)
+    }
 }
 
 impl Voice {
@@ -140,6 +194,13 @@ impl Voice {
             filt_delay: 0.0,
             n_line: MIN_LOOP,
             resets: 0,
+            level: 0.0,
+            touch_alpha: 1.0,
+            touch_frac: 0.5,
+            touch_left: 0,
+            noise: [NoiseVoice::default(); NOISE_VOICES],
+            noise_seed: 1,
+            tail: Tail::new(len),
         }
     }
 
@@ -149,6 +210,13 @@ impl Voice {
         self.loss.reset();
         self.dirty = true;
         self.disp_valid = false;
+        self.level = 0.0;
+        self.touch_left = 0;
+        for n in self.noise.iter_mut() {
+            n.stop();
+        }
+        self.tail.left = 0;
+        self.tail.line.clear();
     }
 
     fn damping_amount(&self) -> f32 {
@@ -172,6 +240,11 @@ pub struct WaveguideBank {
     silent: bool,
     pending: bool,
     tap_frac: [[f32; MAX_TAPS]; MAX_STRINGS],
+    action_mm: f32,
+    bridge_def: wingfret_instrument::BridgeDef,
+    impedance: [f32; MAX_STRINGS],
+    /// Collision clearance at the next fret per mm of action; infinite = off.
+    buzz_clearance: f32,
 }
 
 impl Default for WaveguideBank {
@@ -195,6 +268,10 @@ impl WaveguideBank {
             silent: true,
             pending: false,
             tap_frac: [[0.0; MAX_TAPS]; MAX_STRINGS],
+            action_mm: 1.8,
+            bridge_def: wingfret_instrument::BridgeDef { admittance: 0.0, modes: Vec::new() },
+            impedance: [1.0; MAX_STRINGS],
+            buzz_clearance: BUZZ_CLEARANCE_MAX,
         }
     }
 
@@ -265,6 +342,7 @@ impl WaveguideBank {
             v.disp_design
         };
         let w1 = 2.0 * PI * f1 / fs;
+        let bridge_delay = self.bridge.phase_delay(s, w1);
         let v = &mut self.voices[s];
         if redesign {
             v.disp_design = dd;
@@ -274,7 +352,7 @@ impl WaveguideBank {
             v.disp.set(dd.a, dd.stages, ramp);
         }
         v.loss.set(loss);
-        v.filt_delay = (loss.phase_delay(w1) + dd.phase_delay(w1)) as f32;
+        v.filt_delay = (loss.phase_delay(w1) + dd.phase_delay(w1) + bridge_delay) as f32;
         v.coef_semis = semis;
         v.dirty = false;
     }
@@ -349,6 +427,23 @@ impl LoopMap {
     }
 }
 
+/// Scattering junction of a point damper (palm, light finger touch) at fraction `frac` of the
+/// length, applied after a push (cells are one sample older). `alpha` is the transmission
+/// (1 = no damper). Stored left cells are the negated left-going wave.
+#[inline]
+fn junction(line: &mut DelayLine, map: &LoopMap, frac: f32, alpha: f32) {
+    let (right, left) = map.cells_of(frac);
+    let kr = (1.0 + right).round() as usize;
+    let kl = (1.0 + left).round() as usize;
+    if kr != kl {
+        let a = line.get(kr);
+        let b = -line.get(kl);
+        let yj = alpha * (a + b);
+        line.set(kr, yj - b);
+        line.set(kl, -(yj - a));
+    }
+}
+
 /// Smooth minimum (polynomial), used to round the apex of the pluck shape.
 #[inline]
 fn smin(a: f32, b: f32, k: f32) -> f32 {
@@ -365,6 +460,7 @@ impl StringBank for WaveguideBank {
         self.fs = sample_rate;
         self.delay_len = caps.delay_len();
         self.voices = (0..caps.max_strings).map(|_| Voice::new(self.delay_len)).collect();
+        self.bridge.configure(&self.bridge_def, &self.impedance[..self.n.max(1)], self.fs);
         self.silent = true;
         self.pending = false;
     }
@@ -383,6 +479,16 @@ impl StringBank for WaveguideBank {
                 max_stages: stages,
             };
         }
+        self.action_mm = inst.action_mm;
+        let mut imp = [1.0f32; MAX_STRINGS];
+        for (s, d) in inst.strings.iter().take(self.n).enumerate() {
+            // Wave impedance T / c with c = 2 L f.
+            let f = midi_to_hz(d.note, 440.0);
+            imp[s] = d.tension_n / (2.0 * d.scale_length_m * f);
+        }
+        self.bridge_def = inst.bridge.clone();
+        self.impedance = imp;
+        self.bridge.configure(&self.bridge_def, &self.impedance[..self.n.max(1)], self.fs);
         self.set_reference_pitch(self.a4_hz);
         for s in 0..self.voices.len() {
             self.reset(s);
@@ -521,6 +627,67 @@ impl StringBank for WaveguideBank {
         }
     }
 
+    fn touch(&mut self, s: usize, fraction: f32, amount: f32, hold_ms: f32) {
+        if s >= self.n {
+            return;
+        }
+        let v = &mut self.voices[s];
+        let amount = amount.clamp(0.0, 1.0);
+        // A light touch absorbs: modes with a node under the finger pass, the rest are damped.
+        let r = 4.0 * amount;
+        v.touch_alpha = 1.0 / (1.0 + 0.5 * r);
+        v.touch_frac = fraction.clamp(0.02, 0.98);
+        v.touch_left = if amount > 0.0 { (hold_ms.max(0.0) * 0.001 * self.fs) as u32 } else { 0 };
+    }
+
+    fn retake(&mut self, s: usize, fade_ms: f32) {
+        if s >= self.n {
+            return;
+        }
+        let max_loop = self.max_loop();
+        let v = &mut self.voices[s];
+        if v.level < TAIL_MIN_MS || fade_ms <= 0.0 {
+            return;
+        }
+        let n_line = v.n_line.clamp(MIN_LOOP, max_loop);
+        // The old note keeps its loop, filters and tap positions; the string starts at rest.
+        std::mem::swap(&mut v.line, &mut v.tail.line);
+        v.tail.disp = v.disp;
+        v.tail.loss = v.loss;
+        v.tail.n_line = n_line;
+        v.tail.map = LoopMap::new(n_line, v.filt_delay);
+        v.tail.tap_frac = self.tap_frac[s];
+        v.tail.len = ((fade_ms * 0.001 * self.fs) as u32).max(1);
+        v.tail.left = v.tail.len;
+        v.line.clear();
+        v.disp.reset();
+        v.loss.reset();
+        v.level = 0.0;
+        self.pending = true;
+        self.silent = false;
+    }
+
+    fn inject(&mut self, s: usize, burst: &NoiseBurst) {
+        if s >= self.n || burst.level_mm <= 0.0 {
+            return;
+        }
+        let fs = self.fs;
+        let v = &mut self.voices[s];
+        v.noise_seed = hash(&[v.noise_seed, s as u32, burst.level_mm.to_bits()]);
+        // Use a free slot, or replace the one closest to its end.
+        let slot = v.noise.iter().position(|n| !n.active()).unwrap_or(0);
+        v.noise[slot].start(burst, fs, v.noise_seed);
+        self.pending = true;
+        self.silent = false;
+    }
+
+    fn set_fret_buzz(&mut self, amount: f32) {
+        let a = amount.clamp(0.0, 1.0);
+        // A released pluck reaches about 0.8 mm at the next fret at full velocity (1.8 mm
+        // action). At 0 even that clears the fret; at 1 medium notes buzz.
+        self.buzz_clearance = BUZZ_CLEARANCE_MAX - (BUZZ_CLEARANCE_MAX - 1.5) * a;
+    }
+
     fn wave_speed_mps(&self, s: usize) -> f32 {
         if s >= self.n {
             return 0.0;
@@ -555,8 +722,11 @@ impl StringBank for WaveguideBank {
         let mut peak = [0.0f32; MAX_STRINGS];
         let mut incoming = [0.0f32; MAX_STRINGS];
         let mut outgoing = [0.0f32; MAX_STRINGS];
+        let mut noise_cells = [[(0usize, 0usize); NOISE_VOICES]; MAX_STRINGS];
+        let mut buzz_cells = [(0usize, 0usize, f32::INFINITY); MAX_STRINGS];
         let max_loop = self.max_loop();
         let fs = self.fs;
+        let mut any_tail = false;
 
         for i in 0..frames {
             if i % CHUNK == 0 {
@@ -568,6 +738,29 @@ impl StringBank for WaveguideBank {
                     }
                 }
                 self.update_tap_fracs(taps);
+                any_tail = false;
+                for s in 0..n {
+                    let v = &self.voices[s];
+                    any_tail |= v.tail.left > 0;
+                    let map = LoopMap::new(v.n_line.max(MIN_LOOP), v.filt_delay);
+                    for (k, nv) in v.noise.iter().enumerate() {
+                        let (r, l) = map.cells_of(nv.fraction);
+                        noise_cells[s][k] =
+                            ((1.0 + r).round() as usize, (1.0 + l).round() as usize);
+                    }
+                    // Collision with the next fret toward the bridge (fretted strings only).
+                    buzz_cells[s].2 = f32::INFINITY;
+                    if v.termination == Termination::HardFret && v.palm_alpha >= 1.0 {
+                        let (r, l) = map.cells_of(1.0 - NEXT_FRET_FRAC);
+                        let (kr, kl) = ((1.0 + r).round() as usize, (1.0 + l).round() as usize);
+                        if kr != kl {
+                            // Height above the next fret grows with the action; the string also
+                            // moves mostly along the board, so only part of it reaches the fret.
+                            let clear = self.buzz_clearance * self.action_mm * 2.0 * NEXT_FRET_FRAC;
+                            buzz_cells[s] = (kr, kl, clear);
+                        }
+                    }
+                }
             }
 
             for s in 0..n {
@@ -599,42 +792,81 @@ impl StringBank for WaveguideBank {
                 v.line.push(outgoing[s]);
                 let map = LoopMap::new(v.n_line, v.filt_delay);
                 if v.palm_alpha < 1.0 {
-                    // Scattering junction of a damper at the palm (after the push, cells are one
-                    // sample older). Stored left cells are the negated left-going wave.
-                    let (right, left) = map.cells_of(v.palm_frac);
-                    let kr = (1.0 + right).round() as usize;
-                    let kl = (1.0 + left).round() as usize;
-                    if kr != kl {
-                        let a = v.line.get(kr);
-                        let b = -v.line.get(kl);
-                        let yj = v.palm_alpha * (a + b);
-                        v.line.set(kr, yj - b);
-                        v.line.set(kl, -(yj - a));
+                    junction(&mut v.line, &map, v.palm_frac, v.palm_alpha);
+                }
+                if v.touch_left > 0 {
+                    v.touch_left -= 1;
+                    junction(&mut v.line, &map, v.touch_frac, v.touch_alpha);
+                }
+                for (k, nv) in v.noise.iter_mut().enumerate() {
+                    if nv.active() {
+                        let x = nv.tick();
+                        let (kr, kl) = noise_cells[s][k];
+                        v.line.add(kr, 0.5 * x);
+                        v.line.add(kl, -0.5 * x);
                     }
                 }
-                for t in 0..ntaps {
+                let (kr, kl, clear) = buzz_cells[s];
+                if clear.is_finite() {
+                    let y = v.line.get(kr) - v.line.get(kl);
+                    if y < -clear {
+                        // The fret stops the string: move both waves so the displacement is at
+                        // the fret.
+                        let d = 0.5 * (-clear - y);
+                        v.line.add(kr, d);
+                        v.line.add(kl, -d);
+                    }
+                }
+                let mut tail_y = [0.0f32; MAX_TAPS];
+                if any_tail && v.tail.left > 0 {
+                    let t = &mut v.tail;
+                    let g = t.gain();
+                    t.left -= 1;
+                    let x = t.line.read(t.n_line);
+                    let y = t.loss.process(t.disp.process(x));
+                    // Rigid bridge for the fading note.
+                    t.line.push(y);
+                    for (k, ty) in tail_y.iter_mut().enumerate().take(ntaps) {
+                        let (right, left) = t.map.cells_of(t.tap_frac[k]);
+                        *ty = g * (t.line.read(1.0 + right) - t.line.read(1.0 + left));
+                    }
+                    if t.left == 0 {
+                        t.line.clear();
+                    }
+                }
+                for (t, ty) in tail_y.iter().enumerate().take(ntaps) {
                     let (right, left) = map.cells_of(self.tap_frac[s][t]);
                     // After the push every cell is one sample older.
                     let y = v.line.read(1.0 + right) - v.line.read(1.0 + left);
-                    out.set_tap(s, t, i, y);
+                    out.set_tap(s, t, i, y + ty);
                 }
             }
         }
 
         // Safety and silence detection, once per block.
         let mut all_silent = true;
+        if self.bridge.is_broken() {
+            self.bridge.reset();
+        }
         for s in 0..n {
             if !energy[s].is_finite() || peak[s] > RESET_LIMIT_MM {
                 self.reset(s);
                 self.voices[s].resets += 1;
                 continue;
             }
-            if energy[s] / frames.max(1) as f32 > SILENCE_MS {
+            let v = &mut self.voices[s];
+            v.level = energy[s] / frames.max(1) as f32;
+            if v.level > SILENCE_MS
+                || v.tail.left > 0
+                || v.touch_left > 0
+                || v.noise.iter().any(|x| x.active())
+            {
                 all_silent = false;
             }
         }
         if all_silent && frames > 0 {
             self.silent = true;
+            self.bridge.reset();
             for s in 0..n {
                 let len = self.voices[s].n_line.ceil() as usize + 8;
                 self.voices[s].line.clear_recent(len);
@@ -699,5 +931,98 @@ mod tests {
         assert_eq!(b.resets(2), 0);
         assert!(out.tap(1, 0).iter().all(|x| x.is_finite()));
         assert!(out.tap(2, 0).iter().any(|x| x.abs() > 1e-4));
+    }
+
+    /// Total string energy proxy: impedance-weighted mean square of every string's loop.
+    fn total_energy(b: &WaveguideBank) -> f64 {
+        (0..b.n)
+            .map(|s| {
+                let v = &b.voices[s];
+                let len = v.n_line.ceil() as usize;
+                let e: f64 = (1..=len).map(|k| (v.line.get(k) as f64).powi(2)).sum();
+                b.impedance[s] as f64 * e / len as f64
+            })
+            .sum()
+    }
+
+    #[test]
+    fn coupling_energy_never_grows() {
+        let text = include_str!("../../../instruments/wren.toml");
+        let mut inst = wingfret_instrument::parse(text).unwrap().def;
+        // The strongest bridge a file may set.
+        inst.bridge.admittance = 0.2;
+        let mut b = WaveguideBank::new();
+        let caps = Capacity::standard(256);
+        b.prepare(48_000.0, &caps);
+        b.set_instrument(&inst);
+        let mut out = BankOutput::new(&caps);
+        let taps = Taps::single(0.1);
+        for s in 0..6 {
+            b.set_stop(s, Stop::fret(s as f32), Glide::INSTANT);
+            b.excite(s, &Excitation::pick(0.11, 1.0));
+        }
+        // Energy per 0.25 s window, after the pluck settles.
+        b.process(&taps, &mut out, 256);
+        let mut last = f64::MAX;
+        for _ in 0..24 {
+            let mut e = 0.0;
+            for _ in 0..47 {
+                b.process(&taps, &mut out, 256);
+                e += total_energy(&b);
+            }
+            assert!(e.is_finite());
+            assert!(e <= last * 1.0001, "energy grew: {e} after {last}");
+            last = e;
+        }
+        assert_eq!((0..6).map(|s| b.resets(s)).sum::<u32>(), 0);
+    }
+
+    #[test]
+    fn retake_moves_the_old_note_to_a_fading_tail() {
+        let mut b = bank();
+        let caps = Capacity::standard(256);
+        let mut out = BankOutput::new(&caps);
+        let taps = Taps::single(0.1);
+        b.set_stop(0, Stop::fret(5.0), Glide::INSTANT);
+        b.excite(0, &Excitation::pick(0.12, 0.8));
+        for _ in 0..40 {
+            b.process(&taps, &mut out, 256);
+        }
+        b.retake(0, 8.0);
+        b.set_stop(0, Stop::fret(7.0), Glide::INSTANT);
+        assert!(b.voices[0].tail.left > 0);
+        // The old note continues under the taps while the string itself is at rest.
+        b.process(&taps, &mut out, 64);
+        assert!(out.tap(0, 0)[0].abs() > 1e-4);
+        for _ in 0..4 {
+            b.process(&taps, &mut out, 256);
+        }
+        assert_eq!(b.voices[0].tail.left, 0);
+        assert!(out.tap(0, 0).iter().all(|x| x.abs() < 1e-9));
+    }
+
+    #[test]
+    fn touch_at_half_leaves_even_partials() {
+        let caps = Capacity::standard(256);
+        let taps = Taps::single(0.1);
+        let level = |touch: bool| {
+            let mut b = bank();
+            let mut out = BankOutput::new(&caps);
+            b.excite(2, &Excitation::pick(0.12, 0.8));
+            if touch {
+                b.touch(2, 0.5, 1.0, 80.0);
+            }
+            let mut e = 0.0f64;
+            for k in 0..60 {
+                b.process(&taps, &mut out, 256);
+                if k > 30 {
+                    e += out.tap(2, 0).iter().map(|x| (*x as f64).powi(2)).sum::<f64>();
+                }
+            }
+            e
+        };
+        let (free, touched) = (level(false), level(true));
+        // Odd partials (most of the energy) are gone; the even ones ring on.
+        assert!(touched < free * 0.5 && touched > free * 1e-3, "{touched} vs {free}");
     }
 }

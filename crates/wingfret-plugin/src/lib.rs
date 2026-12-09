@@ -6,6 +6,7 @@
 pub mod editor;
 mod params;
 pub mod shared;
+pub mod state;
 
 use nice_plug::editor::dpi::LogicalSize;
 use nice_plug::midi::Channel;
@@ -46,6 +47,8 @@ pub fn builtin_instrument() -> InstrumentDef {
 
 pub struct Wingfret {
     params: Arc<WingfretParams>,
+    /// The instrument this instance plays (from the saved state).
+    instrument: InstrumentDef,
     engine: Option<Engine>,
     shared: Arc<Shared>,
     editor_state: Arc<EguiEditorState>,
@@ -60,6 +63,7 @@ impl Default for Wingfret {
     fn default() -> Self {
         Self {
             params: Arc::new(WingfretParams::default()),
+            instrument: builtin_instrument(),
             engine: None,
             shared: Arc::new(Shared::default()),
             editor_state: EguiEditorState::from_size(
@@ -159,7 +163,7 @@ impl Plugin for Wingfret {
             self.editor_state.clone(),
             self.repaint.clone(),
             EguiNiceSettings { title: "Wingfret Guitars".into(), ..Default::default() },
-            editor::Editor::new(self.params.clone(), self.shared.clone(), builtin_instrument()),
+            editor::Editor::new(self.params.clone(), self.shared.clone(), self.instrument.clone()),
         )
     }
 
@@ -172,9 +176,20 @@ impl Plugin for Wingfret {
         if !(config.sample_rate > 0.0 && config.sample_rate <= 768_000.0) {
             return false;
         }
+        // Runs after a project's state was loaded: bring it up to date and load its instrument.
+        let loaded = self.params.state.read().map(|s| s.clone()).unwrap_or_default();
+        let state = loaded.migrate(WREN_TOML);
+        let def = state.instrument_def(WREN_TOML);
+        if let Ok(mut s) = self.params.state.write() {
+            *s = state;
+        }
+        if def != self.instrument {
+            self.instrument = def;
+            self.engine = None;
+        }
         let rebuild = self.engine.as_ref().is_none_or(|e| e.sample_rate() != config.sample_rate);
         if rebuild {
-            self.engine = Some(Engine::new(builtin_instrument(), config.sample_rate));
+            self.engine = Some(Engine::new(self.instrument.clone(), config.sample_rate));
         }
         true
     }
@@ -211,6 +226,16 @@ impl Plugin for Wingfret {
         }
         self.was_playing = t.playing;
         self.expected_pos = pos_now.map(|p| p + if t.playing { frames as i64 } else { 0 });
+
+        // Song position seeds the humaniser: the same note at the same beat gets the same
+        // variation, however playback started.
+        let song = match (t.pos_beats(), t.tempo) {
+            (Some(beats), Some(bpm)) if t.playing && bpm > 0.0 => {
+                Some((beats, t.sample_rate as f64 * 60.0 / bpm))
+            }
+            _ => None,
+        };
+        engine.set_transport(song);
 
         // Queue the block's events; the engine dispatches them at their sample.
         while let Some(ev) = context.next_event() {

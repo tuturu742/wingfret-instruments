@@ -1,0 +1,49 @@
+# Natural harmonics (12th, 7th, 5th fret) on the low strings, then artificial ones above.
+instrument = "../../instruments/wren.toml"
+duration_s = 5.0
+[[events]]
+t = 0.0
+keyswitch = "harmonic"
+[[events]]
+t = 0.05
+note = "E3"
+len = 1.2
+velocity = 0.85
+[[events]]
+t = 0.5
+note = "B3"
+len = 1.2
+velocity = 0.85
+[[events]]
+t = 0.9500000000000001
+note = "E4"
+len = 1.2
+velocity = 0.85
+[[events]]
+t = 1.4000000000000001
+note = "A3"
+len = 1.2
+velocity = 0.85
+[[events]]
+t = 1.85
+note = "E4"
+len = 1.2
+velocity = 0.85
+[[events]]
+t = 2.3
+note = "D5"
+len = 1.2
+velocity = 0.85
+[[events]]
+t = 2.75
+note = "G5"
+len = 1.2
+velocity = 0.85
+[[events]]
+t = 3.1999999999999997
+note = "C#5"
+len = 1.2
+velocity = 0.85
+[[events]]
+t = 3.8
+keyswitch = "normal"
