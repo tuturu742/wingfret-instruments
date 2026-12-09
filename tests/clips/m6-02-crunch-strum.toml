@@ -1,0 +1,129 @@
+# The m4-01 strums through the built-in amp (crunch) and 4x12 cabinet.
+instrument = "../../instruments/wren.toml"
+duration_s = 5.0
+[settings]
+amp = "crunch"
+amp_gain = 0.6
+cab = "closed_4x12"
+strum = "strum"
+voicing = "guitar"
+[[events]]
+t = 0.0
+note = "G3"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 0.0
+note = "B3"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 0.0
+note = "D4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 0.5
+note = "G3"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 0.5
+note = "B3"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 0.5
+note = "D4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 1.0
+note = "C4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 1.0
+note = "E4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 1.0
+note = "G4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 1.5
+note = "C4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 1.5
+note = "E4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 1.5
+note = "G4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 2.0
+note = "D4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 2.0
+note = "F#4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 2.0
+note = "A4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 2.5
+note = "D4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 2.5
+note = "F#4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 2.5
+note = "A4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 3.0
+note = "E4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 3.0
+note = "G4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 3.0
+note = "B4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 3.5
+note = "E4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 3.5
+note = "G4"
+len = 0.45
+velocity = 0.85
+[[events]]
+t = 3.5
+note = "B4"
+len = 0.45
+velocity = 0.85

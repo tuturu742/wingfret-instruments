@@ -31,7 +31,10 @@
 
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
+use wingfret_core::amp::Voicing;
+use wingfret_core::cab::{Cab, CabModel, prepare_ir};
 use wingfret_core::pickup::Selector;
+use wingfret_core::rig::{CabChoice, Rig, RigSettings};
 use wingfret_instrument::InstrumentDef;
 use wingfret_perform::strum::{PATTERNS, StrumDirection, StrumMode, VoicingMode};
 use wingfret_perform::{Articulation, Engine, EngineSettings, InputEvent, Plucking};
@@ -76,6 +79,18 @@ struct RawSettings {
     plucking: Option<String>,
     fretless: Option<bool>,
     piezo_mix: Option<f32>,
+    /// off | clean | crunch | high_gain | bass
+    amp: Option<String>,
+    amp_gain: Option<f32>,
+    amp_bass: Option<f32>,
+    amp_mid: Option<f32>,
+    amp_treble: Option<f32>,
+    amp_level_db: Option<f32>,
+    /// off | open_1x12 | closed_4x12 | bass_4x10 | bass_1x15
+    cab: Option<String>,
+    /// A WAV impulse response (relative to the script); used instead of `cab`.
+    cab_ir: Option<String>,
+    cab_mix: Option<f32>,
     keyswitch_base: Option<u8>,
     /// off | strum | pattern
     strum: Option<String>,
@@ -124,6 +139,9 @@ pub struct PlayScript {
     pub sample_rate: f32,
     pub duration_s: f32,
     pub settings: EngineSettings,
+    /// Built-in amp and cabinet after the DI, and a user IR for it (channels, sample rate).
+    pub rig: RigSettings,
+    pub user_ir: Option<(Vec<Vec<f32>>, f32)>,
     /// Events with their time in seconds, in file order.
     pub events: Vec<(f32, InputEvent)>,
 }
@@ -242,6 +260,52 @@ pub fn load(path: &Path) -> Result<PlayScript, PlayError> {
     }
     let bad =
         |what: &str, v: &str| PlayError::Event { index: 0, msg: format!("unknown {what} {v}") };
+    let mut rig = RigSettings::default();
+    if let Some(a) = &raw.settings.amp {
+        rig.amp_on = a != "off";
+        rig.amp.voicing = match a.as_str() {
+            "off" => rig.amp.voicing,
+            "clean" => Voicing::Clean,
+            "crunch" => Voicing::Crunch,
+            "high_gain" => Voicing::HighGain,
+            "bass" => Voicing::Bass,
+            o => return Err(bad("amp", o)),
+        };
+    }
+    let a = &mut rig.amp;
+    for (v, dst) in [
+        (raw.settings.amp_gain, &mut a.gain),
+        (raw.settings.amp_bass, &mut a.bass_db),
+        (raw.settings.amp_mid, &mut a.mid_db),
+        (raw.settings.amp_treble, &mut a.treble_db),
+        (raw.settings.amp_level_db, &mut a.level_db),
+    ] {
+        if let Some(v) = v {
+            *dst = v;
+        }
+    }
+    if let Some(c) = &raw.settings.cab {
+        rig.cab_on = c != "off";
+        rig.cab = match c.as_str() {
+            "off" => rig.cab,
+            "open_1x12" => CabChoice::Builtin(CabModel::Open1x12),
+            "closed_4x12" => CabChoice::Builtin(CabModel::Closed4x12),
+            "bass_4x10" => CabChoice::Builtin(CabModel::Bass4x10),
+            "bass_1x15" => CabChoice::Builtin(CabModel::Bass1x15),
+            o => return Err(bad("cab", o)),
+        };
+    }
+    let mut user_ir = None;
+    if let Some(f) = &raw.settings.cab_ir {
+        let (fs, chans) = crate::wav::read_channels(&dir.join(f))
+            .map_err(|e| PlayError::Event { index: 0, msg: format!("cab_ir: {e}") })?;
+        rig.cab_on = true;
+        rig.cab = CabChoice::User;
+        user_ir = Some((chans, fs as f32));
+    }
+    if let Some(m) = raw.settings.cab_mix {
+        rig.cab_mix = m.clamp(0.0, 1.0);
+    }
     let st = &mut settings.performer.strum;
     if let Some(m) = &raw.settings.strum {
         st.mode = match m.as_str() {
@@ -319,6 +383,8 @@ pub fn load(path: &Path) -> Result<PlayScript, PlayError> {
         sample_rate: raw.sample_rate,
         duration_s: raw.duration_s,
         settings,
+        rig,
+        user_ir,
         events,
     })
 }
@@ -358,7 +424,25 @@ pub fn render(script: &PlayScript) -> Vec<f32> {
         }
         pos = end;
     }
+    apply_rig(script, &mut out);
     out
+}
+
+/// The built-in amp and cabinet after the DI (left channel; a stereo IR's right side is dropped).
+fn apply_rig(script: &PlayScript, out: &mut [f32]) {
+    if script.rig.is_bypassed() {
+        return;
+    }
+    let fs = script.sample_rate;
+    let mut rig = Rig::new(fs);
+    if let Some((chans, ir_fs)) = &script.user_ir
+        && let Some(prepared) = prepare_ir(chans, *ir_fs, fs)
+    {
+        rig.set_user_cab(Some(Box::new(Cab::new(&prepared, fs))));
+    }
+    rig.configure(&script.rig);
+    let mut right = vec![0.0f32; out.len()];
+    rig.process(out, &mut right);
 }
 
 #[cfg(test)]

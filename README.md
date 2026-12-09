@@ -77,6 +77,12 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
     (muted strings), mute.
   - "Lookahead (DAW playback)" adds 30 ms latency (reported to the host) so strums are centred on the
     beat, chords played slightly apart are gathered and humanising can move notes earlier.
+- **Built-in amp and cabinet** (both off by default; the main use is the clean DI into your own amp
+  plugin): voicings Clean, Crunch, High Gain and Bass, with gain, bass, mid, treble and level; cabinets
+  1x12 Open, 4x12 Closed, 4x10 Bass, 1x15 Bass, or your own impulse response (mono or stereo WAV, up to
+  0.5 s: type its path under "IR file" and press Load). Neither adds latency.
+- **Piezo:** "Piezo Mix" blends the under-saddle piezo into the main output; it also has its own output.
+- **Outputs:** main (stereo or mono), one per string and the piezo, as auxiliary outputs.
 - **Controllers:** mod wheel (CC 1) = vibrato, CC 4 = palm mute amount, CC 64 = sustain (let notes ring), pitch wheel
   bends the last note (2 semitones by default).
 - **MPE** and **MIDI guitar** (one channel per string) modes are under Input Mode.

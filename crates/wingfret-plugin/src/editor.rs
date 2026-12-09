@@ -7,7 +7,7 @@
 //! and the nut. The left-handed view mirrors the whole drawing.
 
 use crate::art::{self, Outline};
-use crate::params::WingfretParams;
+use crate::params::{CabParam, WingfretParams};
 use crate::shared::{Shared, Snapshot};
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
@@ -19,7 +19,7 @@ use wingfret_perform::Articulation;
 
 /// Window sizes: the bass entry is wider for the longer neck.
 pub const WINDOW_W: f32 = 1100.0;
-pub const WINDOW_H: f32 = 600.0;
+pub const WINDOW_H: f32 = 680.0;
 pub const BASS_WINDOW_W: f32 = 1300.0;
 /// Tallest the instrument drawing may be; a wider body makes the whole drawing smaller.
 const MAX_DRAWING_H_PX: f32 = 420.0;
@@ -62,11 +62,14 @@ pub struct Editor {
     inst: InstrumentDef,
     inst_gen: u32,
     gui: Option<GuiContext>,
+    /// User IR path being typed.
+    ir_text: String,
 }
 
 impl Editor {
     pub fn new(params: Arc<WingfretParams>, shared: Arc<Shared>, inst: InstrumentDef) -> Self {
-        Self { params, shared, inst, inst_gen: 0, gui: None }
+        let ir_text = params.user_ir.read().map(|p| p.clone()).unwrap_or_default();
+        Self { params, shared, inst, inst_gen: 0, gui: None, ir_text }
     }
 }
 
@@ -168,6 +171,48 @@ impl NiceEguiApp for Editor {
                 ui.label("Fretless");
                 ui.add(widgets::ParamSlider::for_param(&p.fretless, &setter));
                 ui.end_row();
+            });
+
+            // Built-in amp and cabinet (bypassed by default: the main use is the clean DI).
+            ui.add_space(8.0);
+            ui.separator();
+            egui::Grid::new("rig").num_columns(14).spacing([10.0, 6.0]).show(ui, |ui| {
+                ui.add(widgets::ParamSlider::for_param(&p.amp_on, &setter).with_width(60.0));
+                ui.add(widgets::ParamSlider::for_param(&p.amp_voicing, &setter).with_width(100.0));
+                ui.label("Gain");
+                ui.add(widgets::ParamSlider::for_param(&p.amp_gain, &setter).with_width(90.0));
+                ui.label("Bass");
+                ui.add(widgets::ParamSlider::for_param(&p.amp_bass, &setter).with_width(90.0));
+                ui.label("Mid");
+                ui.add(widgets::ParamSlider::for_param(&p.amp_mid, &setter).with_width(90.0));
+                ui.label("Treble");
+                ui.add(widgets::ParamSlider::for_param(&p.amp_treble, &setter).with_width(90.0));
+                ui.label("Level");
+                ui.add(widgets::ParamSlider::for_param(&p.amp_level, &setter).with_width(90.0));
+                ui.end_row();
+                ui.add(widgets::ParamSlider::for_param(&p.cab_on, &setter).with_width(60.0));
+                ui.add(widgets::ParamSlider::for_param(&p.cab_model, &setter).with_width(100.0));
+                ui.label("Mix");
+                ui.add(widgets::ParamSlider::for_param(&p.cab_mix, &setter).with_width(90.0));
+                ui.end_row();
+            });
+            ui.horizontal(|ui| {
+                ui.label("IR file (WAV)");
+                ui.add(egui::TextEdit::singleline(&mut self.ir_text).desired_width(420.0));
+                if ui.button("Load").clicked() {
+                    if let Ok(mut path) = p.user_ir.write() {
+                        *path = self.ir_text.trim().to_string();
+                    }
+                    self.shared.request_ir_load();
+                    if !self.ir_text.trim().is_empty() {
+                        setter.begin_set_parameter(&p.cab_model);
+                        setter.set_parameter(&p.cab_model, CabParam::User);
+                        setter.end_set_parameter(&p.cab_model);
+                    }
+                }
+                let status = self.shared.ir_status();
+                let status = if status.is_empty() { "no IR loaded".into() } else { status };
+                ui.label(egui::RichText::new(status).color(col::DIM).size(11.0));
             });
         });
     }

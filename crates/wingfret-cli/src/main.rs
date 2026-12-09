@@ -41,6 +41,12 @@ enum Cmd {
         sample_rate: f32,
         #[arg(long, default_value_t = 20.0)]
         seconds: f32,
+        /// Also run the built-in amp (high gain) and cabinet; with `--ir-ms`, a stereo user IR
+        /// of that length instead of the built-in cabinet.
+        #[arg(long)]
+        rig: bool,
+        #[arg(long)]
+        ir_ms: Option<f32>,
     },
     /// Estimate the pitch of a single note in a WAV file.
     Pitch {
@@ -119,12 +125,30 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("{}", o.display());
             }
         }
-        Cmd::Bench { instrument, sample_rate, seconds } => {
+        Cmd::Bench { instrument, sample_rate, seconds, rig, ir_ms } => {
             let inst = wingfret_instrument::load(&instrument).map_err(|e| e.to_string())?.def;
             let n = inst.strings.len();
             let mut e = wingfret_perform::Engine::new(inst.clone(), sample_rate);
             let block = 256;
             let mut buf = vec![0.0f32; block];
+            let mut right = vec![0.0f32; block];
+            let mut amp_cab = rig.then(|| {
+                use wingfret_core::cab::Cab;
+                use wingfret_core::rig::{CabChoice, Rig, RigSettings};
+                let mut r = Rig::new(sample_rate);
+                let mut set = RigSettings { amp_on: true, cab_on: true, ..Default::default() };
+                set.amp.voicing = wingfret_core::amp::Voicing::HighGain;
+                if let Some(ms) = ir_ms {
+                    let n = (ms * 0.001 * sample_rate) as usize;
+                    let ir: Vec<f32> = (0..n)
+                        .map(|i| (-(i as f32) / (0.2 * n as f32)).exp() * ((i % 5) as f32 - 2.0))
+                        .collect();
+                    r.set_user_cab(Some(Box::new(Cab::new(&[ir.clone(), ir], sample_rate))));
+                    set.cab = CabChoice::User;
+                }
+                r.configure(&set);
+                r
+            });
             let total = (seconds * sample_rate) as usize;
             let strum_every = (sample_rate * 0.5) as usize;
             let start = std::time::Instant::now();
@@ -148,6 +172,9 @@ fn run(cli: Cli) -> Result<(), String> {
                     }
                 }
                 e.render(&mut buf);
+                if let Some(r) = amp_cab.as_mut() {
+                    r.process(&mut buf, &mut right);
+                }
                 pos += block;
             }
             let secs = start.elapsed().as_secs_f64();

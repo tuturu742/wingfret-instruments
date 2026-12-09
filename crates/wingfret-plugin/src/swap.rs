@@ -17,27 +17,32 @@ pub struct Built {
     pub engine: Engine,
 }
 
-pub struct EngineSwap {
-    incoming: ArrayQueue<Box<Built>>,
-    retired: ArrayQueue<Box<Built>>,
+/// One-slot hand-over in each direction: new objects in, old ones back out to be dropped off the
+/// audio thread.
+pub struct Handover<T> {
+    incoming: ArrayQueue<Box<T>>,
+    retired: ArrayQueue<Box<T>>,
 }
 
-impl Default for EngineSwap {
+/// Engines for instrument switching.
+pub type EngineSwap = Handover<Built>;
+
+impl<T> Default for Handover<T> {
     fn default() -> Self {
         Self { incoming: ArrayQueue::new(1), retired: ArrayQueue::new(1) }
     }
 }
 
-impl EngineSwap {
-    /// Background thread: offer a new engine (replacing one not yet taken, which is dropped
+impl<T> Handover<T> {
+    /// Background thread: offer a new object (replacing one not yet taken, which is dropped
     /// here).
-    pub fn offer(&self, b: Box<Built>) {
+    pub fn offer(&self, b: Box<T>) {
         drop(self.incoming.force_push(b));
     }
 
     /// Audio thread: take the offered engine, if there is one and the previous one has been
     /// collected (so the old engine can be handed back without freeing it here).
-    pub fn take(&self) -> Option<Box<Built>> {
+    pub fn take(&self) -> Option<Box<T>> {
         if !self.retired.is_empty() {
             return None;
         }
@@ -46,7 +51,7 @@ impl EngineSwap {
 
     /// Audio thread: hand the old engine back for the background thread to drop. `take` only
     /// succeeds when this queue is empty, so the push always fits.
-    pub fn retire(&self, b: Box<Built>) {
+    pub fn retire(&self, b: Box<T>) {
         let rejected = self.retired.push(b);
         debug_assert!(rejected.is_ok());
         // Never reached after a successful `take`; if it were, leaking beats freeing here.
@@ -83,10 +88,12 @@ struct BuilderShared {
 const POLL: Duration = Duration::from_millis(5);
 
 impl Builder {
-    /// Starts the thread; `build(index, sample_rate)` runs on it.
+    /// Starts the thread; `build(index, sample_rate)` runs on it when asked, `poll` every few
+    /// milliseconds (other loading work).
     pub fn spawn(
         swap: Arc<EngineSwap>,
         build: impl Fn(usize, f32) -> Box<Built> + Send + 'static,
+        mut poll: impl FnMut() + Send + 'static,
     ) -> Self {
         let shared =
             Arc::new(BuilderShared { request: AtomicU64::new(0), stop: AtomicBool::new(false) });
@@ -102,6 +109,7 @@ impl Builder {
                         swap.offer(build(index, sample_rate));
                     }
                     swap.collect();
+                    poll();
                     std::thread::park_timeout(POLL);
                 }
                 swap.collect();
@@ -137,9 +145,13 @@ mod tests {
     fn builder_builds_on_request_and_stops_when_dropped() {
         let swap = Arc::new(EngineSwap::default());
         let def = crate::builtin_instrument();
-        let b = Builder::spawn(swap.clone(), move |index, sample_rate| {
-            Box::new(Built { index, engine: Engine::new(def.clone(), sample_rate) })
-        });
+        let b = Builder::spawn(
+            swap.clone(),
+            move |index, sample_rate| {
+                Box::new(Built { index, engine: Engine::new(def.clone(), sample_rate) })
+            },
+            || {},
+        );
         b.request(2, 44_100.0);
         let t = Instant::now();
         let built = loop {

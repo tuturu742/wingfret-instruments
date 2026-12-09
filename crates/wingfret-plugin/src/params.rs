@@ -4,7 +4,10 @@
 //! Parameter IDs are part of saved projects. Never rename or reuse one.
 
 use nice_plug::prelude::*;
+use wingfret_core::amp::{AmpSettings, Voicing};
+use wingfret_core::cab::CabModel;
 use wingfret_core::pickup::Selector;
+use wingfret_core::rig::{CabChoice, RigSettings};
 use wingfret_instrument::MAX_STRINGS;
 use wingfret_perform::strum::{StrumDirection, StrumMode, VoicingMode};
 use wingfret_perform::{
@@ -145,6 +148,61 @@ pub enum PluckingParam {
     Fingers,
 }
 
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmpVoicingParam {
+    #[id = "clean"]
+    Clean,
+    #[id = "crunch"]
+    Crunch,
+    #[id = "high_gain"]
+    #[name = "High Gain"]
+    HighGain,
+    #[id = "bass"]
+    Bass,
+}
+
+impl AmpVoicingParam {
+    pub fn to_core(self) -> Voicing {
+        match self {
+            Self::Clean => Voicing::Clean,
+            Self::Crunch => Voicing::Crunch,
+            Self::HighGain => Voicing::HighGain,
+            Self::Bass => Voicing::Bass,
+        }
+    }
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CabParam {
+    #[id = "open_1x12"]
+    #[name = "1x12 Open"]
+    Open1x12,
+    #[id = "closed_4x12"]
+    #[name = "4x12 Closed"]
+    Closed4x12,
+    #[id = "bass_4x10"]
+    #[name = "4x10 Bass"]
+    Bass4x10,
+    #[id = "bass_1x15"]
+    #[name = "1x15 Bass"]
+    Bass1x15,
+    #[id = "user"]
+    #[name = "User IR"]
+    User,
+}
+
+impl CabParam {
+    pub fn to_core(self) -> CabChoice {
+        match self {
+            Self::Open1x12 => CabChoice::Builtin(CabModel::Open1x12),
+            Self::Closed4x12 => CabChoice::Builtin(CabModel::Closed4x12),
+            Self::Bass4x10 => CabChoice::Builtin(CabModel::Bass4x10),
+            Self::Bass1x15 => CabChoice::Builtin(CabModel::Bass1x15),
+            Self::User => CabChoice::User,
+        }
+    }
+}
+
 /// What differs between the plugin entries: the instruments offered and some defaults.
 #[derive(Debug, Clone, Copy)]
 pub struct EntryDefaults {
@@ -154,6 +212,8 @@ pub struct EntryDefaults {
     pub plucking: PluckingParam,
     pub pick_position_mm: f32,
     pub pickup: SelectorParam,
+    pub voicing: AmpVoicingParam,
+    pub cab: CabParam,
 }
 
 impl EntryDefaults {
@@ -163,6 +223,8 @@ impl EntryDefaults {
         plucking: PluckingParam::Pick,
         pick_position_mm: 110.0,
         pickup: SelectorParam::Bridge,
+        voicing: AmpVoicingParam::Crunch,
+        cab: CabParam::Closed4x12,
     };
     /// Basses reach down to B0 (MIDI 23): keyswitches go below that.
     pub const BASS: EntryDefaults = EntryDefaults {
@@ -171,6 +233,8 @@ impl EntryDefaults {
         plucking: PluckingParam::Fingers,
         pick_position_mm: 140.0,
         pickup: SelectorParam::Middle,
+        voicing: AmpVoicingParam::Bass,
+        cab: CabParam::Bass4x10,
     };
 }
 
@@ -430,12 +494,37 @@ pub struct WingfretParams {
     #[id = "di_resonance"]
     pub di_resonance: FloatParam,
 
+    // Built-in amp and cabinet (bypassed by default).
+    #[id = "amp_on"]
+    pub amp_on: BoolParam,
+    #[id = "amp_voicing"]
+    pub amp_voicing: EnumParam<AmpVoicingParam>,
+    #[id = "amp_gain"]
+    pub amp_gain: FloatParam,
+    #[id = "amp_bass"]
+    pub amp_bass: FloatParam,
+    #[id = "amp_mid"]
+    pub amp_mid: FloatParam,
+    #[id = "amp_treble"]
+    pub amp_treble: FloatParam,
+    #[id = "amp_level"]
+    pub amp_level: FloatParam,
+    #[id = "cab_on"]
+    pub cab_on: BoolParam,
+    #[id = "cab_model"]
+    pub cab_model: EnumParam<CabParam>,
+    #[id = "cab_mix"]
+    pub cab_mix: FloatParam,
+
     #[nested(array, group = "Strings")]
     pub strings: [StringParams; MAX_STRINGS],
 
     /// Versioned state saved with the project (instrument copy).
     #[persist = "wingfret_state"]
     pub state: std::sync::Arc<std::sync::RwLock<crate::state::SavedState>>,
+    /// Path of the user cabinet impulse response (WAV); empty = none.
+    #[persist = "user_ir"]
+    pub user_ir: std::sync::Arc<std::sync::RwLock<String>>,
 }
 
 impl Default for WingfretParams {
@@ -610,13 +699,42 @@ impl WingfretParams {
             )
             .with_unit(" x")
             .with_step_size(0.01),
+            amp_on: BoolParam::new("Amp", false),
+            amp_voicing: EnumParam::new("Amp Voicing", d.voicing).non_automatable(),
+            amp_gain: percent("Amp Gain", 0.5),
+            amp_bass: db("Amp Bass", 0.0, -12.0, 12.0),
+            amp_mid: db("Amp Mid", 0.0, -12.0, 12.0),
+            amp_treble: db("Amp Treble", 0.0, -12.0, 12.0),
+            amp_level: db("Amp Level", 0.0, -30.0, 12.0),
+            cab_on: BoolParam::new("Cabinet", false),
+            cab_model: EnumParam::new("Cabinet Model", d.cab).non_automatable(),
+            cab_mix: percent("Cabinet Mix", 1.0),
             strings: std::array::from_fn(StringParams::new),
             state: std::sync::Arc::new(std::sync::RwLock::new(crate::state::SavedState::default())),
+            user_ir: std::sync::Arc::new(std::sync::RwLock::new(String::new())),
         }
     }
 }
 
 impl WingfretParams {
+    /// Snapshot the amp and cabinet parameters. Real-time safe.
+    pub fn rig_settings(&self) -> RigSettings {
+        RigSettings {
+            amp_on: self.amp_on.value(),
+            amp: AmpSettings {
+                voicing: self.amp_voicing.value().to_core(),
+                gain: self.amp_gain.value(),
+                bass_db: self.amp_bass.value(),
+                mid_db: self.amp_mid.value(),
+                treble_db: self.amp_treble.value(),
+                level_db: self.amp_level.value(),
+            },
+            cab_on: self.cab_on.value(),
+            cab: self.cab_model.value().to_core(),
+            cab_mix: self.cab_mix.value(),
+        }
+    }
+
     /// Snapshot the parameters as engine settings. Real-time safe.
     pub fn settings(&self) -> EngineSettings {
         let mut s = EngineSettings::default();

@@ -34,6 +34,22 @@ pub fn read_mono(path: &Path) -> Result<(u32, Vec<f32>), hound::Error> {
     Ok((spec.sample_rate, data.into_iter().step_by(ch).collect()))
 }
 
+/// Read a WAV file and return (sample rate, every channel as f32).
+pub fn read_channels(path: &Path) -> Result<(u32, Vec<Vec<f32>>), hound::Error> {
+    let mut r = hound::WavReader::open(path)?;
+    let spec = r.spec();
+    let ch = spec.channels.max(1) as usize;
+    let data: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => r.samples::<f32>().collect::<Result<_, _>>()?,
+        hound::SampleFormat::Int => {
+            let scale = 1.0 / (1u64 << (spec.bits_per_sample.clamp(1, 32) - 1)) as f32;
+            r.samples::<i32>().map(|s| s.map(|v| v as f32 * scale)).collect::<Result<_, _>>()?
+        }
+    };
+    let chans = (0..ch).map(|c| data.iter().skip(c).step_by(ch).copied().collect()).collect();
+    Ok((spec.sample_rate, chans))
+}
+
 /// Scale so the peak is at `peak` (no-op on silence).
 pub fn normalize(samples: &mut [f32], peak: f32) {
     let m = samples.iter().fold(0.0f32, |a, &x| a.max(x.abs()));

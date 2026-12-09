@@ -6,6 +6,7 @@
 
 pub mod art;
 pub mod editor;
+mod ir;
 mod params;
 pub mod shared;
 pub mod state;
@@ -18,11 +19,13 @@ use nice_plug_egui::{EguiEditor, EguiEditorState, EguiNiceSettings, RepaintNotif
 use shared::Shared;
 use std::marker::PhantomData;
 use std::sync::Arc;
-use swap::{Builder, Built, EngineSwap};
+use swap::{Builder, Built, EngineSwap, Handover};
+use wingfret_core::cab::Cab;
+use wingfret_core::rig::Rig;
 use wingfret_instrument::{InstrumentDef, MAX_STRINGS};
 use wingfret_perform::{Engine, FingeringView, InputEvent};
 
-pub use params::{EntryDefaults, WingfretParams};
+pub use params::{CabParam, EntryDefaults, WingfretParams};
 
 /// Instrument files shipped inside the plugin.
 pub const WREN_TOML: &str = include_str!("../../../instruments/wren.toml");
@@ -105,6 +108,12 @@ pub struct Wingfret<E: Entry> {
     pending: Option<usize>,
     engine: Option<Box<Built>>,
     swap: Arc<EngineSwap>,
+    /// Built-in amp and cabinet, after the DI (created at activation).
+    rig: Option<Rig>,
+    /// User cabinets loaded off the audio thread.
+    cabs: Arc<Handover<Cab>>,
+    /// Right channel for the rig when the host gives a mono output.
+    scratch: Vec<f32>,
     builder: Builder,
     sample_rate: f32,
     shared: Arc<Shared>,
@@ -126,19 +135,42 @@ impl<E: Entry> Default for Wingfret<E> {
         let params = Arc::new(WingfretParams::new(&E::DEFAULTS));
         let shared = Arc::new(Shared::default());
         let swap = Arc::new(EngineSwap::default());
+        let cabs = Arc::new(Handover::<Cab>::default());
         let builder = {
             let (params, shared) = (params.clone(), shared.clone());
-            Builder::spawn(swap.clone(), move |index, sample_rate| {
-                let toml = E::INSTRUMENTS[index.min(E::INSTRUMENTS.len() - 1)];
-                let def = parse_builtin(toml);
-                let mut engine = Engine::new(def.clone(), sample_rate);
-                engine.set_settings(&params.settings());
-                if let Ok(mut s) = params.state.write() {
-                    *s = state::SavedState::new(toml);
-                }
-                shared.set_instrument(&def);
-                Box::new(Built { index, engine })
-            })
+            let (ir_params, ir_shared, ir_cabs) = (params.clone(), shared.clone(), cabs.clone());
+            // Last (IR generation, rate) loaded.
+            let mut loaded = (u32::MAX, 0u32);
+            Builder::spawn(
+                swap.clone(),
+                move |index, sample_rate| {
+                    let toml = E::INSTRUMENTS[index.min(E::INSTRUMENTS.len() - 1)];
+                    let def = parse_builtin(toml);
+                    let mut engine = Engine::new(def.clone(), sample_rate);
+                    engine.set_settings(&params.settings());
+                    if let Ok(mut s) = params.state.write() {
+                        *s = state::SavedState::new(toml);
+                    }
+                    shared.set_instrument(&def);
+                    Box::new(Built { index, engine })
+                },
+                move || {
+                    ir_cabs.collect();
+                    let rate = ir_shared.rate();
+                    let want = (ir_shared.ir_generation(), rate.to_bits());
+                    if rate > 0.0 && want != loaded {
+                        loaded = want;
+                        let path = ir_params.user_ir.read().map(|p| p.clone()).unwrap_or_default();
+                        match ir::load_cab(&path, rate) {
+                            Ok((cab, status)) => {
+                                ir_cabs.offer(Box::new(cab));
+                                ir_shared.set_ir_status(status);
+                            }
+                            Err(e) => ir_shared.set_ir_status(e),
+                        }
+                    }
+                },
+            )
         };
         Self {
             params,
@@ -147,6 +179,9 @@ impl<E: Entry> Default for Wingfret<E> {
             pending: None,
             engine: None,
             swap,
+            rig: None,
+            cabs,
+            scratch: Vec::new(),
             builder,
             sample_rate: 0.0,
             shared,
@@ -296,6 +331,22 @@ impl<E: Entry> Plugin for Wingfret<E> {
             drop(b);
         }
         self.sample_rate = config.sample_rate;
+        // The rig (built-in cabinets) and the user IR for this rate, loaded here so even an
+        // offline render starts with them; the builder thread takes over later changes.
+        if self.rig.as_ref().is_none_or(|_| self.shared.rate() != config.sample_rate) {
+            let mut rig = Rig::new(config.sample_rate);
+            let path = self.params.user_ir.read().map(|p| p.clone()).unwrap_or_default();
+            match ir::load_cab(&path, config.sample_rate) {
+                Ok((cab, status)) => {
+                    rig.set_user_cab(Some(Box::new(cab)));
+                    self.shared.set_ir_status(status);
+                }
+                Err(e) => self.shared.set_ir_status(e),
+            }
+            self.rig = Some(rig);
+        }
+        self.shared.set_rate(config.sample_rate);
+        self.scratch = vec![0.0; config.max_buffer_size as usize];
         let rebuild =
             self.engine.as_ref().is_none_or(|b| b.engine.sample_rate() != config.sample_rate);
         if rebuild {
@@ -315,6 +366,9 @@ impl<E: Entry> Plugin for Wingfret<E> {
     fn reset(&mut self) {
         if let Some(b) = self.engine.as_mut() {
             b.engine.reset();
+        }
+        if let Some(r) = self.rig.as_mut() {
+            r.reset();
         }
     }
 
@@ -410,6 +464,29 @@ impl<E: Entry> Plugin for Wingfret<E> {
                 }
             }
             pos += done;
+        }
+
+        // Built-in amp and cabinet. A new user cabinet is swapped in here; the old one goes back
+        // to the builder thread to be dropped.
+        if let Some(rig) = self.rig.as_mut() {
+            if let Some(cab) = self.cabs.take() {
+                if cab.sample_rate() == self.sample_rate {
+                    if let Some(old) = rig.set_user_cab(Some(cab)) {
+                        self.cabs.retire(old);
+                    }
+                } else {
+                    self.cabs.retire(cab);
+                }
+            }
+            rig.configure(&self.params.rig_settings());
+            match outs {
+                [left, right, ..] => rig.process(&mut left[..frames], &mut right[..frames]),
+                [mono] => {
+                    let n = frames.min(self.scratch.len());
+                    rig.process(&mut mono[..n], &mut self.scratch[..n]);
+                }
+                [] => {}
+            }
         }
 
         // Publish the fingering for the fretboard view.
