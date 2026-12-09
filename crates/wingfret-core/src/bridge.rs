@@ -121,7 +121,8 @@ impl Bridge {
 
     /// `incoming[s]` is the physical displacement wave arriving at the bridge on string `s`.
     /// Writes the reflected waves into `outgoing` and returns the total transverse force on the
-    /// bridge (arbitrary units). For displacement waves the string slope at the bridge is
+    /// bridge (arbitrary units): each string's slope weighted by its impedance (tension over
+    /// wave speed) relative to the instrument's mean, so heavy strings push harder. For displacement waves the string slope at the bridge is
     /// proportional to the time derivative of `outgoing - incoming`.
     #[inline]
     pub fn scatter(
@@ -159,7 +160,7 @@ impl Bridge {
         let mut force = 0.0;
         for s in 0..n {
             let diff = outgoing[s] - incoming[s];
-            force += diff - self.prev_diff[s];
+            force += self.z[s] * (diff - self.prev_diff[s]);
             self.prev_diff[s] = diff;
         }
         force
@@ -230,6 +231,7 @@ mod tests {
                 BridgeMode { hz: 150.0, q: 20.0, weight: 1.0 },
                 BridgeMode { hz: 420.0, q: 30.0, weight: 0.6 },
             ],
+            piezo_trim_db: 0.0,
         }
     }
 

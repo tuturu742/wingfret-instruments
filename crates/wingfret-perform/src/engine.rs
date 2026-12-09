@@ -278,6 +278,7 @@ impl Engine {
             pluck_log: [(0, 0, false); PLUCK_LOG],
             pluck_count: 0,
         };
+        e.piezo.set_trim_db(e.inst.bridge.piezo_trim_db);
         e.apply_all_settings();
         e
     }

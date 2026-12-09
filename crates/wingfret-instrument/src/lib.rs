@@ -168,11 +168,15 @@ pub struct BridgeDef {
     pub admittance: f32,
     #[serde(default = "d_modes")]
     pub modes: Vec<BridgeMode>,
+    /// Level of the under-saddle piezo, dB, set so it plays about as loud as the magnetic
+    /// pickups of this instrument (calibrated by a test).
+    #[serde(default)]
+    pub piezo_trim_db: f32,
 }
 
 impl Default for BridgeDef {
     fn default() -> Self {
-        Self { admittance: d_admittance(), modes: d_modes() }
+        Self { admittance: d_admittance(), modes: d_modes(), piezo_trim_db: 0.0 }
     }
 }
 
@@ -387,6 +391,7 @@ pub fn validate(mut def: InstrumentDef) -> Result<Loaded, Error> {
     }
     let b = &mut def.bridge;
     c.f("bridge admittance", &mut b.admittance, 0.0, 0.2);
+    c.f("bridge piezo_trim_db", &mut b.piezo_trim_db, -24.0, 24.0);
     if b.modes.len() > MAX_BRIDGE_MODES {
         c.warnings.push(format!(
             "{} bridge modes given, only the first {MAX_BRIDGE_MODES} are used",

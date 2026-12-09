@@ -85,3 +85,7 @@ aperture_m = 0.006
 resonance_hz = 4500
 resonance_q = 1.8
 output = 1.4
+
+[bridge]
+# Piezo level relative to the common gain, so it plays about as loud as the magnetic pickups.
+piezo_trim_db = 0.0

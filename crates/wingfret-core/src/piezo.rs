@@ -8,10 +8,10 @@
 
 use crate::filters::Biquad;
 
-/// Scale from bridge force to the pickup signal units the output stage expects (so a piezo note
-/// reaches the same DI level as a magnetic one). Set by `piezo_level_is_calibrated` in
-/// `wingfret-cli`.
-pub const PIEZO_GAIN: f32 = 6.0e-4;
+/// Scale from bridge force to the pickup signal units the output stage expects, so a piezo
+/// plays about as loud (RMS) as the magnetic pickups; each instrument fine-tunes it with its
+/// `piezo_trim_db`. Set by `piezo_matches_the_magnetic_level` in `wingfret-cli`.
+pub const PIEZO_GAIN: f32 = 1.0e-3;
 
 const HIGHPASS_HZ: f64 = 70.0;
 const PRESENCE_HZ: f64 = 2800.0;
@@ -24,13 +24,20 @@ pub struct Piezo {
     hp: Biquad,
     presence: Biquad,
     top: Biquad,
+    /// Per-instrument level (linear), from the instrument's `piezo_trim_db`.
+    trim: f32,
 }
 
 impl Piezo {
     pub fn new(fs: f32) -> Self {
         let f = fs as f64;
-        let mut p =
-            Self { fs, hp: Biquad::default(), presence: Biquad::default(), top: Biquad::default() };
+        let mut p = Self {
+            fs,
+            hp: Biquad::default(),
+            presence: Biquad::default(),
+            top: Biquad::default(),
+            trim: 1.0,
+        };
         p.hp.set_highpass(HIGHPASS_HZ, 0.707, f);
         p.presence.set_peak(PRESENCE_HZ, PRESENCE_DB, 1.2, f);
         p.top.set_lowpass(TOP_CUT_HZ, 0.707, f);
@@ -40,8 +47,13 @@ impl Piezo {
     /// One sample of bridge force in, pickup signal out.
     #[inline]
     pub fn process(&mut self, force: f32) -> f32 {
-        let x = force * self.fs * PIEZO_GAIN;
+        let x = force * self.fs * PIEZO_GAIN * self.trim;
         self.top.process(self.presence.process(self.hp.process(x)))
+    }
+
+    /// The instrument's piezo level, dB.
+    pub fn set_trim_db(&mut self, db: f32) {
+        self.trim = 10f32.powf(db.clamp(-24.0, 24.0) / 20.0);
     }
 
     pub fn reset(&mut self) {

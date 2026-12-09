@@ -297,7 +297,11 @@ impl WaveguideBank {
             pending: false,
             tap_frac: [[0.0; MAX_TAPS]; MAX_STRINGS],
             action_mm: 1.8,
-            bridge_def: wingfret_instrument::BridgeDef { admittance: 0.0, modes: Vec::new() },
+            bridge_def: wingfret_instrument::BridgeDef {
+                admittance: 0.0,
+                modes: Vec::new(),
+                piezo_trim_db: 0.0,
+            },
             impedance: [1.0; MAX_STRINGS],
             buzz_clearance: BUZZ_CLEARANCE_MAX,
         }

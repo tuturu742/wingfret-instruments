@@ -252,6 +252,8 @@ pub struct ModalBank {
     pending: bool,
     /// Tap positions of the last processed block.
     taps: Taps,
+    /// String impedance relative to the instrument's mean (weights each string's bridge force).
+    z_rel: [f32; MAX_STRINGS],
 }
 
 impl Default for ModalBank {
@@ -276,6 +278,7 @@ impl ModalBank {
             silent: true,
             pending: false,
             taps: Taps::single(0.1),
+            z_rel: [1.0; MAX_STRINGS],
         }
     }
 
@@ -437,6 +440,15 @@ impl StringBank for ModalBank {
             };
         }
         self.action_mm = inst.action_mm;
+        // Wave impedance T / c with c = 2 L f, relative to the mean (as the waveguide's bridge).
+        let mut z = [0.0f32; MAX_STRINGS];
+        for (s, d) in inst.strings.iter().take(self.n).enumerate() {
+            z[s] = d.tension_n / (2.0 * d.scale_length_m * midi_to_hz(d.note, 440.0));
+        }
+        let mean = z[..self.n].iter().sum::<f32>() / self.n.max(1) as f32;
+        for s in 0..MAX_STRINGS {
+            self.z_rel[s] = if mean > 0.0 && s < self.n { z[s] / mean } else { 1.0 };
+        }
         self.set_reference_pitch(self.a4_hz);
         for s in 0..self.voices.len() {
             self.reset(s);
@@ -717,6 +729,7 @@ impl StringBank for ModalBank {
                     self.update(s);
                 }
                 let action_mm = self.action_mm;
+                let z_rel = self.z_rel[s];
                 let buzz_clearance = self.buzz_clearance;
                 let v = &mut self.voices[s];
                 v.ctr += 1;
@@ -775,7 +788,7 @@ impl StringBank for ModalBank {
                 let c = v.modes.count;
                 let slope: f32 =
                     v.modes.re[..c].iter().enumerate().map(|(k, a)| (k + 1) as f32 * a).sum();
-                out.add_bridge(i, -2.0 * PI * v.f1 / fs * slope);
+                out.add_bridge(i, -2.0 * PI * v.f1 / fs * slope * z_rel);
                 energy_peak = energy_peak.max(v.modes.re[0].abs());
             }
             let v = &mut self.voices[s];
