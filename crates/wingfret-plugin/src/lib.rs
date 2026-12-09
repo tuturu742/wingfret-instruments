@@ -77,6 +77,10 @@ pub type WingfretGuitars = Wingfret<Guitars>;
 pub type WingfretBass = Wingfret<Bass>;
 
 /// Auxiliary outputs: one per string, then the piezo pickup.
+/// Click-to-play: velocity of a clicked note, and the shortest time it sounds.
+const AUDITION_VELOCITY: f32 = 0.75;
+const AUDITION_MIN_S: f32 = 0.3;
+
 const AUX_PORTS: usize = MAX_STRINGS + 1;
 const AUX_PORT_NAMES: [&str; AUX_PORTS] = [
     "String 1",
@@ -126,6 +130,10 @@ pub struct Wingfret<E: Entry> {
     editor_state: Arc<EguiEditorState>,
     repaint: RepaintNotifier,
     last_view: Option<FingeringView>,
+    /// Click-to-play: the last press handled, and the string still sounding with how long it
+    /// has sounded (samples).
+    audition_seen: Option<u16>,
+    audition_held: Option<(u16, usize, u32)>,
     /// Transport position expected at the start of the next block (to detect jumps and loops).
     expected_pos: Option<i64>,
     was_playing: bool,
@@ -196,6 +204,8 @@ impl<E: Entry> Default for Wingfret<E> {
             ),
             repaint: RepaintNotifier::new(),
             last_view: None,
+            audition_seen: None,
+            audition_held: None,
             expected_pos: None,
             was_playing: false,
             active_lookahead_ms: 0.0,
@@ -479,6 +489,26 @@ impl<E: Entry> Plugin for Wingfret<E> {
             _ => None,
         };
         engine.set_transport(song);
+
+        // Click-to-play from the instrument window: a press plays at once; the release mutes,
+        // but not before the note has sounded a moment (a quick click is still heard).
+        let (press, released) = self.shared.audition();
+        if let Some(a) = press
+            && self.audition_seen != Some(a.seq)
+        {
+            self.audition_seen = Some(a.seq);
+            engine.audition(a.string as usize, Some(a.fret as f32), AUDITION_VELOCITY);
+            self.audition_held = Some((a.seq, a.string as usize, 0));
+        }
+        if let Some((seq, s, age)) = self.audition_held {
+            let min = (AUDITION_MIN_S * self.sample_rate) as u32;
+            if released == seq && age >= min {
+                engine.audition(s, None, 0.0);
+                self.audition_held = None;
+            } else {
+                self.audition_held = Some((seq, s, age.saturating_add(frames as u32)));
+            }
+        }
 
         // Queue the block's events; the engine dispatches them at their sample.
         while let Some(ev) = context.next_event() {

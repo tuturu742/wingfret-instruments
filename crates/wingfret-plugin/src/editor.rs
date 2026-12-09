@@ -55,6 +55,18 @@ pub struct Editor {
     preset: Option<usize>,
     logo: Option<egui::TextureHandle>,
     tab: Tab,
+    /// Click-to-play: the last press number, and the press still held down.
+    audition_seq: u16,
+    audition_down: Option<u16>,
+}
+
+/// What a click on the instrument drawing asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FretboardAction {
+    /// Hold the fretting hand at this fret (0 = automatic fingering).
+    Hand(i32),
+    /// Play this string at this fret while the button is held.
+    Play { string: usize, fret: i32 },
 }
 
 /// The pages of controls under the fretboard.
@@ -178,6 +190,8 @@ impl Editor {
             preset: None,
             logo: None,
             tab: Tab::Play,
+            audition_seq: 0,
+            audition_down: None,
         }
     }
 }
@@ -200,6 +214,9 @@ impl NiceEguiApp for Editor {
 
     fn editor_closed(&mut self) {
         self.gui = None;
+        if let Some(seq) = self.audition_down.take() {
+            self.shared.audition_release(seq);
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut nice_plug_egui::Frame) {
@@ -254,17 +271,35 @@ impl NiceEguiApp for Editor {
             });
             ui.add_space(8.0);
 
-            let clicked = draw_fretboard(ui, &self.inst, p, &snap, p.left_handed.value());
-            if let Some(fret) = clicked {
-                setter.begin_set_parameter(&p.hand_position);
-                setter.set_parameter(&p.hand_position, fret);
-                setter.end_set_parameter(&p.hand_position);
+            match draw_fretboard(ui, &self.inst, p, &snap, p.left_handed.value()) {
+                Some(FretboardAction::Hand(fret)) => {
+                    setter.begin_set_parameter(&p.hand_position);
+                    setter.set_parameter(&p.hand_position, fret);
+                    setter.end_set_parameter(&p.hand_position);
+                }
+                Some(FretboardAction::Play { string, fret }) => {
+                    if let Some(seq) = self.audition_down.take() {
+                        self.shared.audition_release(seq);
+                    }
+                    self.audition_seq = self.audition_seq.wrapping_add(1).max(1);
+                    let seq = self.audition_seq;
+                    self.shared.audition_press(seq, string as u8, fret.clamp(0, 255) as u8);
+                    self.audition_down = Some(seq);
+                }
+                None => {}
+            }
+            if let Some(seq) = self.audition_down
+                && !ui.input(|i| i.pointer.primary_down())
+            {
+                self.shared.audition_release(seq);
+                self.audition_down = None;
             }
 
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(
-                    "Click a fret to hold the fretting hand there; click the nut or right-click to \
+                    "Click a string to hear it at that fret (it sounds while held). Click the fret \
+                     numbers to hold the fretting hand there; click the nut or right-click to \
                      return to automatic fingering.",
                 )
                 .color(col::DIM)
@@ -489,14 +524,16 @@ fn note_name(note: f32) -> &'static str {
     NAMES[(note.round() as i32).rem_euclid(12) as usize]
 }
 
-/// Draws the instrument and returns a fret to lock the hand at (0 = automatic) when clicked.
+/// Draws the instrument and returns what a click asks for: on a string, play it at that fret;
+/// on the fret numbers (or elsewhere along the neck), hold the hand there; on the nut or with the
+/// right button, automatic fingering.
 pub fn draw_fretboard(
     ui: &mut egui::Ui,
     inst: &InstrumentDef,
     p: &WingfretParams,
     snap: &Snapshot,
     left_handed: bool,
-) -> Option<i32> {
+) -> Option<FretboardAction> {
     let n = inst.strings.len().min(MAX_STRINGS);
     let last = n.saturating_sub(1);
     let frets = if inst.fret_count == 0 { 24.0 } else { inst.fret_count as f32 };
@@ -520,7 +557,7 @@ pub fn draw_fretboard(
     let px_per_mm = ((width - 2.0 * PAD_PX) / (head_mm + length_mm + tail_mm))
         .min(MAX_DRAWING_H_PX / (up_mm + down_mm));
     let height = (up_mm + down_mm) * px_per_mm + 2.0 * PAD_PX;
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
     // Centred horizontally when the height limits the scale.
     let spare = width - 2.0 * PAD_PX - (head_mm + length_mm + tail_mm) * px_per_mm;
     let g = Geo::new(
@@ -715,19 +752,42 @@ pub fn draw_fretboard(
     }
     painter.extend(sh);
 
-    // Manual override: click a fret to lock the hand there; nut or right-click returns to auto.
+    // Right-click returns to automatic fingering.
     if resp.secondary_clicked() {
-        return Some(0);
+        return Some(FretboardAction::Hand(0));
     }
-    if resp.clicked()
-        && let Some(mut pos) = resp.interact_pointer_pos()
-    {
+    let pressed = resp.hovered() && ui.input(|i| i.pointer.primary_pressed());
+    if pressed && let Some(mut pos) = resp.interact_pointer_pos().or(resp.hover_pos()) {
         if left_handed {
             pos.x = axis2 - pos.x;
         }
-        return Some(fret_at(&g, pos, frets));
+        if let Some((string, fret)) = string_at(&g, pos, frets) {
+            return Some(FretboardAction::Play { string, fret });
+        }
+        if pos.x <= g.wire_x(frets) {
+            return Some(FretboardAction::Hand(fret_at(&g, pos, frets)));
+        }
     }
     None
+}
+
+/// String and fret under a click on the strings (between the nut and the last fret), if any.
+fn string_at(g: &Geo, pos: Pos2, frets: f32) -> Option<(usize, i32)> {
+    if g.n == 0 {
+        return None;
+    }
+    let s = (0..g.n).min_by(|&a, &b| {
+        (pos.y - g.string_y(a, pos.x)).abs().total_cmp(&(pos.y - g.string_y(b, pos.x)).abs())
+    })?;
+    let gap = if g.n > 1 { 2.0 * g.spread(pos.x) / (g.n - 1) as f32 } else { 8.0 };
+    if (pos.y - g.string_y(s, pos.x)).abs() > 0.5 * gap.max(6.0) {
+        return None;
+    }
+    if pos.x < g.fret_x(s, 0.0) - 0.5 * gap || pos.x > g.fret_x(s, frets) {
+        return None;
+    }
+    let fret = (1..=frets as i32).find(|&f| pos.x <= g.fret_x(s, f as f32)).unwrap_or(0);
+    Some((s, if pos.x <= g.fret_x(s, 0.0) + 2.0 { 0 } else { fret }))
 }
 
 /// Fret under a click (0 = at or before the nut).

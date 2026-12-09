@@ -32,6 +32,10 @@ pub struct Shared {
     ir_loaded: AtomicU64,
     rate: AtomicU32,
     ir_status: RwLock<String>,
+    /// Click-to-play from the instrument window: the last press, `(seq << 16) | (string << 8) |
+    /// fret` (0 = none yet), and the `seq` of the last released press.
+    audition_press: AtomicU32,
+    audition_release: AtomicU32,
 }
 
 impl Default for Shared {
@@ -51,6 +55,8 @@ impl Default for Shared {
             ir_loaded: AtomicU64::new(u64::MAX),
             rate: AtomicU32::new(0),
             ir_status: RwLock::new(String::new()),
+            audition_press: AtomicU32::new(0),
+            audition_release: AtomicU32::new(0),
         }
     }
 }
@@ -68,7 +74,36 @@ pub struct Snapshot {
     pub out_of_range: u32,
 }
 
+/// A click-to-play press as the audio thread reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Audition {
+    pub seq: u16,
+    pub string: u8,
+    pub fret: u8,
+}
+
 impl Shared {
+    /// GUI: a fret was pressed in the instrument window (`seq` counts presses, never 0).
+    pub fn audition_press(&self, seq: u16, string: u8, fret: u8) {
+        let word = ((seq as u32) << 16) | ((string as u32) << 8) | fret as u32;
+        self.audition_press.store(word, Ordering::Release);
+    }
+
+    /// GUI: the press `seq` was released.
+    pub fn audition_release(&self, seq: u16) {
+        self.audition_release.store(seq as u32, Ordering::Release);
+    }
+
+    /// Audio thread: the last press (if any) and the last released press. Real-time safe.
+    pub fn audition(&self) -> (Option<Audition>, u16) {
+        let w = self.audition_press.load(Ordering::Acquire);
+        let press = (w != 0).then_some(Audition {
+            seq: (w >> 16) as u16,
+            string: (w >> 8) as u8,
+            fret: w as u8,
+        });
+        (press, self.audition_release.load(Ordering::Acquire) as u16)
+    }
     /// GUI: the user IR path changed; load it again.
     pub fn request_ir_load(&self) {
         self.ir_gen.fetch_add(1, Ordering::AcqRel);
