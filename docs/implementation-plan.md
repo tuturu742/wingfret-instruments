@@ -306,3 +306,10 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
   GPL-compatible licence.
 - **Performance scripts:** `wingfret play script.toml -o out.wav` plays notes, keyswitches, CCs and bends
   through the full engine (`tests/clips/m2-*.toml`).
+
+### Build: glibc floor
+- Spinus runs as a Flatpak (runtime org.freedesktop.Platform 25.08, glibc 2.42) and could not load bundles
+  built on the development machine (glibc 2.43): `atan2f@GLIBC_2.43` from egui's math crate, plus
+  `pidfd_*@GLIBC_2.39` from the Rust standard library. Not fixable in our code.
+- Release bundles are built in CI on Ubuntu 22.04 and checked with `scripts/check-glibc.sh` against a
+  floor of glibc 2.35. Local builds are for development only.

@@ -25,7 +25,9 @@ jobs:
       - run: cargo test --workspace
 
   validate-plugin:
-    runs-on: ubuntu-24.04
+    # Built on the oldest supported glibc (2.35): bundles built on newer systems link newer symbol
+    # versions and fail to load in Flatpak hosts and older distributions.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -49,6 +51,8 @@ jobs:
         run: cargo xtask bundle wingfret-plugin --release
       - name: clap-validator (release)
         run: ./validators/clap-validator validate "target/bundled/Wingfret Guitars.clap"
+      - name: glibc floor (2.35)
+        run: scripts/check-glibc.sh 2.35 "target/bundled/Wingfret Guitars.clap" "target/bundled/Wingfret Guitars.vst3"
       - name: pluginval (VST3)
         run: ./validators/pluginval --strictness-level 8 --skip-gui-tests --validate-in-process --timeout-ms 300000 --validate "target/bundled/Wingfret Guitars.vst3"
       - uses: actions/upload-artifact@v4
