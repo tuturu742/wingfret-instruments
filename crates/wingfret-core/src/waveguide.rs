@@ -841,6 +841,8 @@ impl StringBank for WaveguideBank {
         let mut peak = [0.0f32; MAX_STRINGS];
         let mut incoming = [0.0f32; MAX_STRINGS];
         let mut outgoing = [0.0f32; MAX_STRINGS];
+        let mut tail_in = [0.0f32; MAX_STRINGS];
+        let mut tail_diff = [0.0f32; MAX_STRINGS];
         let mut noise_cells = [[(0usize, 0usize); NOISE_VOICES]; MAX_STRINGS];
         // Collision point per string: cells, clearance (mm) and how hard the fret pushes back
         // (0.5 = the string stops at the fret, 1 = it bounces off).
@@ -930,9 +932,20 @@ impl StringBank for WaveguideBank {
                 let y = v.loss.process(v.disp.process(x));
                 // Stored second-half cells are the negated left-going wave.
                 incoming[s] = -y;
+                // The fading old note after a retake: its wave reaches the rigid bridge too.
+                if any_tail && v.tail.left > 0 {
+                    let t = &mut v.tail;
+                    let x = t.line.read(t.n_line);
+                    let y = t.loss.process(t.disp.process(x));
+                    tail_in[s] = y;
+                    // Rigid bridge: the wave returns as it came, a difference of 2y at the saddle.
+                    tail_diff[s] = t.gain() * 2.0 * y;
+                } else {
+                    tail_diff[s] = 0.0;
+                }
             }
 
-            let force = self.bridge.scatter(n, &incoming, &mut outgoing);
+            let force = self.bridge.scatter(n, &incoming, &mut outgoing, &tail_diff);
             out.set_bridge(i, force);
 
             for s in 0..n {
@@ -964,10 +977,8 @@ impl StringBank for WaveguideBank {
                     let t = &mut v.tail;
                     let g = t.gain();
                     t.left -= 1;
-                    let x = t.line.read(t.n_line);
-                    let y = t.loss.process(t.disp.process(x));
-                    // Rigid bridge for the fading note.
-                    t.line.push(y);
+                    // Read and filtered before the bridge; rigid bridge for the fading note.
+                    t.line.push(tail_in[s]);
                     for (k, ty) in tail_y.iter_mut().enumerate().take(ntaps) {
                         let (right, left) = t.map.cells_of(t.tap_frac[k]);
                         *ty = g * (t.line.read(1.0 + right) - t.line.read(1.0 + left));
