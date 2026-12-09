@@ -31,6 +31,9 @@ cargo xtask bundle wingfret-plugin --release   # -> target/bundled/Wingfret Guit
 cargo run --release -p wingfret-cli -- --help  # offline renders, pitch analysis, CPU benchmark
 ```
 
+Bundles built on this machine need its glibc. For hosts in a Flatpak sandbox or on older systems, use the
+bundles from CI (built on Ubuntu 22.04, glibc 2.35; `scripts/check-glibc.sh` checks a bundle).
+
 Install for testing: copy `Wingfret Guitars.clap` to `~/.clap/` and `Wingfret Guitars.vst3` to
 `~/.vst3/`, then rescan plugins in your host.
 
