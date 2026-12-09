@@ -7,7 +7,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use wingfret_perform::{Engine, EngineSettings, InputEvent, InputMode};
+use wingfret_perform::{BankKind, Engine, EngineSettings, InputEvent, InputMode};
 
 struct Counting;
 
@@ -36,9 +36,24 @@ static A: Counting = Counting;
 
 #[test]
 fn engine_does_not_allocate_on_the_audio_path() {
+    exercise(BankKind::Waveguide);
+}
+
+/// The same with the modal string bank, including switching models on the audio thread.
+#[test]
+fn modal_engine_does_not_allocate_on_the_audio_path() {
+    exercise(BankKind::Modal);
+}
+
+fn exercise(model: BankKind) {
     let inst =
         wingfret_instrument::parse(include_str!("../../../instruments/wren.toml")).unwrap().def;
     let mut e = Engine::new(inst, 48_000.0);
+    // Every settings change keeps the model under test.
+    let set = |e: &mut Engine, st: &EngineSettings| {
+        e.set_settings(&EngineSettings { string_model: model, ..*st });
+    };
+    set(&mut e, &EngineSettings::default());
     let mut buf = vec![0.0f32; 512];
     let mut alt = EngineSettings::default();
     alt.performer.mode = InputMode::Mpe;
@@ -59,7 +74,7 @@ fn engine_does_not_allocate_on_the_audio_path() {
         });
         e.render(&mut buf);
         if round == 20 {
-            e.set_settings(&alt);
+            set(&mut e, &alt);
         }
         e.handle(InputEvent::NoteOff { channel: 1 + round % 4, key, voice_id: None });
         e.render(&mut buf);
@@ -68,7 +83,7 @@ fn engine_does_not_allocate_on_the_audio_path() {
     // transport jumps, hand lock.
     let mut m3 = EngineSettings { humanize: 1.0, fret_buzz: 1.0, noise: 1.0, ..Default::default() };
     m3.performer.bend_open_strings = true;
-    e.set_settings(&m3);
+    set(&mut e, &m3);
     e.set_transport(Some((0.0, 24_000.0)));
     let on = |key| InputEvent::NoteOn { channel: 0, key, velocity: 0.8, voice_id: None };
     let off = |key| InputEvent::NoteOff { channel: 0, key, voice_id: None };
@@ -108,7 +123,7 @@ fn engine_does_not_allocate_on_the_audio_path() {
             if round % 2 == 0 { VoicingMode::Guitar } else { VoicingMode::AsPlayed };
         st.performer.strum.pattern = (round % 9) as u8;
         st.lookahead_ms = if round % 4 == 0 { 30.0 } else { 0.0 };
-        e.set_settings(&st);
+        set(&mut e, &st);
         let root = 48 + (round % 12) as u8;
         for k in [root, root + 4, root + 7] {
             e.queue(0, on(k));
@@ -134,7 +149,7 @@ fn engine_does_not_allocate_on_the_audio_path() {
             fretless: round % 2 == 0,
             ..Default::default()
         };
-        e.set_settings(&st);
+        set(&mut e, &st);
         e.queue(0, on(32 + (round % 2) as u8));
         e.queue(10, on(40 + round as u8));
         e.queue(4000, on(45 + round as u8));
@@ -146,6 +161,14 @@ fn engine_does_not_allocate_on_the_audio_path() {
         e.queue(0, on(24));
         e.render(&mut buf);
     }
+    // Switching models mid-note.
+    e.queue(0, on(52));
+    e.render(&mut buf);
+    let other = if model == BankKind::Modal { BankKind::Waveguide } else { BankKind::Modal };
+    e.set_settings(&EngineSettings { string_model: other, ..Default::default() });
+    e.render(&mut buf);
+    e.set_settings(&EngineSettings { string_model: model, ..Default::default() });
+    e.render(&mut buf);
     e.handle(InputEvent::AllNotesOff);
     e.reset();
     e.render(&mut buf);

@@ -12,8 +12,8 @@ use wingfret_core::output::{OutputSettings, OutputStage};
 use wingfret_core::pickup::{PICKUP_BLOCK, PickupSettings, PickupStage, Selector};
 use wingfret_core::piezo::Piezo;
 use wingfret_core::{
-    BankOutput, Capacity, Damping, Excitation, ExcitationKind, Glide, NoiseBurst, Stop, StringBank,
-    Taps, Termination, WaveguideBank,
+    BankKind, BankOutput, Banks, Capacity, Damping, Excitation, ExcitationKind, Glide, NoiseBurst,
+    Stop, StringBank, Taps, Termination,
 };
 use wingfret_instrument::{InstrumentDef, MAX_PICKUPS, MAX_STRINGS};
 
@@ -153,6 +153,8 @@ pub struct EngineSettings {
     /// centred on the beat, humanising can move notes earlier and chords played slightly apart
     /// are gathered. The plugin reports it to the host as latency.
     pub lookahead_ms: f32,
+    /// String model: waveguide (default) or modal.
+    pub string_model: BankKind,
 }
 
 impl Default for EngineSettings {
@@ -181,6 +183,7 @@ impl Default for EngineSettings {
             plucking: Plucking::Pick,
             fretless: false,
             piezo_mix: 0.0,
+            string_model: BankKind::Waveguide,
         }
     }
 }
@@ -190,7 +193,7 @@ pub struct Engine {
     inst: InstrumentDef,
     fs: f32,
     n: usize,
-    bank: WaveguideBank,
+    bank: Banks,
     bank_out: BankOutput,
     taps: Taps,
     pickups: PickupStage,
@@ -236,7 +239,7 @@ impl Engine {
     /// Build an engine for `inst` at `fs`. Allocates; not real-time safe.
     pub fn new(inst: InstrumentDef, fs: f32) -> Self {
         let caps = Capacity::for_rate(PICKUP_BLOCK, fs);
-        let mut bank = WaveguideBank::new();
+        let mut bank = Banks::new();
         bank.prepare(fs, &caps);
         bank.set_instrument(&inst);
         let settings = EngineSettings::default();
@@ -295,7 +298,7 @@ impl Engine {
         &self.performer
     }
 
-    pub fn bank(&self) -> &WaveguideBank {
+    pub fn bank(&self) -> &Banks {
         &self.bank
     }
 
@@ -320,6 +323,7 @@ impl Engine {
 
     fn apply_all_settings(&mut self) {
         let s = self.settings;
+        self.bank.set_kind(s.string_model);
         self.bank.set_reference_pitch(s.reference_hz);
         self.bank.set_capo(s.capo);
         self.events.clear();
@@ -343,6 +347,10 @@ impl Engine {
             return;
         }
         self.settings = *new;
+        if new.string_model != old.string_model {
+            self.bank.set_kind(new.string_model);
+            self.quiet = false;
+        }
         if new.reference_hz != old.reference_hz {
             self.bank.set_reference_pitch(new.reference_hz);
         }

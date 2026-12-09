@@ -420,6 +420,27 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
 - **CPU** (Wren, 48 kHz): engine 1.2 %; with high-gain amp and a built-in cabinet 2.0 %; with a 0.5 s
   stereo user IR 3.2 % of one core.
 
+### M7
+- **Modal bank** (`wingfret-core::modal`) behind the same `StringBank`; `Banks` dispatches to the
+  chosen one. Control state goes to both banks, so switching is instant and allocation-free; what is
+  ringing stops. Chosen with the "String Model" parameter, `string_model` in scripts, or
+  `--model modal` on `play`, `render-all` and `bench`.
+- **A/B on an ideal string** (no stiffness, rigid bridge): both models agree within 0.1 dB in level,
+  decay over 2 s and brightness on every tested note of Wren and Tawny. This validates the pluck
+  projection, tap shapes and decay mapping, and is kept as a test.
+- **A/B on the real instruments:** pitch is exact in both models (partial 1 within ±0.01 cent in the
+  modal bank). Level within 3 dB, decay within 7 dB (notes near a bridge resonance decay faster in the
+  waveguide, whose bridge moves). The waveguide is brighter: by 2 to 6 dB on guitars and 9 to 15 dB on
+  basses. Without stiffness the difference vanishes, so it comes from the waveguide's stiffness
+  filter. It is an allpass chain at the bridge with a delay budget; a pluck shape written into the
+  loop does not account for it, which inflates the upper partials. The modal bank keeps the ideal
+  pluck spectrum. **Follow-up:** make the waveguide's excitation dispersion-aware (or calibrate the
+  bass voicing against the modal reference), because the basses' treble is currently partly an
+  artifact.
+- **CPU** (48 kHz, strummed chords): Wren 5.0 % of one core (waveguide 1.2 %), Vesper 3.0 %
+  (waveguide 1.2 %). Silent strings are skipped (no bridge coupling to keep them going).
+- The waveguide stays the default.
+
 ### Build: glibc floor
 - Spinus runs as a Flatpak (runtime org.freedesktop.Platform 25.08, glibc 2.42) and could not load bundles
   built on the development machine (glibc 2.43): `atan2f@GLIBC_2.43` from egui's math crate, plus

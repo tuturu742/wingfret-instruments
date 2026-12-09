@@ -206,6 +206,11 @@ impl BankOutput {
         self.bridge[i] = v;
     }
 
+    #[inline]
+    pub(crate) fn add_bridge(&mut self, i: usize, v: f32) {
+        self.bridge[i] += v;
+    }
+
     pub(crate) fn clear(&mut self, strings: usize, taps: usize) {
         for s in 0..strings {
             for t in 0..taps {

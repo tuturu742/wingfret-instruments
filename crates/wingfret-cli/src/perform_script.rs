@@ -8,6 +8,7 @@
 //! pickup = "neck"            # bridge | bridge_middle | middle | middle_neck | neck
 //! plucking = "fingers"       # pick | fingers
 //! fretless = true
+//! string_model = "modal"     # waveguide (default) | modal
 //! piezo_mix = 1.0
 //! # Basses start from the Bass entry's defaults: fingers at 140 mm, both pickups, keyswitch
 //! # base 0 (below the lowest string).
@@ -37,7 +38,7 @@ use wingfret_core::pickup::Selector;
 use wingfret_core::rig::{CabChoice, Rig, RigSettings};
 use wingfret_instrument::InstrumentDef;
 use wingfret_perform::strum::{PATTERNS, StrumDirection, StrumMode, VoicingMode};
-use wingfret_perform::{Articulation, Engine, EngineSettings, InputEvent, Plucking};
+use wingfret_perform::{Articulation, BankKind, Engine, EngineSettings, InputEvent, Plucking};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PlayError {
@@ -78,6 +79,7 @@ struct RawSettings {
     idle_mute: Option<bool>,
     plucking: Option<String>,
     fretless: Option<bool>,
+    string_model: Option<String>,
     piezo_mix: Option<f32>,
     /// off | clean | crunch | high_gain | bass
     amp: Option<String>,
@@ -200,6 +202,15 @@ fn articulation(name: &str) -> Option<Articulation> {
     })
 }
 
+/// Parses a string model name.
+pub fn string_model(name: &str) -> Result<BankKind, PlayError> {
+    match name {
+        "waveguide" => Ok(BankKind::Waveguide),
+        "modal" => Ok(BankKind::Modal),
+        o => Err(PlayError::Event { index: 0, msg: format!("unknown string model {o}") }),
+    }
+}
+
 pub fn load(path: &Path) -> Result<PlayScript, PlayError> {
     let raw: Raw = toml::from_str(&std::fs::read_to_string(path)?)?;
     let dir = path.parent().unwrap_or(Path::new("."));
@@ -224,6 +235,9 @@ pub fn load(path: &Path) -> Result<PlayScript, PlayError> {
     }
     if let Some(f) = raw.settings.fretless {
         settings.fretless = f;
+    }
+    if let Some(m) = &raw.settings.string_model {
+        settings.string_model = string_model(m)?;
     }
     if let Some(k) = raw.settings.keyswitch_base {
         settings.performer.keyswitch_base = k.min(123);

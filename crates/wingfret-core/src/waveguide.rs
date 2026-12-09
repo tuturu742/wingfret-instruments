@@ -28,17 +28,17 @@ use std::f64::consts::PI;
 use wingfret_instrument::{InstrumentDef, MAX_STRINGS};
 
 /// Samples between loop-filter coefficient updates.
-const CHUNK: usize = 32;
+pub(crate) const CHUNK: usize = 32;
 /// Time for damping changes (release mutes, idle mutes) to take full effect.
-const DAMP_RAMP_MS: f32 = 15.0;
+pub(crate) const DAMP_RAMP_MS: f32 = 15.0;
 /// Peak pluck displacement at velocity 1, millimetres.
-const PLUCK_MM: f32 = 2.5;
+pub(crate) const PLUCK_MM: f32 = 2.5;
 /// A string whose displacement exceeds this (mm) has gone unstable and is reset.
-const RESET_LIMIT_MM: f32 = 50.0;
+pub(crate) const RESET_LIMIT_MM: f32 = 50.0;
 /// Mean-square displacement (mm^2) below which a string counts as silent.
-const SILENCE_MS: f32 = 1.0e-14;
+pub(crate) const SILENCE_MS: f32 = 1.0e-14;
 /// Damping amount applied to idle strings that are hand-muted.
-const IDLE_MUTE_AMOUNT: f32 = 0.15;
+pub(crate) const IDLE_MUTE_AMOUNT: f32 = 0.15;
 /// Pitch change (semitones) after which the dispersion filter is redesigned.
 const DISPERSION_REDESIGN_SEMIS: f32 = 0.15;
 /// Smallest loop delay the reads support.
@@ -46,29 +46,29 @@ const MIN_LOOP: f32 = 6.0;
 /// Noise bursts that can play on one string at once.
 const NOISE_VOICES: usize = 2;
 /// Mean-square displacement (mm^2) above which a retaken string's old note gets a tail voice.
-const TAIL_MIN_MS: f32 = 1.0e-8;
+pub(crate) const TAIL_MIN_MS: f32 = 1.0e-8;
 /// Distance of the next fret from the stop, as a fraction of the vibrating length (one fret).
-const NEXT_FRET_FRAC: f32 = 0.0561;
+pub(crate) const NEXT_FRET_FRAC: f32 = 0.0561;
 /// Clearance at the next fret relative to the static action there, with the buzz control at 0.
-const BUZZ_CLEARANCE_MAX: f32 = 4.5;
+pub(crate) const BUZZ_CLEARANCE_MAX: f32 = 4.5;
 /// Clearance under a slapped or popped string where it was struck, relative to the static
 /// height of the string above the frets there: below 1 because the strike drives the string
 /// into the frets.
-const SLAP_CLEARANCE: f32 = 0.6;
+pub(crate) const SLAP_CLEARANCE: f32 = 0.6;
 /// How long after a slap or pop the string can hit the frets (the clank is in the attack; after
 /// it the string rings clear of them).
-const SLAP_CONTACT_MS: f32 = 40.0;
+pub(crate) const SLAP_CONTACT_MS: f32 = 40.0;
 
 #[derive(Debug, Clone, Copy, Default)]
-struct Ramp {
-    cur: f32,
-    target: f32,
+pub(crate) struct Ramp {
+    pub(crate) cur: f32,
+    pub(crate) target: f32,
     step: f32,
-    left: u32,
+    pub(crate) left: u32,
 }
 
 impl Ramp {
-    fn set(&mut self, target: f32, samples: u32) {
+    pub(crate) fn set(&mut self, target: f32, samples: u32) {
         self.target = target;
         if samples == 0 {
             self.cur = target;
@@ -80,7 +80,7 @@ impl Ramp {
     }
 
     #[inline]
-    fn next(&mut self) -> f32 {
+    pub(crate) fn next(&mut self) -> f32 {
         if self.left > 0 {
             self.left -= 1;
             self.cur = if self.left == 0 { self.target } else { self.cur + self.step };
@@ -88,7 +88,7 @@ impl Ramp {
         self.cur
     }
 
-    fn snap(&mut self) {
+    pub(crate) fn snap(&mut self) {
         self.cur = self.target;
         self.left = 0;
     }
@@ -348,19 +348,9 @@ impl WaveguideBank {
         let semis = self.semis(s, v.stop.cur, v.bend.cur);
         let f1 = self.open_hz[s] as f64 * (semis as f64 / 12.0).exp2();
         let n_total = fs / f1;
-        let amount = v.damping_amount() as f64;
-        let mut rate_lo = 1.0 / p.t60_low as f64 + amount * amount * 20.0;
-        let mut rate_hi = 1.0 / p.t60_high as f64 + amount * 60.0;
-        if v.termination == Termination::Finger {
-            // The fingertip is a soft, slightly lossy stop: highs fade sooner, the fundamental
-            // still sustains (a fretless bass keeps most of its sustain).
-            rate_lo += 0.04;
-            rate_hi += 0.9;
-        }
-        let palm = v.palm as f64;
-        rate_lo += palm * 1.5;
-        rate_hi += palm * 1.5;
-        let loss = LossCoefs::design(1.0 / rate_lo, 1.0 / rate_hi, f1, fs);
+        let (t60_lo, t60_hi) =
+            decay_times(p.t60_low, p.t60_high, v.damping_amount(), v.termination, v.palm);
+        let loss = LossCoefs::design(t60_lo, t60_hi, f1, fs);
         let was_valid = v.disp_valid;
         let redesign = !v.disp_valid || (semis - v.disp_semis).abs() > DISPERSION_REDESIGN_SEMIS;
         let dd = if redesign {
@@ -413,6 +403,78 @@ impl WaveguideBank {
             }
         }
     }
+}
+
+/// Decay times (60 dB) of low partials and of partials at 2 kHz, seconds, for a string with
+/// open-string decays `t60_low`/`t60_high` under extra damping `amount` (0..1), its stop and a
+/// palm mute (the palm's local loss is separate: it depends on where the palm rests).
+pub(crate) fn decay_times(
+    t60_low: f32,
+    t60_high: f32,
+    amount: f32,
+    termination: Termination,
+    palm: f32,
+) -> (f64, f64) {
+    let amount = amount as f64;
+    let mut rate_lo = 1.0 / t60_low as f64 + amount * amount * 20.0;
+    let mut rate_hi = 1.0 / t60_high as f64 + amount * 60.0;
+    if termination == Termination::Finger {
+        // The fingertip is a soft, slightly lossy stop: highs fade sooner, the fundamental
+        // still sustains (a fretless bass keeps most of its sustain).
+        rate_lo += 0.04;
+        rate_hi += 0.9;
+    }
+    let palm = palm as f64;
+    rate_lo += palm * 1.5;
+    rate_hi += palm * 1.5;
+    (1.0 / rate_lo, 1.0 / rate_hi)
+}
+
+/// How a pluck or strike meets the string.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Contact {
+    /// Width of the contact, metres.
+    pub(crate) width_m: f32,
+    /// Peak displacement (pluck) or step height (strike), millimetres; negative toward the board.
+    pub(crate) amp_mm: f32,
+    /// A strike gives the string velocity (slap thumb, pop snap); otherwise a displacement.
+    pub(crate) strike: bool,
+}
+
+pub(crate) fn contact(e: &Excitation) -> Contact {
+    let vel = e.velocity.clamp(0.0, 1.0);
+    let width_m = match e.kind {
+        ExcitationKind::Pick { stiffness } => 0.003 + 0.004 * (1.0 - stiffness.clamp(0.0, 1.0)),
+        ExcitationKind::Finger => 0.012,
+        // A slap hits with the bony side of the thumb.
+        ExcitationKind::Thumb => 0.006,
+        ExcitationKind::Pop => 0.003,
+        ExcitationKind::Tap | ExcitationKind::Hammer => 0.006,
+    } * (1.3 - 0.6 * vel);
+    // The thumb drives the string toward the board; a pop pulls it well away from it.
+    let amp_mm = PLUCK_MM
+        * vel
+        * match e.kind {
+            ExcitationKind::Thumb => -2.6,
+            ExcitationKind::Pop => -2.6,
+            _ => 1.0,
+        };
+    Contact {
+        width_m,
+        amp_mm,
+        strike: matches!(e.kind, ExcitationKind::Thumb | ExcitationKind::Pop),
+    }
+}
+
+/// Damper resistance relative to the string's wave impedance for a palm mute of `amount`.
+/// The palm mostly absorbs: a stiff damper would reflect and shorten the string.
+pub(crate) fn palm_resistance(amount: f32) -> f32 {
+    0.3 * amount * amount
+}
+
+/// Damper resistance relative to the wave impedance for a light harmonic touch of `amount`.
+pub(crate) fn touch_resistance(amount: f32) -> f32 {
+    4.0 * amount
 }
 
 /// Maps positions on the string to cells of the folded loop.
@@ -579,7 +641,6 @@ impl StringBank for WaveguideBank {
         if s >= self.n {
             return;
         }
-        let vel = e.velocity.clamp(0.0, 1.0);
         // Release damping is lifted when the string is played again, at once: a new note
         // starts from a retaken, quiet string.
         let v = &mut self.voices[s];
@@ -596,25 +657,11 @@ impl StringBank for WaveguideBank {
         }
         let n_line = self.current_n_line(s);
         let len = self.vibrating_length_m(s);
-        let width_m = match e.kind {
-            ExcitationKind::Pick { stiffness } => 0.003 + 0.004 * (1.0 - stiffness.clamp(0.0, 1.0)),
-            ExcitationKind::Finger => 0.012,
-            // A slap hits with the bony side of the thumb.
-            ExcitationKind::Thumb => 0.006,
-            ExcitationKind::Pop => 0.003,
-            ExcitationKind::Tap | ExcitationKind::Hammer => 0.006,
-        } * (1.3 - 0.6 * vel);
+        let c = contact(e);
         let u0 = (e.position_m / len).clamp(0.02, 0.98);
-        let k = width_m / len;
-        // The thumb drives the string toward the board; a pop pulls it well away from it.
-        let amp = PLUCK_MM
-            * vel
-            * match e.kind {
-                ExcitationKind::Thumb => -2.6,
-                ExcitationKind::Pop => -2.6,
-                _ => 1.0,
-            };
-        let slap = matches!(e.kind, ExcitationKind::Thumb | ExcitationKind::Pop);
+        let k = c.width_m / len;
+        let amp = c.amp_mm;
+        let slap = c.strike;
         self.voices[s].slap_frac = if slap { u0 } else { 0.0 };
         self.voices[s].slap_left =
             if slap { (SLAP_CONTACT_MS * 0.001 * self.fs) as u32 } else { 0 };
@@ -625,7 +672,7 @@ impl StringBank for WaveguideBank {
         // harmonics fall at 6 dB/octave instead of a pluck's 12: the slap's brightness.
         // A pop is heard as its snap: the released string slamming into the frets, modelled as
         // the same kind of strike, narrower (the string, not the thumb).
-        let strike = matches!(e.kind, ExcitationKind::Thumb | ExcitationKind::Pop);
+        let strike = c.strike;
         let step = |u: f32| amp * (0.5 * (1.0 + ((u - u0) / k.max(1e-4)).tanh()) - (1.0 - u0));
         let v = &mut self.voices[s];
         let map = LoopMap::new(n_line, v.filt_delay);
@@ -675,7 +722,7 @@ impl StringBank for WaveguideBank {
             v.palm_pos_m = position_m.clamp(0.002, 0.1);
             // Damper resistance relative to the string impedance grows with the amount. The palm
             // mostly absorbs: a stiff damper would reflect and shorten the string (sharp, bright).
-            let r = 0.3 * amount * amount;
+            let r = palm_resistance(amount);
             v.palm_alpha = 1.0 / (1.0 + 0.5 * r);
             v.dirty = true;
         }
@@ -700,7 +747,7 @@ impl StringBank for WaveguideBank {
         let v = &mut self.voices[s];
         let amount = amount.clamp(0.0, 1.0);
         // A light touch absorbs: modes with a node under the finger pass, the rest are damped.
-        let r = 4.0 * amount;
+        let r = touch_resistance(amount);
         v.touch_alpha = 1.0 / (1.0 + 0.5 * r);
         v.touch_frac = fraction.clamp(0.02, 0.98);
         v.touch_left = if amount > 0.0 { (hold_ms.max(0.0) * 0.001 * self.fs) as u32 } else { 0 };

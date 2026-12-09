@@ -29,10 +29,19 @@ enum Cmd {
         script: PathBuf,
         #[arg(short, long)]
         output: PathBuf,
+        /// String model, overriding the script: waveguide or modal.
+        #[arg(long)]
+        model: Option<String>,
     },
     /// Render every script in a directory into an output directory. String scripts are
     /// normalised; performance scripts keep the calibrated DI level.
-    RenderAll { dir: PathBuf, out: PathBuf },
+    RenderAll {
+        dir: PathBuf,
+        out: PathBuf,
+        /// String model for performance scripts, overriding the scripts: waveguide or modal.
+        #[arg(long)]
+        model: Option<String>,
+    },
     /// Measure CPU use: render a strummed chord on every string through the full engine.
     Bench {
         #[arg(long, default_value = "instruments/wren.toml")]
@@ -47,6 +56,9 @@ enum Cmd {
         rig: bool,
         #[arg(long)]
         ir_ms: Option<f32>,
+        /// String model: waveguide or modal.
+        #[arg(long, default_value = "waveguide")]
+        model: String,
     },
     /// Estimate the pitch of a single note in a WAV file.
     Pitch {
@@ -79,8 +91,11 @@ fn render_script(path: &Path, normalize: bool) -> Result<(u32, Vec<f32>), String
     Ok((s.spec.sample_rate as u32, x))
 }
 
-fn play_script(path: &Path) -> Result<(u32, Vec<f32>), String> {
-    let s = perform_script::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
+fn play_script(path: &Path, model: Option<&str>) -> Result<(u32, Vec<f32>), String> {
+    let mut s = perform_script::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(m) = model {
+        s.settings.string_model = perform_script::string_model(m).map_err(|e| e.to_string())?;
+    }
     Ok((s.sample_rate as u32, perform_script::render(&s)))
 }
 
@@ -96,8 +111,8 @@ fn run(cli: Cli) -> Result<(), String> {
                 analysis::peak(&x)
             );
         }
-        Cmd::Play { script, output } => {
-            let (fs, x) = play_script(&script)?;
+        Cmd::Play { script, output, model } => {
+            let (fs, x) = play_script(&script, model.as_deref())?;
             wav::write_mono(&output, fs, &x).map_err(|e| e.to_string())?;
             println!(
                 "{} ({:.2} s, peak {:.1} dBFS)",
@@ -106,7 +121,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 20.0 * analysis::peak(&x).max(1e-9).log10()
             );
         }
-        Cmd::RenderAll { dir, out } => {
+        Cmd::RenderAll { dir, out, model } => {
             let mut entries: Vec<_> = std::fs::read_dir(&dir)
                 .map_err(|e| e.to_string())?
                 .filter_map(|e| e.ok().map(|e| e.path()))
@@ -115,7 +130,7 @@ fn run(cli: Cli) -> Result<(), String> {
             entries.sort();
             for p in entries {
                 let (fs, x) = if perform_script::is_perform_script(&p) {
-                    play_script(&p)?
+                    play_script(&p, model.as_deref())?
                 } else {
                     render_script(&p, true)?
                 };
@@ -125,10 +140,15 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("{}", o.display());
             }
         }
-        Cmd::Bench { instrument, sample_rate, seconds, rig, ir_ms } => {
+        Cmd::Bench { instrument, sample_rate, seconds, rig, ir_ms, model } => {
             let inst = wingfret_instrument::load(&instrument).map_err(|e| e.to_string())?.def;
             let n = inst.strings.len();
             let mut e = wingfret_perform::Engine::new(inst.clone(), sample_rate);
+            let settings = wingfret_perform::EngineSettings {
+                string_model: perform_script::string_model(&model).map_err(|e| e.to_string())?,
+                ..Default::default()
+            };
+            e.set_settings(&settings);
             let block = 256;
             let mut buf = vec![0.0f32; block];
             let mut right = vec![0.0f32; block];

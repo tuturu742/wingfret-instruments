@@ -5,6 +5,7 @@
 
 pub mod amp;
 pub mod bank;
+pub mod banks;
 pub mod bridge;
 pub mod cab;
 pub mod capacity;
@@ -12,6 +13,7 @@ pub mod convolver;
 pub mod delay;
 pub mod fft;
 pub mod filters;
+pub mod modal;
 pub mod noise;
 pub mod output;
 pub mod pickup;
@@ -24,7 +26,9 @@ pub use bank::{
     BankOutput, Damping, Excitation, ExcitationKind, Glide, NoiseBurst, Stop, StringBank, Taps,
     Termination,
 };
+pub use banks::{BankKind, Banks};
 pub use capacity::Capacity;
+pub use modal::ModalBank;
 pub use waveguide::WaveguideBank;
 pub use wingfret_instrument::{InstrumentDef, MAX_STRINGS};
 
