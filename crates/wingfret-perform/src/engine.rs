@@ -278,6 +278,7 @@ impl Engine {
             pluck_log: [(0, 0, false); PLUCK_LOG],
             pluck_count: 0,
         };
+        e.piezo.set_trim_db(e.inst.bridge.piezo_trim_db);
         e.apply_all_settings();
         e
     }
@@ -910,6 +911,17 @@ impl Engine {
             }
         }
         let mut block_peak = 0.0f32;
+        // Equal-power blend: the magnetic and piezo signals are mostly uncorrelated, so a
+        // straight crossfade would dip about 3 dB in the middle of the knob.
+        let mix = self.settings.piezo_mix.clamp(0.0, 1.0);
+        let (g_mag, g_pz) = if mix <= 0.0 {
+            (1.0, 0.0)
+        } else if mix >= 1.0 {
+            (0.0, 1.0)
+        } else {
+            let (s, c) = (mix * std::f32::consts::FRAC_PI_2).sin_cos();
+            (c, s)
+        };
         for i in 0..frames {
             let mut sum = 0.0;
             for s in 0..self.n {
@@ -917,8 +929,7 @@ impl Engine {
             }
             let pz = self.piezo.process(self.bank_out.bridge()[i]);
             self.piezo_buf[i] = flush(pz * gain);
-            let mix = self.settings.piezo_mix.clamp(0.0, 1.0);
-            let y = flush(self.output.process(sum + mix * (pz - sum)));
+            let y = flush(self.output.process(g_mag * sum + g_pz * pz));
             block_peak = block_peak.max(y.abs());
             main[i] = y;
         }

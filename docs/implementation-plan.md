@@ -443,6 +443,19 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
   (waveguide 1.2 %). Silent strings are skipped (no bridge coupling to keep them going).
 - Both models ship; the waveguide stays the default.
 
+### Piezo level (found testing in Spinus)
+- The bridge force summed the strings' slopes without weighting them, so a heavy wound string
+  pushed the bridge no harder than a plain one. Chords on low strings lost piezo level (Noctule's
+  strummed chords: 7 LU quieter with the piezo up), and the level had been calibrated on note
+  peaks of the Wren only, while a piezo's peaks are sharper than its loudness.
+- Now each string's force is weighted by its wave impedance (tension over wave speed) relative to
+  the instrument's mean, in both string models. The common gain matches the Wren's piezo to its
+  magnetic pickups in loudness, and each instrument has `piezo_trim_db` under `[bridge]`.
+- A test holds every instrument's piezo within 2 dB of its magnetic level on single notes, open
+  strums and strummed chords, and keeps hard piezo strums 3 dB under the limiter.
+- Piezo Mix is an equal-power blend: the two signals are mostly uncorrelated, so a straight
+  crossfade dipped 2 to 3 dB around the middle of the knob (measured in Spinus).
+
 ### Build: glibc floor
 - Spinus runs as a Flatpak (runtime org.freedesktop.Platform 25.08, glibc 2.42) and could not load bundles
   built on the development machine (glibc 2.43): `atan2f@GLIBC_2.43` from egui's math crate, plus

@@ -79,6 +79,8 @@ resonance_q = 1.3
 output = 1.2
 
 [bridge]
+# Piezo level relative to the common gain, so it plays about as loud as the magnetic pickups.
+piezo_trim_db = 3.0
 admittance = 0.004
 modes = [
   { hz = 70.0, q = 20.0, weight = 0.8 },
