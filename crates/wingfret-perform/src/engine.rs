@@ -307,6 +307,13 @@ impl Engine {
         &self.performer
     }
 
+    /// Test hook: corrupt string `s` (inject NaN) to check that the outputs survive it.
+    #[doc(hidden)]
+    pub fn poke_string(&mut self, s: usize, v: f32) {
+        self.bank.poke(s, v);
+        self.quiet = false;
+    }
+
     pub fn bank(&self) -> &Banks {
         &self.bank
     }
@@ -326,6 +333,7 @@ impl Engine {
         }
         self.vib_depth = 0.0;
         self.pickups.reset();
+        self.piezo.reset();
         self.output.reset();
         self.apply_all_settings();
     }
@@ -942,6 +950,12 @@ impl Engine {
         self.pickups.process(&self.bank_out, &mut self.string_buf);
         let gain = self.output.gain();
         for s in 0..self.n {
+            // A string that blew up this block (the bank resets it at the block's end) is
+            // silenced here, with its pickup filters, so it cannot poison the mix or its output.
+            if !self.string_buf[s][..frames].iter().all(|x| x.is_finite()) {
+                self.string_buf[s][..frames].fill(0.0);
+                self.pickups.reset_string(s);
+            }
             let lvl = self.settings.string_level[s];
             for x in self.string_buf[s][..frames].iter_mut() {
                 *x *= lvl;
@@ -964,9 +978,20 @@ impl Engine {
             for s in 0..self.n {
                 sum += self.string_buf[s][i];
             }
-            let pz = self.piezo.process(self.bank_out.bridge()[i]);
+            let force = self.bank_out.bridge()[i];
+            let mut pz = self.piezo.process(if force.is_finite() { force } else { 0.0 });
+            if !pz.is_finite() {
+                self.piezo.reset();
+                pz = 0.0;
+            }
             self.piezo_buf[i] = flush(pz * gain);
-            let y = flush(self.output.process(g_mag * sum + g_pz * pz));
+            let mut y = self.output.process(g_mag * sum + g_pz * pz);
+            if !y.is_finite() {
+                // Never stay silent: clear the tone stage and go on.
+                self.output.reset();
+                y = 0.0;
+            }
+            let y = flush(y);
             block_peak = block_peak.max(y.abs());
             main[i] = y;
         }
@@ -1038,10 +1063,11 @@ impl Engine {
 /// Output level (linear) below which a silent bank counts as fully quiet (-140 dBFS).
 const QUIET_LEVEL: f32 = 1.0e-7;
 
-/// Replace values too small to matter with zero (keeps subnormals out of the output).
+/// Replace values too small to matter with zero (keeps subnormals out of the output), and
+/// anything not finite too.
 #[inline]
 fn flush(x: f32) -> f32 {
-    if x.abs() < 1.0e-15 { 0.0 } else { x }
+    if x.is_finite() && x.abs() >= 1.0e-15 { x } else { 0.0 }
 }
 
 fn count_magnetic(inst: &InstrumentDef) -> usize {

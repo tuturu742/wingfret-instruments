@@ -930,8 +930,10 @@ impl StringBank for WaveguideBank {
                 energy[s] += x * x;
                 peak[s] = peak[s].max(x.abs());
                 let y = v.loss.process(v.disp.process(x));
-                // Stored second-half cells are the negated left-going wave.
-                incoming[s] = -y;
+                // Stored second-half cells are the negated left-going wave. A string that blew
+                // up is reset at the end of the block; until then it must not reach the bridge,
+                // which would carry it to every other string.
+                incoming[s] = if y.is_finite() { -y } else { 0.0 };
                 // The fading old note after a retake: its wave reaches the rigid bridge too.
                 if any_tail && v.tail.left > 0 {
                     let t = &mut v.tail;
@@ -939,7 +941,7 @@ impl StringBank for WaveguideBank {
                     let y = t.loss.process(t.disp.process(x));
                     tail_in[s] = y;
                     // Rigid bridge: the wave returns as it came, a difference of 2y at the saddle.
-                    tail_diff[s] = t.gain() * 2.0 * y;
+                    tail_diff[s] = if y.is_finite() { t.gain() * 2.0 * y } else { 0.0 };
                 } else {
                     tail_diff[s] = 0.0;
                 }
