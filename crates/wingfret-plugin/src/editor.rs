@@ -136,6 +136,21 @@ fn choice_box<P: Param>(ui: &mut egui::Ui, setter: &ParamSetter, id: &str, p: &P
 
 /// The logo for the header, drawn by `design/tools/make_logo.py` (RGBA, 2x for HiDPI).
 const LOGO_RGBA: &[u8] = include_bytes!("../assets/logo-header.rgba");
+
+/// GNU FreeFont 20120503 (GPL-3.0-or-later with the font exception), see assets/fonts/README.md.
+const FREE_SANS: &[u8] = include_bytes!("../assets/fonts/FreeSans.ttf");
+const FREE_MONO: &[u8] = include_bytes!("../assets/fonts/FreeMono.ttf");
+
+/// The editor's fonts: FreeSans for text, FreeMono for numbers set in columns.
+fn fonts() -> egui::FontDefinitions {
+    use std::sync::Arc;
+    let mut f = egui::FontDefinitions::empty();
+    f.font_data.insert("FreeSans".into(), Arc::new(egui::FontData::from_static(FREE_SANS)));
+    f.font_data.insert("FreeMono".into(), Arc::new(egui::FontData::from_static(FREE_MONO)));
+    f.families.insert(egui::FontFamily::Proportional, vec!["FreeSans".into(), "FreeMono".into()]);
+    f.families.insert(egui::FontFamily::Monospace, vec!["FreeMono".into(), "FreeSans".into()]);
+    f
+}
 const LOGO_PX: [usize; 2] = [39, 64];
 
 fn logo_image() -> egui::ColorImage {
@@ -174,6 +189,7 @@ impl NiceEguiApp for Editor {
         nice_gui_ctx: GuiContext,
         _frame: &mut nice_plug_egui::Frame,
     ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
+        egui_ctx.set_fonts(fonts());
         let mut style = (*egui_ctx.global_style()).clone();
         style.visuals = col::visuals();
         egui_ctx.set_global_style(style);
