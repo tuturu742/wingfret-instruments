@@ -12,7 +12,8 @@ use crate::presets::Preset;
 use crate::shared::{Shared, Snapshot};
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
-use nice_plug::context::gui::GuiContext;
+use nice_plug::context::gui::{GuiContext, ParamSetter};
+use nice_plug::prelude::Param;
 use nice_plug_egui::{NiceEguiApp, widgets};
 use std::sync::Arc;
 use wingfret_instrument::{InstrumentDef, MAX_STRINGS, PickupKind};
@@ -23,7 +24,7 @@ pub const WINDOW_W: f32 = 1100.0;
 pub const WINDOW_H: f32 = 680.0;
 pub const BASS_WINDOW_W: f32 = 1300.0;
 /// Tallest the instrument drawing may be; a wider body makes the whole drawing smaller.
-const MAX_DRAWING_H_PX: f32 = 420.0;
+const MAX_DRAWING_H_PX: f32 = 400.0;
 
 /// Neck dimensions not (yet) in the instrument file, millimetres.
 const NUT_SPREAD_MM: f32 = 35.0;
@@ -53,6 +54,84 @@ pub struct Editor {
     /// Last preset chosen in this window (presets are not stored: the parameters are).
     preset: Option<usize>,
     logo: Option<egui::TextureHandle>,
+    tab: Tab,
+}
+
+/// The pages of controls under the fretboard.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Play,
+    Sound,
+    Strummer,
+    Feel,
+    Amp,
+    Midi,
+}
+
+impl Tab {
+    const ALL: [(Tab, &'static str); 6] = [
+        (Tab::Play, "Play"),
+        (Tab::Sound, "Sound"),
+        (Tab::Strummer, "Strummer"),
+        (Tab::Feel, "Feel & DI"),
+        (Tab::Amp, "Amp & cab"),
+        (Tab::Midi, "MIDI & tuning"),
+    ];
+}
+
+/// Label-and-control pairs per row of a tab.
+const PER_ROW: usize = 4;
+const SLIDER_W: f32 = 90.0;
+const CHOICE_W: f32 = 150.0;
+
+fn next_cell(ui: &mut egui::Ui, n: &mut usize) {
+    *n += 1;
+    if (*n).is_multiple_of(PER_ROW) {
+        ui.end_row();
+    }
+}
+
+/// An empty pair, to start the next group on a new row.
+fn skip(ui: &mut egui::Ui, n: &mut usize) {
+    ui.label("");
+    ui.label("");
+    next_cell(ui, n);
+}
+
+fn slider<P: Param>(ui: &mut egui::Ui, setter: &ParamSetter, n: &mut usize, label: &str, p: &P) {
+    ui.label(label);
+    ui.add(widgets::ParamSlider::for_param(p, setter).with_width(SLIDER_W));
+    next_cell(ui, n);
+}
+
+/// A labelled drop-down menu for a stepped parameter (enums, switches) in a tab's grid.
+fn choice<P: Param>(ui: &mut egui::Ui, setter: &ParamSetter, n: &mut usize, label: &str, p: &P) {
+    ui.label(label);
+    choice_box(ui, setter, label, p, CHOICE_W);
+    next_cell(ui, n);
+}
+
+/// A drop-down menu listing every step of a parameter; `id` keeps menus apart.
+fn choice_box<P: Param>(ui: &mut egui::Ui, setter: &ParamSetter, id: &str, p: &P, width: f32) {
+    let steps = p.step_count().unwrap_or(1).max(1);
+    let now = p.modulated_normalized_value();
+    let pick = |i: usize| i as f32 / steps as f32;
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(p.normalized_value_to_string(now, true))
+        .width(width)
+        .show_ui(ui, |ui| {
+            for i in 0..=steps {
+                let selected = (pick(i) - now).abs() < 0.5 / steps as f32;
+                if ui
+                    .selectable_label(selected, p.normalized_value_to_string(pick(i), true))
+                    .clicked()
+                {
+                    setter.begin_set_parameter(p);
+                    setter.set_parameter_normalized(p, pick(i));
+                    setter.end_set_parameter(p);
+                }
+            }
+        });
 }
 
 /// The logo for the header, drawn by `design/tools/make_logo.py` (RGBA, 2x for HiDPI).
@@ -83,6 +162,7 @@ impl Editor {
             instruments,
             preset: None,
             logo: None,
+            tab: Tab::Play,
         }
     }
 }
@@ -117,6 +197,7 @@ impl NiceEguiApp for Editor {
         let p = &self.params;
 
         egui::Frame::new().fill(col::BG).inner_margin(10.0).show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
             ui.horizontal(|ui| {
                 if let Some(logo) = &self.logo {
                     let h = 32.0;
@@ -124,7 +205,7 @@ impl NiceEguiApp for Editor {
                     ui.add(egui::Image::new((logo.id(), egui::vec2(w, h))));
                 }
                 ui.label(egui::RichText::new("WINGFRET").color(col::ACCENT).strong().size(16.0));
-                ui.add(widgets::ParamSlider::for_param(&p.instrument, &setter).with_width(110.0));
+                choice_box(ui, &setter, "Instrument", &p.instrument, 110.0);
                 let shown = self
                     .preset
                     .and_then(|i| self.presets.get(i))
@@ -144,14 +225,6 @@ impl NiceEguiApp for Editor {
                     self.presets[i].apply(p, &setter, self.instruments);
                     self.preset = Some(i);
                 }
-                ui.add_space(16.0);
-                ui.label("Articulation");
-                ui.add(widgets::ParamSlider::for_param(&p.articulation, &setter).with_width(110.0));
-                ui.label("Palm mute");
-                ui.add(widgets::ParamSlider::for_param(&p.palm_mute, &setter).with_width(90.0));
-                ui.label("Hand");
-                ui.add(widgets::ParamSlider::for_param(&p.hand_position, &setter).with_width(80.0));
-                ui.add(widgets::ParamSlider::for_param(&p.left_handed, &setter).with_width(90.0));
                 if snap.dropped > 0 || snap.out_of_range > 0 {
                     ui.add_space(12.0);
                     ui.label(
@@ -182,76 +255,125 @@ impl NiceEguiApp for Editor {
                 .size(11.0),
             );
             ui.add_space(8.0);
-            egui::Grid::new("controls").num_columns(12).spacing([10.0, 6.0]).show(ui, |ui| {
-                ui.label("Pickup");
-                ui.add(widgets::ParamSlider::for_param(&p.pickup, &setter).with_width(150.0));
-                ui.label("Plucking");
-                ui.add(widgets::ParamSlider::for_param(&p.plucking, &setter));
-                ui.label("Pick position");
-                ui.add(widgets::ParamSlider::for_param(&p.pick_position, &setter));
-                ui.label("Pick hardness");
-                ui.add(widgets::ParamSlider::for_param(&p.pick_hardness, &setter));
-                ui.label("Output trim");
-                ui.add(widgets::ParamSlider::for_param(&p.output_trim, &setter));
-                ui.label("Piezo mix");
-                ui.add(widgets::ParamSlider::for_param(&p.piezo_mix, &setter));
-                ui.end_row();
-                ui.label("Auto legato");
-                ui.add(widgets::ParamSlider::for_param(&p.auto_legato, &setter).with_width(150.0));
-                ui.label("Vibrato depth");
-                ui.add(widgets::ParamSlider::for_param(&p.vibrato_depth, &setter));
-                ui.label("Vibrato rate");
-                ui.add(widgets::ParamSlider::for_param(&p.vibrato_rate, &setter));
-                ui.label("Bend range");
-                ui.add(widgets::ParamSlider::for_param(&p.bend_range, &setter));
-                ui.label("Fretless");
-                ui.add(widgets::ParamSlider::for_param(&p.fretless, &setter));
-                ui.label("String model");
-                ui.add(widgets::ParamSlider::for_param(&p.string_model, &setter));
-                ui.end_row();
-            });
-
-            // Built-in amp and cabinet (bypassed by default: the main use is the clean DI).
-            ui.add_space(8.0);
-            ui.separator();
-            egui::Grid::new("rig").num_columns(14).spacing([10.0, 6.0]).show(ui, |ui| {
-                ui.add(widgets::ParamSlider::for_param(&p.amp_on, &setter).with_width(60.0));
-                ui.add(widgets::ParamSlider::for_param(&p.amp_voicing, &setter).with_width(100.0));
-                ui.label("Gain");
-                ui.add(widgets::ParamSlider::for_param(&p.amp_gain, &setter).with_width(90.0));
-                ui.label("Bass");
-                ui.add(widgets::ParamSlider::for_param(&p.amp_bass, &setter).with_width(90.0));
-                ui.label("Mid");
-                ui.add(widgets::ParamSlider::for_param(&p.amp_mid, &setter).with_width(90.0));
-                ui.label("Treble");
-                ui.add(widgets::ParamSlider::for_param(&p.amp_treble, &setter).with_width(90.0));
-                ui.label("Level");
-                ui.add(widgets::ParamSlider::for_param(&p.amp_level, &setter).with_width(90.0));
-                ui.end_row();
-                ui.add(widgets::ParamSlider::for_param(&p.cab_on, &setter).with_width(60.0));
-                ui.add(widgets::ParamSlider::for_param(&p.cab_model, &setter).with_width(100.0));
-                ui.label("Mix");
-                ui.add(widgets::ParamSlider::for_param(&p.cab_mix, &setter).with_width(90.0));
-                ui.end_row();
-            });
             ui.horizontal(|ui| {
-                ui.label("IR file (WAV)");
-                ui.add(egui::TextEdit::singleline(&mut self.ir_text).desired_width(420.0));
-                if ui.button("Load").clicked() {
-                    if let Ok(mut path) = p.user_ir.write() {
-                        *path = self.ir_text.trim().to_string();
-                    }
-                    self.shared.request_ir_load();
-                    if !self.ir_text.trim().is_empty() {
-                        setter.begin_set_parameter(&p.cab_model);
-                        setter.set_parameter(&p.cab_model, CabParam::User);
-                        setter.end_set_parameter(&p.cab_model);
-                    }
+                for (tab, name) in Tab::ALL {
+                    ui.selectable_value(&mut self.tab, tab, name);
                 }
-                let status = self.shared.ir_status();
-                let status = if status.is_empty() { "no IR loaded".into() } else { status };
-                ui.label(egui::RichText::new(status).color(col::DIM).size(11.0));
             });
+            ui.add_space(4.0);
+            let n = &mut 0;
+            egui::Grid::new(("controls", self.tab as u8))
+                .num_columns(2 * PER_ROW)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| match self.tab {
+                    Tab::Play => {
+                        choice(ui, &setter, n, "Articulation", &p.articulation);
+                        slider(ui, &setter, n, "Palm mute", &p.palm_mute);
+                        slider(ui, &setter, n, "Palm depth", &p.palm_depth);
+                        slider(ui, &setter, n, "Palm position", &p.palm_position);
+                        choice(ui, &setter, n, "Auto legato", &p.auto_legato);
+                        slider(ui, &setter, n, "Legato range", &p.legato_range);
+                        slider(ui, &setter, n, "Vibrato depth", &p.vibrato_depth);
+                        slider(ui, &setter, n, "Vibrato rate", &p.vibrato_rate);
+                        slider(ui, &setter, n, "Hand position", &p.hand_position);
+                        slider(ui, &setter, n, "Release mute", &p.release_mute);
+                        choice(ui, &setter, n, "Idle mute", &p.idle_mute);
+                        slider(ui, &setter, n, "Damping", &p.damping);
+                    }
+                    Tab::Sound => {
+                        choice(ui, &setter, n, "Plucking", &p.plucking);
+                        slider(ui, &setter, n, "Pick position", &p.pick_position);
+                        slider(ui, &setter, n, "Pick hardness", &p.pick_hardness);
+                        choice(ui, &setter, n, "String model", &p.string_model);
+                        choice(ui, &setter, n, "Pickup", &p.pickup);
+                        choice(ui, &setter, n, "Coil split", &p.coil_split);
+                        slider(ui, &setter, n, "Piezo mix", &p.piezo_mix);
+                        choice(ui, &setter, n, "Fretless", &p.fretless);
+                        slider(ui, &setter, n, "Bridge level", &p.pu_bridge_level);
+                        slider(ui, &setter, n, "Middle level", &p.pu_middle_level);
+                        slider(ui, &setter, n, "Neck level", &p.pu_neck_level);
+                        skip(ui, n);
+                        slider(ui, &setter, n, "Bridge shift", &p.pu_bridge_shift);
+                        slider(ui, &setter, n, "Middle shift", &p.pu_middle_shift);
+                        slider(ui, &setter, n, "Neck shift", &p.pu_neck_shift);
+                    }
+                    Tab::Strummer => {
+                        choice(ui, &setter, n, "Mode", &p.strum_mode);
+                        choice(ui, &setter, n, "Voicing", &p.strum_voicing);
+                        choice(ui, &setter, n, "Pattern", &p.strum_pattern);
+                        choice(ui, &setter, n, "Direction", &p.strum_direction);
+                        slider(ui, &setter, n, "Strum time", &p.strum_time);
+                        slider(ui, &setter, n, "Curve", &p.strum_curve);
+                        slider(ui, &setter, n, "Falloff", &p.strum_falloff);
+                        slider(ui, &setter, n, "Upstroke strings", &p.strum_up_strings);
+                        slider(ui, &setter, n, "Swing", &p.strum_swing);
+                        choice(ui, &setter, n, "Lookahead", &p.lookahead);
+                    }
+                    Tab::Feel => {
+                        slider(ui, &setter, n, "Noise", &p.noise);
+                        slider(ui, &setter, n, "Fret buzz", &p.fret_buzz);
+                        slider(ui, &setter, n, "Ghost velocity", &p.ghost_velocity);
+                        skip(ui, n);
+                        slider(ui, &setter, n, "Humanize", &p.humanize);
+                        slider(ui, &setter, n, "Humanize seed", &p.humanize_seed);
+                        skip(ui, n);
+                        skip(ui, n);
+                        slider(ui, &setter, n, "Output trim", &p.output_trim);
+                        slider(ui, &setter, n, "DI tilt", &p.di_tilt);
+                        slider(ui, &setter, n, "DI resonance", &p.di_resonance);
+                    }
+                    Tab::Amp => {
+                        choice(ui, &setter, n, "Amp", &p.amp_on);
+                        choice(ui, &setter, n, "Voicing", &p.amp_voicing);
+                        slider(ui, &setter, n, "Gain", &p.amp_gain);
+                        slider(ui, &setter, n, "Level", &p.amp_level);
+                        slider(ui, &setter, n, "Bass", &p.amp_bass);
+                        slider(ui, &setter, n, "Mid", &p.amp_mid);
+                        slider(ui, &setter, n, "Treble", &p.amp_treble);
+                        skip(ui, n);
+                        choice(ui, &setter, n, "Cabinet", &p.cab_on);
+                        choice(ui, &setter, n, "Model", &p.cab_model);
+                        slider(ui, &setter, n, "Mix", &p.cab_mix);
+                    }
+                    Tab::Midi => {
+                        choice(ui, &setter, n, "Input", &p.input_mode);
+                        slider(ui, &setter, n, "Guitar channel", &p.guitar_channel);
+                        slider(ui, &setter, n, "Bend range", &p.bend_range);
+                        slider(ui, &setter, n, "MPE bend range", &p.mpe_bend_range);
+                        choice(ui, &setter, n, "Bend open strings", &p.bend_open);
+                        choice(ui, &setter, n, "Wheel", &p.wheel_mode);
+                        choice(ui, &setter, n, "Out of range", &p.out_of_range);
+                        choice(ui, &setter, n, "Priority", &p.priority);
+                        choice(ui, &setter, n, "Keyswitches", &p.keyswitches);
+                        slider(ui, &setter, n, "Keyswitch base", &p.keyswitch_base);
+                        slider(ui, &setter, n, "Palm mute CC", &p.palm_cc);
+                        slider(ui, &setter, n, "Vibrato CC", &p.vibrato_cc);
+                        slider(ui, &setter, n, "Reference", &p.reference);
+                        slider(ui, &setter, n, "Capo", &p.capo);
+                        choice(ui, &setter, n, "Left-handed", &p.left_handed);
+                    }
+                });
+            if self.tab == Tab::Amp {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("IR file (WAV)");
+                    ui.add(egui::TextEdit::singleline(&mut self.ir_text).desired_width(420.0));
+                    if ui.button("Load").clicked() {
+                        if let Ok(mut path) = p.user_ir.write() {
+                            *path = self.ir_text.trim().to_string();
+                        }
+                        self.shared.request_ir_load();
+                        if !self.ir_text.trim().is_empty() {
+                            setter.begin_set_parameter(&p.cab_model);
+                            setter.set_parameter(&p.cab_model, CabParam::User);
+                            setter.end_set_parameter(&p.cab_model);
+                        }
+                    }
+                    let status = self.shared.ir_status();
+                    let status = if status.is_empty() { "no IR loaded".into() } else { status };
+                    ui.label(egui::RichText::new(status).color(col::DIM).size(11.0));
+                });
+            }
         });
     }
 }
