@@ -224,7 +224,9 @@ impl Default for EventBuf {
 }
 
 impl EventBuf {
-    pub const CAPACITY: usize = 128;
+    /// Room for a full batch of input events (64) that each make several performance events
+    /// (a chord's notes, strings struck, stops, damping).
+    pub const CAPACITY: usize = 512;
 
     pub fn push(&mut self, e: PerformanceEvent) {
         self.push_at(0.0, e);

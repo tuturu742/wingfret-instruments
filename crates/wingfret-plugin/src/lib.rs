@@ -428,8 +428,11 @@ impl<E: Entry> Plugin for Wingfret<E> {
         // yet; strums and humanising will queue ahead).
         let t = context.transport();
         let pos_now = t.pos_samples();
+        // A jump is a move of more than a millisecond: hosts with varispeed or rounding in their
+        // sample position drift by a sample or two, and a false jump drops queued notes.
+        let tolerance = (t.sample_rate as f64 * 0.001).max(2.0) as i64;
         let jumped = match (self.expected_pos, pos_now) {
-            (Some(e), Some(p)) => t.playing && self.was_playing && e != p,
+            (Some(e), Some(p)) => t.playing && self.was_playing && (e - p).abs() > tolerance,
             _ => false,
         };
         if jumped || (self.was_playing && !t.playing) {
