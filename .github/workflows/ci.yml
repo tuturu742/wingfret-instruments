@@ -7,6 +7,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  SYSTEM_LIBS: libasound2-dev libjack-jackd2-dev libgl-dev libx11-xcb-dev libxcursor-dev libxrandr-dev libxkbcommon-x11-dev libxcb-icccm4-dev libxcb-dri2-0-dev
 
 jobs:
   check:
@@ -17,8 +18,40 @@ jobs:
         with:
           components: rustfmt, clippy
       - name: System libraries
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libjack-jackd2-dev libgl-dev libx11-xcb-dev libxcursor-dev libxrandr-dev libxkbcommon-x11-dev libxcb-icccm4-dev libxcb-dri2-0-dev
+        run: sudo apt-get update && sudo apt-get install -y $SYSTEM_LIBS
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  validate-plugin:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y $SYSTEM_LIBS
+      - uses: Swatinem/rust-cache@v2
+      - name: Bundle (debug, with allocation assertions)
+        run: cargo xtask bundle wingfret-plugin
+      - name: Download validators
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p validators && cd validators
+          gh release download 0.4.1 --repo free-audio/clap-validator --pattern '*ubuntu-22.04.zip'
+          unzip -q ./*.zip && tar xzf ./*.tar.gz
+          gh release download v1.0.4 --repo Tracktion/pluginval --pattern 'pluginval_Linux.zip'
+          unzip -q pluginval_Linux.zip
+      - name: clap-validator
+        run: ./validators/clap-validator validate "target/bundled/Wingfret Guitars.clap"
+      - name: Bundle (release)
+        run: cargo xtask bundle wingfret-plugin --release
+      - name: clap-validator (release)
+        run: ./validators/clap-validator validate "target/bundled/Wingfret Guitars.clap"
+      - name: pluginval (VST3)
+        run: ./validators/pluginval --strictness-level 8 --skip-gui-tests --validate-in-process --timeout-ms 300000 --validate "target/bundled/Wingfret Guitars.vst3"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wingfret-linux-x86_64
+          path: target/bundled/

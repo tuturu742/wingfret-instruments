@@ -97,6 +97,7 @@ struct Voice {
     bend: Ramp,
     termination: Termination,
     damping: f32,
+    base_damping: f32,
     idle_muted: bool,
     dirty: bool,
     coef_semis: f32,
@@ -118,6 +119,7 @@ impl Voice {
             bend: Ramp::default(),
             termination: Termination::Open,
             damping: 0.0,
+            base_damping: 0.0,
             idle_muted: false,
             dirty: true,
             coef_semis: 0.0,
@@ -140,7 +142,7 @@ impl Voice {
 
     fn damping_amount(&self) -> f32 {
         let idle = if self.idle_muted { IDLE_MUTE_AMOUNT } else { 0.0 };
-        self.damping.max(idle)
+        self.damping.max(idle).max(self.base_damping)
     }
 }
 
@@ -470,6 +472,27 @@ impl StringBank for WaveguideBank {
         let v = &mut self.voices[s];
         v.idle_muted = muted;
         v.dirty = true;
+    }
+
+    fn set_base_damping(&mut self, s: usize, amount: f32) {
+        if s >= self.n {
+            return;
+        }
+        let v = &mut self.voices[s];
+        let amount = amount.clamp(0.0, 1.0);
+        if (v.base_damping - amount).abs() > 1e-4 {
+            v.base_damping = amount;
+            v.dirty = true;
+        }
+    }
+
+    fn wave_speed_mps(&self, s: usize) -> f32 {
+        if s >= self.n {
+            return 0.0;
+        }
+        let v = &self.voices[s];
+        let f1 = self.open_hz[s] * (self.semis(s, v.stop.cur, v.bend.cur) / 12.0).exp2();
+        2.0 * self.vibrating_length_m(s) * f1
     }
 
     fn reset(&mut self, s: usize) {

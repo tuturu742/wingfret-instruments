@@ -190,6 +190,11 @@ pub trait StringBank {
     fn damp(&mut self, s: usize, d: &Damping);
     /// Unplayed string free to ring (false) or lightly hand-muted (true).
     fn set_idle_damping(&mut self, s: usize, muted: bool);
+    /// Constant damping on a string (user setting, 0..1), combined with the other damping.
+    fn set_base_damping(&mut self, s: usize, amount: f32);
+    /// Current transverse wave speed of string `s` (m/s): twice the vibrating length times the
+    /// fundamental frequency. Pickups use it to turn their width into a time constant.
+    fn wave_speed_mps(&self, s: usize) -> f32;
     /// Safety reset of one string.
     fn reset(&mut self, s: usize);
     /// Render `frames` samples. `taps` are metres from the bridge.

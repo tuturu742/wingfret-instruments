@@ -27,8 +27,15 @@ TONE3000 captures).
 
 ```sh
 cargo test --workspace
-cargo run --release -p wingfret-cli -- --help
+cargo xtask bundle wingfret-plugin --release   # -> target/bundled/Wingfret Guitars.{clap,vst3}
+cargo run --release -p wingfret-cli -- --help  # offline renders, pitch analysis, CPU benchmark
 ```
+
+Install for testing: copy `Wingfret Guitars.clap` to `~/.clap/` and `Wingfret Guitars.vst3` to
+`~/.vst3/`, then rescan plugins in your host.
+
+CI builds both bundles and runs [clap-validator](https://github.com/free-audio/clap-validator) and
+[pluginval](https://github.com/Tracktion/pluginval) on them; the bundles are attached to each CI run.
 
 ## Licence
 

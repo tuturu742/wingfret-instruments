@@ -218,3 +218,25 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
   and the CLI share them. No extra crate.
 - **Performance (first measurement, unoptimised, no SIMD):** 6 strings render at about 90x real time at
   48 kHz.
+
+### M1
+- **Framework:** nice-plug 0.4.2 (crates.io, ISC; VST3 through the MIT `vst3` crate). Bundled with
+  `cargo xtask bundle wingfret-plugin` (nice-plug-xtask).
+- **Engine in `wingfret-perform`:** performer + bank + pickups + output live in `Engine`, free of framework
+  code, so the plugin shell is ~200 lines and the CLI tests drive the same code.
+- **Pickups:** velocity at the taps (coil per tap, humbucker = two taps summed), aperture as a lowpass at
+  `0.443 * wave_speed / width`, coil resonance as a resonant lowpass. Magnetic sensitivity per string scales
+  with the square root of the gauge (thin plain strings carry less steel); without it the treble strings were
+  ~8 dB louder than the bass strings.
+- **DI level:** a medium-hard single note on the bridge pickup peaks at about -16 dBFS; a hard full strum
+  near -4 dBFS. Tested (`di_level_is_calibrated`). Still to compare against real NAM/TONE3000 capture input
+  expectations once the owner has captures.
+- **Instrument parameter postponed to M5:** a one-choice enum has an empty range (normalised default NaN),
+  which clap-validator rejects.
+- **Sample rates:** capacity is sized for max(192 kHz, actual rate); any rate up to 768 kHz activates.
+- **Subnormals:** after the bank goes silent, pickup and output filters are reset and processing stops; tiny
+  outputs are flushed to zero (clap-validator checks for subnormal output).
+- **Validation:** clap-validator 36/36 applicable tests pass (debug build with allocation assertions and
+  release); pluginval strictness 8 passes on VST3. An allocation-counting test covers the engine.
+- **CPU:** 6 strings through the full engine at 48 kHz use ~1.1% of one core (90x real time).
+- **Spinus:** Spinus has no command-line plugin rescan, so loading in Spinus needs one rescan in its window.
