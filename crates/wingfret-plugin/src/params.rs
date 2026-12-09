@@ -89,7 +89,7 @@ pub enum InputModeParam {
     #[name = "MPE"]
     Mpe,
     #[id = "guitar"]
-    #[name = "MIDI guitar (channel per string)"]
+    #[name = "MIDI Guitar"]
     Guitar,
 }
 
@@ -101,7 +101,7 @@ pub enum SelectorParam {
     #[name = "Bridge + Middle"]
     BridgeMiddle,
     #[id = "middle"]
-    #[name = "Middle (both on 2-pickup instruments)"]
+    #[name = "Middle / Both"]
     Middle,
     #[id = "middle_neck"]
     #[name = "Middle + Neck"]
@@ -134,7 +134,7 @@ pub enum ArticulationParam {
     #[name = "Tapping"]
     Tap,
     #[id = "slap"]
-    #[name = "Slap (thumb low, pop high)"]
+    #[name = "Slap and Pop"]
     Slap,
     #[id = "pop"]
     Pop,
