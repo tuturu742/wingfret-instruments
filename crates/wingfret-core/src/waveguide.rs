@@ -101,6 +101,7 @@ struct StringParams {
     b_open: f32,
     t60_low: f32,
     t60_high: f32,
+    loss_corner_hz: f32,
     intonation_cents: f32,
     max_stages: usize,
 }
@@ -149,6 +150,9 @@ struct Voice {
     touch_alpha: f32,
     touch_frac: f32,
     touch_left: u32,
+    /// Dashpot states of the palm and the touching finger.
+    palm_damper: Damper,
+    touch_damper: Damper,
     noise: [NoiseVoice; NOISE_VOICES],
     noise_seed: u32,
     tail: Tail,
@@ -222,6 +226,8 @@ impl Voice {
             touch_alpha: 1.0,
             touch_frac: 0.5,
             touch_left: 0,
+            palm_damper: Damper::default(),
+            touch_damper: Damper::default(),
             noise: [NoiseVoice::default(); NOISE_VOICES],
             noise_seed: 1,
             tail: Tail::new(len),
@@ -236,6 +242,8 @@ impl Voice {
         self.disp_valid = false;
         self.level = 0.0;
         self.touch_left = 0;
+        self.palm_damper = Damper::default();
+        self.touch_damper = Damper::default();
         for n in self.noise.iter_mut() {
             n.stop();
         }
@@ -354,7 +362,7 @@ impl WaveguideBank {
         let n_total = fs / f1;
         let (t60_lo, t60_hi) =
             decay_times(p.t60_low, p.t60_high, v.damping_amount(), v.termination, v.palm);
-        let loss = LossCoefs::design(t60_lo, t60_hi, f1, fs);
+        let loss = LossCoefs::design(t60_lo, t60_hi, p.loss_corner_hz as f64, f1, fs);
         let was_valid = v.disp_valid;
         let redesign = !v.disp_valid || (semis - v.disp_semis).abs() > DISPERSION_REDESIGN_SEMIS;
         let dd = if redesign {
@@ -382,7 +390,11 @@ impl WaveguideBank {
     }
 
     fn current_n_line(&mut self, s: usize) -> f32 {
-        if self.voices[s].dirty {
+        // As in `process`: a new fret or bend redesigns the filters, so a pluck lays its shape
+        // over the loop (and warms the filters) the note will actually have.
+        let v = &self.voices[s];
+        let semis = self.semis(s, v.stop.cur, v.bend.cur);
+        if v.dirty || (semis - v.coef_semis).abs() > 0.02 {
             self.update_coefs(s);
         }
         let v = &self.voices[s];
@@ -409,7 +421,7 @@ impl WaveguideBank {
     }
 }
 
-/// Decay times (60 dB) of low partials and of partials at 2 kHz, seconds, for a string with
+/// Decay times (60 dB) of low partials and of the highest partials, seconds, for a string with
 /// open-string decays `t60_low`/`t60_high` under extra damping `amount` (0..1), its stop and a
 /// palm mute (the palm's local loss is separate: it depends on where the palm rests).
 pub(crate) fn decay_times(
@@ -443,10 +455,52 @@ pub(crate) struct Contact {
     pub(crate) amp_mm: f32,
     /// A strike gives the string velocity (slap thumb, pop snap); otherwise a displacement.
     pub(crate) strike: bool,
+    /// Time the string takes to slip off the pick or fingertip, seconds.
+    pub(crate) release_s: f32,
+}
+
+/// Half-width, as a fraction of the vibrating length, of the triangle kernel that rounds a
+/// pluck's apex: the contact itself plus the distance the wave runs while the string slips off
+/// (`speed * release`). A release of `t` seconds lowers the partials around `1 / (pi t)` Hz by
+/// 3 dB on every string. Kept inside the bent stretch `[lo, hi]`.
+pub(crate) fn pluck_rounding(
+    c: &Contact,
+    speed_mps: f32,
+    len_m: f32,
+    u0: f32,
+    lo: f32,
+    hi: f32,
+) -> f32 {
+    let h = (0.5 * c.width_m + speed_mps * c.release_s) / len_m.max(1e-3);
+    h.min(0.9 * (u0 - lo).min(hi - u0)).max(0.0)
+}
+
+/// A ramp `max(t, 0)` smoothed by a triangle kernel of half-width `h` (a cubic spline).
+#[inline]
+fn smooth_ramp(t: f32, h: f32) -> f32 {
+    if h <= 0.0 || t >= h {
+        t.max(0.0)
+    } else if t <= -h {
+        0.0
+    } else if t < 0.0 {
+        (t + h).powi(3) / (6.0 * h * h)
+    } else {
+        t + (h - t).powi(3) / (6.0 * h * h)
+    }
 }
 
 pub(crate) fn contact(e: &Excitation) -> Contact {
     let vel = e.velocity.clamp(0.0, 1.0);
+    let release_s = 1.0e-3
+        * match e.kind {
+            // A hard pick lets go at once, a soft one bends and drags.
+            ExcitationKind::Pick { stiffness } => 0.20 + 0.40 * (1.0 - stiffness.clamp(0.0, 1.0)),
+            ExcitationKind::Finger => 0.90,
+            // A fingertip hammering onto the string: flesh, softer than a pick.
+            ExcitationKind::Tap | ExcitationKind::Hammer => 0.50,
+            ExcitationKind::Thumb | ExcitationKind::Pop => 0.0,
+        }
+        * (1.3 - 0.6 * vel);
     let width_m = match e.kind {
         ExcitationKind::Pick { stiffness } => 0.003 + 0.004 * (1.0 - stiffness.clamp(0.0, 1.0)),
         ExcitationKind::Finger => 0.012,
@@ -468,6 +522,7 @@ pub(crate) fn contact(e: &Excitation) -> Contact {
         width_m,
         amp_mm,
         strike: matches!(e.kind, ExcitationKind::Thumb | ExcitationKind::Pop),
+        release_s,
     }
 }
 
@@ -481,6 +536,9 @@ pub(crate) fn palm_resistance(amount: f32) -> f32 {
 pub(crate) fn touch_resistance(amount: f32) -> f32 {
     4.0 * amount
 }
+
+/// Longest pre-roll that warms the loop filters at a pluck, samples.
+const PREROLL_MAX: usize = 4096;
 
 /// Maps positions on the string to cells of the folded loop.
 ///
@@ -524,31 +582,83 @@ impl LoopMap {
     }
 }
 
-/// Scattering junction of a point damper (palm, light finger touch) at fraction `frac` of the
-/// length, applied after a push (cells are one sample older). `alpha` is the transmission
-/// (1 = no damper). Stored left cells are the negated left-going wave.
-#[inline]
-fn junction(line: &mut DelayLine, map: &LoopMap, frac: f32, alpha: f32) {
-    let (right, left) = map.cells_of(frac);
-    let kr = (1.0 + right).round() as usize;
-    let kl = (1.0 + left).round() as usize;
-    if kr != kl {
-        let a = line.get(kr);
-        let b = -line.get(kl);
-        let yj = alpha * (a + b);
-        line.set(kr, yj - b);
-        line.set(kl, -(yj - a));
+/// How long the offset a damper leaves at its point takes to relax once it lets go, ms.
+const DAMPER_RELEASE_MS: f32 = 30.0;
+
+/// A point damper (palm, light finger touch) on the displacement waves.
+///
+/// A damper resists the string's velocity: touched while the string is bent (a pinch lands near
+/// the pick's apex), it must not snap the point back. On displacement waves that means
+/// integrating: the point moves by `alpha` times what the incoming waves move it. The bend the
+/// point held when the damper came on then fades as the modal bank's modes do under the same
+/// damper (time constant `1 / (2 r f1)`, under 2 ms). A harmonic's finger or a pinch's thumb is
+/// on the string as the pick lets go: the pluck is shaped around it (see `excite`), and holds no
+/// bend there. (Scattering the displacement
+/// itself, `alpha` times the incoming sum, pulled a bent string's point down within one sample:
+/// a spike up to 14 dB above a note's peak through a velocity pickup.)
+#[derive(Debug, Clone, Copy, Default)]
+struct Damper {
+    /// Displacement of the point.
+    y: f32,
+    /// Incoming sum of the previous sample.
+    prev: f32,
+    active: bool,
+    /// The next step passes undamped (a pluck was just written into the line).
+    pass: bool,
+}
+
+impl Damper {
+    /// A pluck adds its shape at once: the damper takes it as the new state, not as motion.
+    fn excited(&mut self) {
+        self.pass = self.active;
     }
 }
 
-/// Smooth minimum (polynomial), used to round the apex of the pluck shape.
+/// Applies a damper at fraction `frac` of the length after a push (cells are one sample older).
+/// `alpha` is the velocity transmission (1 = no damper: the offset it left relaxes with factor
+/// `leak` per sample, then it goes idle). `period` is the loop length in samples. Stored left
+/// cells are the negated left-going wave.
 #[inline]
-fn smin(a: f32, b: f32, k: f32) -> f32 {
-    if k <= 0.0 {
-        return a.min(b);
+fn junction(
+    line: &mut DelayLine,
+    map: &LoopMap,
+    frac: f32,
+    alpha: f32,
+    d: &mut Damper,
+    leak: f32,
+    period: f32,
+) {
+    let (right, left) = map.cells_of(frac);
+    let kr = (1.0 + right).round() as usize;
+    let kl = (1.0 + left).round() as usize;
+    if kr == kl {
+        return;
     }
-    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
-    b + (a - b) * h - k * h * (1.0 - h)
+    let a = line.get(kr);
+    let b = -line.get(kl);
+    let sum = a + b;
+    if !d.active {
+        d.active = true;
+        d.y = sum;
+        d.prev = sum;
+    }
+    d.y += if d.pass { sum - d.prev } else { alpha * (sum - d.prev) };
+    d.pass = false;
+    d.prev = sum;
+    if alpha < 1.0 {
+        // r = 2 (1 / alpha - 1); the held bend fades at 2 r f1, f1 = 1 / period.
+        let rate = 4.0 * (1.0 / alpha.max(1e-3) - 1.0) / period.max(1.0);
+        let settle = 1.0 - (-rate).exp();
+        d.y += (alpha * sum - d.y) * settle;
+    } else {
+        let off = (d.y - sum) * leak;
+        d.y = sum + off;
+        if off.abs() < 1e-9 {
+            d.active = false;
+        }
+    }
+    line.set(kr, d.y - b);
+    line.set(kl, -(d.y - a));
 }
 
 impl StringBank for WaveguideBank {
@@ -572,6 +682,7 @@ impl StringBank for WaveguideBank {
                 b_open: d.inharmonicity,
                 t60_low: d.t60_low_s,
                 t60_high: d.t60_high_s,
+                loss_corner_hz: d.loss_corner_hz,
                 intonation_cents: d.intonation_cents,
                 max_stages: stages,
             };
@@ -665,12 +776,37 @@ impl StringBank for WaveguideBank {
         let c = contact(e);
         let u0 = (e.position_m / len).clamp(0.02, 0.98);
         let k = c.width_m / len;
+        let speed = self.wave_speed_mps(s);
         let amp = c.amp_mm;
         let slap = c.strike;
         self.voices[s].slap_frac = if slap { u0 } else { 0.0 };
         self.voices[s].slap_left =
             if slap { (SLAP_CONTACT_MS * 0.001 * self.fs) as u32 } else { 0 };
-        let shape = |u: f32| amp * smin(u / u0, (1.0 - u) / (1.0 - u0), k).max(0.0);
+        // A finger already on the string (a natural harmonic, a pinch's thumb) holds its point
+        // still: only the stretch between it and the end on the pick's side is bent.
+        let v = &self.voices[s];
+        let (lo, hi) = if v.touch_left > 0 && (v.touch_frac - u0).abs() > 0.002 {
+            if v.touch_frac > u0 { (0.0, v.touch_frac) } else { (v.touch_frac, 1.0) }
+        } else {
+            (0.0, 1.0)
+        };
+        // The pick does the same work on the shorter, stiffer stretch: displacement scales with
+        // 1 / sqrt(stiffness), the stiffness of a string bent at u0 between lo and hi being
+        // proportional to 1 / (u0 - lo) + 1 / (hi - u0).
+        let stiffness = |lo: f32, hi: f32| 1.0 / (u0 - lo).max(1e-4) + 1.0 / (hi - u0).max(1e-4);
+        let amp_bent = amp * (stiffness(0.0, 1.0) / stiffness(lo, hi)).sqrt();
+        // The apex rounded by the contact and the release (the modal bank applies the same
+        // kernel to its modes).
+        let h = pluck_rounding(&c, speed, len, u0, lo, hi);
+        let bend = 1.0 / (u0 - lo).max(1e-4) + 1.0 / (hi - u0).max(1e-4);
+        let shape = |u: f32| {
+            if u < lo || u > hi {
+                return 0.0;
+            }
+            let sharp = ((u - lo) / (u0 - lo)).min((hi - u) / (hi - u0));
+            let t = u - u0;
+            amp_bent * (sharp - bend * (smooth_ramp(t, h) - t.max(0.0))).max(0.0)
+        };
         // A strike (the slapping thumb, a popped string snapping back) gives the string velocity, not displacement: the two
         // travelling waves are +-1/2 of the integral of the velocity profile, a smoothed step at
         // the strike point (made zero-mean; any constant cancels at the fixed ends). Its
@@ -679,21 +815,53 @@ impl StringBank for WaveguideBank {
         // the same kind of strike, narrower (the string, not the thumb).
         let strike = c.strike;
         let step = |u: f32| amp * (0.5 * (1.0 + ((u - u0) / k.max(1e-4)).tanh()) - (1.0 - u0));
+        // Stored second-half cells are the negated left-going wave.
+        let stored = |u: f32, right: bool| {
+            if strike { 0.5 * step(u) } else { (if right { 0.5 } else { -0.5 }) * shape(u) }
+        };
         let v = &mut self.voices[s];
         let map = LoopMap::new(n_line, v.filt_delay);
         let last = n_line.ceil() as usize + 1;
         for cell in 1..=last {
             let (u, right) = map.position_of(cell);
             if u <= 1.0 {
-                // Stored second-half cells are the negated left-going wave.
-                let x = if strike {
-                    0.5 * step(u)
-                } else {
-                    (if right { 0.5 } else { -0.5 }) * shape(u)
-                };
-                v.line.add(cell, x);
+                v.line.add(cell, stored(u, right));
             }
         }
+        // The loop filters hold the stretch of the loop around the bridge. Left at rest, the
+        // wave would step from zero as it enters them: a discontinuity excites every partial at
+        // 1/n instead of a pluck's 1/n^2, and those partials then ring for seconds (a bright,
+        // sustained fizz the modal bank does not have). Run the filters, from rest, over the
+        // wave that would have entered them (the loop continued past the read point, through
+        // the bridge), and add that state: the filters are linear, so a ringing string keeps
+        // its own.
+        let fd = v.filt_delay.max(0.0);
+        let period = 2.0 * map.half;
+        let z_read = n_line - 1.0 + map.offset;
+        let preroll = ((4.0 * fd + 64.0).min(period) as usize).min(PREROLL_MAX);
+        // A quiet (or just retaken) string has nothing to click: its allpass takes the new
+        // fret's coefficient at once, the one the warm-up is computed for.
+        if v.level < TAIL_MIN_MS {
+            v.disp.finish_ramp();
+        }
+        let mut disp = v.disp.zeroed();
+        let mut loss = v.loss.zeroed();
+        for i in (1..=preroll).rev() {
+            // Loop coordinate z: 0 at the bridge, `half` at the nut, back to the bridge at
+            // `period`; right-going on the way out, left-going on the way back.
+            let z = (z_read + i as f32).rem_euclid(period);
+            let x = if z <= map.half {
+                stored(z / map.half, true)
+            } else {
+                stored((period - z) / map.half, false)
+            };
+            loss.process(disp.process(x));
+        }
+        v.disp.add_state(&disp);
+        v.loss.add_state(&loss);
+        v.palm_damper.excited();
+        v.touch_damper.excited();
+        self.bridge.string_excited(s);
         self.silent = false;
         self.pending = true;
     }
@@ -755,6 +923,7 @@ impl StringBank for WaveguideBank {
         let r = touch_resistance(amount);
         v.touch_alpha = 1.0 / (1.0 + 0.5 * r);
         v.touch_frac = fraction.clamp(0.02, 0.98);
+        v.touch_damper = Damper::default();
         v.touch_left = if amount > 0.0 { (hold_ms.max(0.0) * 0.001 * self.fs) as u32 } else { 0 };
     }
 
@@ -780,6 +949,8 @@ impl StringBank for WaveguideBank {
         v.line.clear();
         v.disp.reset();
         v.loss.reset();
+        v.palm_damper = Damper::default();
+        v.touch_damper = Damper::default();
         v.level = 0.0;
         self.pending = true;
         self.silent = false;
@@ -850,6 +1021,7 @@ impl StringBank for WaveguideBank {
         let max_loop = self.max_loop();
         let fs = self.fs;
         let mut any_tail = false;
+        let leak = (-1.0 / (DAMPER_RELEASE_MS * 0.001 * fs)).exp();
 
         for i in 0..frames {
             if i % CHUNK == 0 {
@@ -954,12 +1126,18 @@ impl StringBank for WaveguideBank {
                 let v = &mut self.voices[s];
                 v.line.push(outgoing[s]);
                 let map = LoopMap::new(v.n_line, v.filt_delay);
-                if v.palm_alpha < 1.0 {
-                    junction(&mut v.line, &map, v.palm_frac, v.palm_alpha);
+                let period = v.n_line + v.filt_delay;
+                if v.palm_alpha < 1.0 || v.palm_damper.active {
+                    let d = &mut v.palm_damper;
+                    junction(&mut v.line, &map, v.palm_frac, v.palm_alpha, d, leak, period);
                 }
                 if v.touch_left > 0 {
                     v.touch_left -= 1;
-                    junction(&mut v.line, &map, v.touch_frac, v.touch_alpha);
+                    let d = &mut v.touch_damper;
+                    junction(&mut v.line, &map, v.touch_frac, v.touch_alpha, d, leak, period);
+                } else if v.touch_damper.active {
+                    let d = &mut v.touch_damper;
+                    junction(&mut v.line, &map, v.touch_frac, 1.0, d, leak, period);
                 }
                 for (k, nv) in v.noise.iter_mut().enumerate() {
                     if nv.active() {

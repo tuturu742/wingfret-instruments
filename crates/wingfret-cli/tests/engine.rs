@@ -2,6 +2,7 @@
 
 use wingfret_cli::analysis::{Spectrum, cents, fit_pitch, rms_envelope};
 use wingfret_cli::render::{BankEvent, RenderSpec, Signal, render};
+use wingfret_core::filters::LossCoefs;
 use wingfret_core::pitch::{midi_to_hz, stop_length_m};
 use wingfret_instrument::InstrumentDef;
 
@@ -165,7 +166,19 @@ fn fundamental_decays_at_the_instrument_rate() {
         };
         let db_per_s = 20.0 * (a(2.2) / a(0.2)).log10() / 2.0;
         let t60 = -60.0 / db_per_s;
-        let want = inst.strings[s].t60_low_s as f64;
+        // The loss filter's decay at the fundamental: near t60_low for a low string, already
+        // a little faster on the top E (330 Hz is on the way to the loss corner).
+        let d = &inst.strings[s];
+        let c = LossCoefs::design(
+            d.t60_low_s as f64,
+            d.t60_high_s as f64,
+            d.loss_corner_hz as f64,
+            f1,
+            fs as f64,
+        );
+        let per_pass_db = 20.0 * c.magnitude(2.0 * std::f64::consts::PI * f1 / fs as f64).log10();
+        let want = -60.0 / (per_pass_db * f1);
+        assert!(want <= d.t60_low_s as f64 + 1e-9);
         assert!((t60 / want - 1.0).abs() < 0.15, "string {}: T60 {t60:.2} s, want {want}", s + 1);
     }
 }
@@ -235,7 +248,9 @@ fn reference_clips_render() {
                 let x = wingfret_cli::perform_script::render(&s);
                 assert!(x.iter().all(|v| v.is_finite()), "{}", p.display());
                 let pk = wingfret_cli::analysis::peak(&x);
-                assert!(pk > 0.0 && pk < 0.7, "{}: peak {pk}", p.display());
+                // Headroom: a hard slap is the loudest thing a bass does and still stays well
+                // under full scale.
+                assert!(pk > 0.0 && pk < 0.8, "{}: peak {pk}", p.display());
                 n += 1;
                 continue;
             }

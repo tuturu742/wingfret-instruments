@@ -14,8 +14,9 @@ scale_length_m = 0.6730
 gauge_in = 0.01
 tension_n = 78
 inharmonicity = 4.0e-05
-t60_low_s = 5.0
-t60_high_s = 1.0
+t60_low_s = 8.0
+t60_high_s = 3.20
+loss_corner_hz = 1100
 
 [[strings]]
 note = 59
@@ -23,8 +24,9 @@ scale_length_m = 0.6730
 gauge_in = 0.013
 tension_n = 74
 inharmonicity = 6.0e-05
-t60_low_s = 6.0
-t60_high_s = 1.1
+t60_low_s = 9.6
+t60_high_s = 3.20
+loss_corner_hz = 1100
 
 [[strings]]
 note = 55
@@ -32,8 +34,9 @@ scale_length_m = 0.6730
 gauge_in = 0.017
 tension_n = 80
 inharmonicity = 1.2e-04
-t60_low_s = 7.0
-t60_high_s = 1.2
+t60_low_s = 11.2
+t60_high_s = 3.20
+loss_corner_hz = 1100
 
 [[strings]]
 note = 50
@@ -42,8 +45,9 @@ gauge_in = 0.026
 tension_n = 88
 wound = true
 inharmonicity = 4.0e-05
-t60_low_s = 8.0
-t60_high_s = 1.2
+t60_low_s = 12.8
+t60_high_s = 3.20
+loss_corner_hz = 1100
 
 [[strings]]
 note = 45
@@ -52,8 +56,9 @@ gauge_in = 0.036
 tension_n = 94
 wound = true
 inharmonicity = 5.0e-05
-t60_low_s = 9.0
-t60_high_s = 1.3
+t60_low_s = 14.4
+t60_high_s = 3.20
+loss_corner_hz = 1100
 
 [[strings]]
 note = 40
@@ -62,8 +67,9 @@ gauge_in = 0.046
 tension_n = 84
 wound = true
 inharmonicity = 6.0e-05
-t60_low_s = 10.0
-t60_high_s = 1.4
+t60_low_s = 16.0
+t60_high_s = 3.20
+loss_corner_hz = 1100
 
 [[strings]]
 note = 35
@@ -72,8 +78,9 @@ gauge_in = 0.059
 tension_n = 80
 wound = true
 inharmonicity = 8.0e-05
-t60_low_s = 11.0
-t60_high_s = 1.4
+t60_low_s = 17.6
+t60_high_s = 3.20
+loss_corner_hz = 1100
 
 [[pickups]]
 name = "Bridge"
@@ -82,9 +89,9 @@ treble_m = 0.04
 bass_m = 0.05
 coil_spacing_m = 0.018
 aperture_m = 0.009
-resonance_hz = 3000
+resonance_hz = 2250
 resonance_q = 1.5
-output = 1.0
+output = 1.70
 
 [[pickups]]
 name = "Neck"
@@ -93,10 +100,10 @@ treble_m = 0.16
 bass_m = 0.163
 coil_spacing_m = 0.018
 aperture_m = 0.009
-resonance_hz = 3600
+resonance_hz = 2700
 resonance_q = 1.6
-output = 1.2
+output = 2.04
 
 [bridge]
 # Piezo level relative to the common gain, so it plays about as loud as the magnetic pickups.
-piezo_trim_db = 1.0
+piezo_trim_db = 5.5

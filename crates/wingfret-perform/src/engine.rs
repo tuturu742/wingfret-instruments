@@ -20,7 +20,7 @@ use wingfret_instrument::{InstrumentDef, MAX_PICKUPS, MAX_STRINGS};
 /// Glide used when a per-string detune setting changes.
 const DETUNE_GLIDE_MS: f32 = 20.0;
 /// Hammer-on strength relative to the note velocity.
-const HAMMER_LEVEL: f32 = 0.2;
+const HAMMER_LEVEL: f32 = 0.15;
 /// How long a hammer-on or pull-off takes to move the stop. The string closes on the fret fast,
 /// but not at once: an instant change moves the waveguide's read point by many samples in one
 /// step, a click (loudest through the piezo).
@@ -30,7 +30,7 @@ const BATCH: usize = 64;
 /// Fade of the previous note when a sounding string is picked again.
 const RETAKE_FADE_MS: f32 = 8.0;
 /// Tapped note strength relative to the note velocity.
-const TAP_LEVEL: f32 = 0.3;
+const TAP_LEVEL: f32 = 0.22;
 /// How long the finger stays on a natural or artificial harmonic node.
 const HARMONIC_TOUCH_MS: f32 = 70.0;
 /// How long the thumb grazes the string in a pinch harmonic, and where (past the pick).
@@ -54,9 +54,10 @@ pub enum Plucking {
     Fingers,
 }
 
-/// Slap and pop level relative to a pluck of the same velocity.
-const SLAP_LEVEL: f32 = 1.0;
-const POP_LEVEL: f32 = 1.0;
+/// Slap and pop level relative to a pluck of the same velocity: a hard slap peaks about 12 dB
+/// above a finger note (a strike's harmonics fall at 6 dB/octave, a pluck's at 12).
+const SLAP_LEVEL: f32 = 0.5;
+const POP_LEVEL: f32 = 0.5;
 
 /// Timed string events (strums) waiting to happen.
 const STROKE_QUEUE: usize = 512;
@@ -843,11 +844,7 @@ impl Engine {
                 contact_ms: 1.0,
             },
         };
-        self.bank.excite(s, &e);
-        self.pickups.string_excited(s);
-        if kind == PluckKind::Muted {
-            self.bank.damp(s, &Damping { amount: 1.0 });
-        }
+        // The finger of a harmonic, or a pinch's thumb, is on the string as the pick lets go.
         match kind {
             PluckKind::Harmonic { node } => {
                 self.bank.touch(s, node, 1.0, HARMONIC_TOUCH_MS);
@@ -859,6 +856,11 @@ impl Engine {
                 self.bank.touch(s, 1.0 / n, 1.0, PINCH_TOUCH_MS);
             }
             _ => {}
+        }
+        self.bank.excite(s, &e);
+        self.pickups.string_excited(s);
+        if kind == PluckKind::Muted {
+            self.bank.damp(s, &Damping { amount: 1.0 });
         }
         // The pick scraping over the string (wound strings are rougher), or the fingertip.
         let wound = self.inst.strings[s].wound;

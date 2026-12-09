@@ -111,12 +111,10 @@ fn modal_matches_the_waveguide_on_a_flexible_string() {
     }
 }
 
-/// With the instruments' stiffness and bridges, level and decay still roughly agree. The
-/// waveguide comes out brighter: its stiffness filter (an allpass chain at the bridge with a
-/// limited delay budget) inflates the upper partials of a pluck, while the modal bank keeps the
-/// pluck's ideal spectrum; that extra treble also makes some waveguide notes up to 3 dB louder.
-/// Notes near a bridge resonance decay faster in the waveguide, whose bridge moves (the modal
-/// bridge is rigid). The modal bank must never be the brighter one.
+/// With the instruments' stiffness and bridges, level, decay and brightness still agree. (Before
+/// the pluck warmed the waveguide's loop filters, the wave stepped from zero into them and the
+/// waveguide rang up to 13 dB brighter.) Notes near a bridge resonance decay a little faster in
+/// the waveguide, whose bridge moves (the modal bridge is rigid).
 #[test]
 fn modal_matches_the_waveguide_in_level_and_decay() {
     for (name, keys) in [("wren", [40u8, 50, 57, 64]), ("tawny", [28, 35, 43, 50])] {
@@ -127,9 +125,9 @@ fn modal_matches_the_waveguide_in_level_and_decay() {
                 "{name} key {k}: level {:+.1} dB, decay over 2 s {:.1} vs {:.1} dB, brightness {:.1} vs {:.1} dB",
                 c.level_db, c.decay_w_db, c.decay_m_db, c.bright_w_db, c.bright_m_db
             );
-            assert!(c.level_db.abs() < 3.0, "{name} key {k}: level {:+.1} dB", c.level_db);
-            assert!((c.decay_w_db - c.decay_m_db).abs() < 7.0, "{name} key {k}: decay");
-            assert!(c.bright_m_db < c.bright_w_db + 1.0, "{name} key {k}: modal brighter");
+            assert!(c.level_db.abs() < 2.5, "{name} key {k}: level {:+.1} dB", c.level_db);
+            assert!((c.decay_w_db - c.decay_m_db).abs() < 4.0, "{name} key {k}: decay");
+            assert!((c.bright_w_db - c.bright_m_db).abs() < 2.0, "{name} key {k}: brightness");
         }
     }
 }

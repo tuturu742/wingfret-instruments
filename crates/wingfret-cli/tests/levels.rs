@@ -13,6 +13,7 @@ fn load(name: &str) -> InstrumentDef {
 
 #[test]
 fn every_instrument_plays_at_the_di_level() {
+    let mut wrong = Vec::new();
     for name in ["wren", "kestrel", "noctule", "tawny", "vesper"] {
         let inst = load(name);
         let mut st = EngineSettings::default();
@@ -51,6 +52,9 @@ fn every_instrument_plays_at_the_di_level() {
             10.0 * (pw / n as f64).log10()
         );
         let off = med - TARGET_NOTE_PEAK_DBFS;
-        assert!(off.abs() <= 1.5, "{name}: notes peak {off:+.1} dB from the DI level");
+        if off.abs() > 1.5 {
+            wrong.push(format!("{name}: notes peak {off:+.1} dB from the DI level"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("; "));
 }

@@ -283,7 +283,7 @@ Sources: keyswitches (configurable), CCs, velocity zones, UI toggles. State mach
 ## 8. Sound layer
 
 ### 8.1 Waveguide engine (first)
-Bidirectional waveguide (two delay lines) so excitation and taps at any position are exact and localized loss (palm mute) is possible. Fractional delay (Thiran allpass or Lagrange), frequency-dependent loss, stiffness dispersion (allpass chain; stronger for bass).
+Bidirectional waveguide (two delay lines) so excitation and taps at any position are exact and localized loss (palm mute) is possible. Fractional delay (Thiran allpass or Lagrange), frequency-dependent loss (a first-order shelf: low partials decay in `t60_low_s`, the highest in `t60_high_s`, the rate halfway at `loss_corner_hz`; its low-frequency delay is capped), stiffness dispersion (allpass chain; stronger for bass). A pluck warms the loop filters with the wave that would have entered them, so the wave does not step into them. The pluck's apex is rounded by a triangle kernel covering the contact and the distance the wave runs while the string slips off (release time times wave speed); the modal bank applies the same kernel to its modes (sinc squared).
 
 - **Length vs wave speed**: the stop sets the physical length; tension sets wave speed; the delay in samples = length / wave speed x sample rate. Tap and pick positions are converted to fractions of the current length, so they stay physically fixed through bends.
 - **Termination types**: hard fret (rigid reflection), finger (soft, lossy reflection; fretless "mwah"), open (nut).
@@ -294,7 +294,7 @@ Bidirectional waveguide (two delay lines) so excitation and taps at any position
 Bank of damped resonators with mode shapes; heavier but more accurate for slap, body coupling and inharmonic basses. Same `StringBank` interface (`ModalBank`; `Banks` holds both and switches at run time without allocating).
 
 - Mode `k` has shape `sin(k pi u)` and frequency `k f1 sqrt((1 + B k^2)/(1 + B))`; each is one complex pole (real part: displacement amplitude, imaginary part: velocity). Modes stop at 160 or 16 kHz.
-- Decay per mode is the waveguide's loop loss evaluated at the mode's frequency, so both models share the decay data; palm and harmonic touch are point dashpots (`2 r f1 sin^2(k pi u)` extra decay rate per mode).
+- Decay per mode is the waveguide's loop loss evaluated at the mode's frequency, so both models share the decay data; palm and harmonic touch are point dashpots (`2 r f1 sin^2(k pi u)` extra decay rate per mode). In the waveguide the dashpot integrates velocity on the displacement waves, and the bend its point held when it came on fades at that same rate; a harmonic's finger or a pinch's thumb is set before the pluck, which is then shaped around it.
 - Plucks project the rounded triangle onto the modes; strikes (slap, pop) give modal velocities. Fret collisions move the string back with the least change of potential energy (passive by construction).
 - Bridge rigid for now: no bridge coupling or sympathetic ringing (the waveguide has them).
 

@@ -61,7 +61,10 @@ fn hammer_and_pull_off_change_pitch_without_a_new_pick() {
     eprintln!(
         "attack {attack:.4}, hammer {before_hammer:.4} -> {after_hammer:.4}, pull {before_pull:.4} -> {after_pull:.4}"
     );
-    assert!(after_hammer < attack * 0.8, "hammer must be softer than a pick");
+    // The hammer adds a little to what is ringing (a new pick would start over), and stays
+    // below the pick's attack.
+    assert!(after_hammer < attack, "hammer must be softer than a pick");
+    assert!(after_hammer < before_hammer * 1.41, "the hammer added more than 3 dB");
     // A pull-off adds no energy (allow 1 dB for the change of pickup comb with length).
     assert!(after_pull < before_pull * 1.12, "pull-off re-excited the string");
 

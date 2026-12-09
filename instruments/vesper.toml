@@ -15,7 +15,8 @@ tension_n = 188
 wound = true
 inharmonicity = 1.0e-04
 t60_low_s = 9.0
-t60_high_s = 1.6
+t60_high_s = 3.50
+loss_corner_hz = 1000
 
 [[strings]]
 note = 38
@@ -25,7 +26,8 @@ tension_n = 207
 wound = true
 inharmonicity = 1.4e-04
 t60_low_s = 11.0
-t60_high_s = 1.6
+t60_high_s = 3.50
+loss_corner_hz = 1000
 
 [[strings]]
 note = 33
@@ -35,7 +37,8 @@ tension_n = 211
 wound = true
 inharmonicity = 1.8e-04
 t60_low_s = 13.0
-t60_high_s = 1.5
+t60_high_s = 3.50
+loss_corner_hz = 1000
 
 [[strings]]
 note = 28
@@ -45,7 +48,8 @@ tension_n = 188
 wound = true
 inharmonicity = 2.4e-04
 t60_low_s = 15.0
-t60_high_s = 1.4
+t60_high_s = 3.50
+loss_corner_hz = 1000
 
 [[strings]]
 note = 23
@@ -55,7 +59,8 @@ tension_n = 160
 wound = true
 inharmonicity = 3.4e-04
 t60_low_s = 16.0
-t60_high_s = 1.3
+t60_high_s = 3.50
+loss_corner_hz = 1000
 
 [[pickups]]
 name = "Bridge"
@@ -66,7 +71,7 @@ coil_spacing_m = 0.02
 aperture_m = 0.012
 resonance_hz = 2300
 resonance_q = 1.2
-output = 1.0
+output = 2.70
 
 [[pickups]]
 name = "Neck"
@@ -76,11 +81,11 @@ bass_m = 0.175
 aperture_m = 0.01
 resonance_hz = 2600
 resonance_q = 1.3
-output = 1.2
+output = 3.22
 
 [bridge]
 # Piezo level relative to the common gain, so it plays about as loud as the magnetic pickups.
-piezo_trim_db = 3.0
+piezo_trim_db = 15.7
 admittance = 0.004
 modes = [
   { hz = 70.0, q = 20.0, weight = 0.8 },

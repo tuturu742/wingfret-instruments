@@ -71,9 +71,13 @@ pub struct StringDef {
     /// Decay time (60 dB) of the low partials of the open string, seconds.
     #[serde(default = "d_t60_low")]
     pub t60_low_s: f32,
-    /// Decay time (60 dB) at 2 kHz, seconds.
+    /// Decay time (60 dB) of the highest partials, seconds (the decay rate levels off above
+    /// about 1 to 2 kHz).
     #[serde(default = "d_t60_high")]
     pub t60_high_s: f32,
+    /// Frequency where the decay rate is halfway between the low and the high one, Hz.
+    #[serde(default = "d_loss_corner")]
+    pub loss_corner_hz: f32,
     /// Intentional intonation offset in cents (saddle compensation error, applied to fretted notes).
     #[serde(default)]
     pub intonation_cents: f32,
@@ -251,6 +255,9 @@ fn d_t60_low() -> f32 {
 fn d_t60_high() -> f32 {
     1.2
 }
+fn d_loss_corner() -> f32 {
+    1000.0
+}
 fn d_coil_spacing() -> f32 {
     0.018
 }
@@ -375,6 +382,7 @@ pub fn validate(mut def: InstrumentDef) -> Result<Loaded, Error> {
         c.f(&format!("string {n} t60_low_s"), &mut s.t60_low_s, 0.2, 60.0);
         let hi = s.t60_low_s;
         c.f(&format!("string {n} t60_high_s"), &mut s.t60_high_s, 0.05, hi);
+        c.f(&format!("string {n} loss_corner_hz"), &mut s.loss_corner_hz, 100.0, 8000.0);
         c.f(&format!("string {n} intonation_cents"), &mut s.intonation_cents, -20.0, 20.0);
     }
     let shortest = def.strings.iter().map(|s| s.scale_length_m).fold(f32::MAX, f32::min);
@@ -387,7 +395,7 @@ pub fn validate(mut def: InstrumentDef) -> Result<Loaded, Error> {
         c.f(&format!("{name} aperture_m"), &mut p.aperture_m, 0.001, 0.03);
         c.f(&format!("{name} resonance_hz"), &mut p.resonance_hz, 1000.0, 12000.0);
         c.f(&format!("{name} resonance_q"), &mut p.resonance_q, 0.3, 6.0);
-        c.f(&format!("{name} output"), &mut p.output, 0.0, 4.0);
+        c.f(&format!("{name} output"), &mut p.output, 0.0, 8.0);
     }
     let b = &mut def.bridge;
     c.f("bridge admittance", &mut b.admittance, 0.0, 0.2);

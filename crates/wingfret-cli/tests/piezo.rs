@@ -92,9 +92,8 @@ fn piezo_matches_the_magnetic_level() {
         for (what, d) in [("notes", n), ("open strum", s), ("strummed chord", c)] {
             assert!(d.abs() <= 2.0, "{name} {what}: piezo {d:+.1} dB from the magnetic level");
         }
-        // The modal bank is darker (see tests/modal.rs) and the piezo hears mostly the upper
-        // partials, so on basses it reads up to about 4 dB lower there; the trims are set on the waveguide.
-        assert!(m.abs() <= 5.0, "{name} modal notes: piezo {m:+.1} dB from the magnetic level");
+        // The trims are set on the waveguide; the modal bank agrees with it (tests/modal.rs).
+        assert!(m.abs() <= 2.0, "{name} modal notes: piezo {m:+.1} dB from the magnetic level");
     }
 }
 
