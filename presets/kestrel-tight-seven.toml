@@ -1,0 +1,15 @@
+# Seven-string rhythm: low B, tight high gain with the low end held back.
+name = "Kestrel Tight Seven"
+entry = "guitars"
+instrument = "Kestrel"
+[values]
+pickup = "bridge"
+pick_position = 85.0
+pick_hardness = 0.9
+amp_on = true
+amp_voicing = "high_gain"
+amp_gain = 0.85
+amp_bass = -2.0
+amp_treble = 2.0
+cab_on = true
+cab_model = "closed_4x12"

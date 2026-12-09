@@ -8,6 +8,7 @@ pub mod art;
 pub mod editor;
 mod ir;
 mod params;
+pub mod presets;
 pub mod shared;
 pub mod state;
 mod swap;
@@ -42,6 +43,8 @@ pub trait Entry: 'static + Send + Sync {
     const DEFAULTS: EntryDefaults;
     /// Instrument files in selector order (their names are `DEFAULTS.instruments`).
     const INSTRUMENTS: &'static [&'static str];
+    /// Which factory presets this entry shows.
+    const PRESETS: presets::PresetEntry;
     const WINDOW_W: f32;
 }
 
@@ -55,6 +58,7 @@ impl Entry for Guitars {
     const VST3_ID: [u8; 16] = *b"WingfretGuitars1";
     const DEFAULTS: EntryDefaults = EntryDefaults::GUITARS;
     const INSTRUMENTS: &'static [&'static str] = &[WREN_TOML, KESTREL_TOML, NOCTULE_TOML];
+    const PRESETS: presets::PresetEntry = presets::PresetEntry::Guitars;
     const WINDOW_W: f32 = editor::WINDOW_W;
 }
 
@@ -64,6 +68,7 @@ impl Entry for Bass {
     const VST3_ID: [u8; 16] = *b"WingfretBass0001";
     const DEFAULTS: EntryDefaults = EntryDefaults::BASS;
     const INSTRUMENTS: &'static [&'static str] = &[TAWNY_TOML, VESPER_TOML];
+    const PRESETS: presets::PresetEntry = presets::PresetEntry::Bass;
     const WINDOW_W: f32 = editor::BASS_WINDOW_W;
 }
 
@@ -291,7 +296,13 @@ impl<E: Entry> Plugin for Wingfret<E> {
             self.editor_state.clone(),
             self.repaint.clone(),
             EguiNiceSettings { title: E::NAME.into(), ..Default::default() },
-            editor::Editor::new(self.params.clone(), self.shared.clone(), self.instrument.clone()),
+            editor::Editor::new(
+                self.params.clone(),
+                self.shared.clone(),
+                self.instrument.clone(),
+                presets::factory(E::PRESETS),
+                E::DEFAULTS.instruments,
+            ),
         )
     }
 

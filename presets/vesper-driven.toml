@@ -1,0 +1,13 @@
+# Picked five-string with a driven top end over a clean low end.
+name = "Vesper Driven"
+entry = "bass"
+instrument = "Vesper"
+[values]
+plucking = "pick"
+pick_position = 110.0
+amp_on = true
+amp_voicing = "bass"
+amp_gain = 0.75
+amp_mid = 2.0
+cab_on = true
+cab_model = "bass_4x10"

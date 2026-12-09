@@ -1,0 +1,15 @@
+# For slap and pop: bridge pickup, bright clean amp on a 4x10.
+name = "Tawny Slap Bright"
+entry = "bass"
+instrument = "Tawny"
+[values]
+pickup = "bridge"
+plucking = "fingers"
+amp_on = true
+amp_voicing = "clean"
+amp_gain = 0.3
+amp_bass = 3.0
+amp_mid = -4.0
+amp_treble = 5.0
+cab_on = true
+cab_model = "bass_4x10"

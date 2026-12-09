@@ -21,6 +21,7 @@ serde.workspace = true
 # Lock-free hand-over of engines built off the audio thread (MIT or Apache-2.0).
 crossbeam-queue = "0.3.14"
 hound.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 serde_json = "1"

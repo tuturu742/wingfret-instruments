@@ -1,0 +1,14 @@
+# Chords strummed with guitar shapes through the crunch amp and 4x12.
+name = "Wren Crunch Rhythm"
+entry = "guitars"
+instrument = "Wren"
+[values]
+pickup = "bridge"
+strum_mode = "strum"
+strum_voicing = "guitar"
+amp_on = true
+amp_voicing = "crunch"
+amp_gain = 0.6
+amp_mid = 2.0
+cab_on = true
+cab_model = "closed_4x12"

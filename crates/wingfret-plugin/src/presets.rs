@@ -1,0 +1,241 @@
+//! Factory presets: TOML files in `presets/`, embedded in the plugin.
+//!
+//! A preset sets the sound-defining parameters (instrument, pickups, plucking, noise, strummer,
+//! DI shaping, amp and cabinet). Any of those it leaves out go back to their defaults, so a
+//! preset always sounds the same whatever was set before. Performance settings (input mode,
+//! keyswitch base, bend range, ...) are left alone.
+//!
+//! ```toml
+//! name = "Wren Crunch Rhythm"
+//! entry = "guitars"            # or "bass"
+//! instrument = "Wren"
+//! [values]
+//! pickup = "bridge"            # parameter ids; enum values by their ids
+//! amp_on = true
+//! amp_gain = 0.6
+//! ```
+
+use crate::params::{
+    AmpVoicingParam, CabParam, PatternParam, PluckingParam, SelectorParam, StrumModeParam,
+    VoicingParam, WingfretParams,
+};
+use nice_plug::prelude::{Enum, EnumParam, FloatParam, Param, ParamSetter};
+use serde::Deserialize;
+
+/// Every factory preset file.
+pub const FACTORY: &[&str] = &[
+    include_str!("../../../presets/wren-clean-di.toml"),
+    include_str!("../../../presets/wren-neck-warm.toml"),
+    include_str!("../../../presets/wren-crunch-rhythm.toml"),
+    include_str!("../../../presets/wren-high-gain-chug.toml"),
+    include_str!("../../../presets/wren-folk-strummer.toml"),
+    include_str!("../../../presets/kestrel-tight-seven.toml"),
+    include_str!("../../../presets/noctule-piezo-shimmer.toml"),
+    include_str!("../../../presets/tawny-fingerstyle-di.toml"),
+    include_str!("../../../presets/tawny-slap-bright.toml"),
+    include_str!("../../../presets/vesper-fretless.toml"),
+    include_str!("../../../presets/vesper-driven.toml"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PresetEntry {
+    Guitars,
+    Bass,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preset {
+    pub name: String,
+    pub entry: PresetEntry,
+    pub instrument: String,
+    #[serde(default)]
+    pub values: Values,
+}
+
+/// Preset values by parameter id; `None` = the parameter's default.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Values {
+    pub pickup: Option<String>,
+    pub pick_position: Option<f32>,
+    pub pick_hardness: Option<f32>,
+    pub plucking: Option<String>,
+    pub fretless: Option<bool>,
+    pub piezo_mix: Option<f32>,
+    pub noise: Option<f32>,
+    pub fret_buzz: Option<f32>,
+    pub humanize: Option<f32>,
+    pub strum_mode: Option<String>,
+    pub strum_voicing: Option<String>,
+    pub strum_pattern: Option<String>,
+    pub output_trim: Option<f32>,
+    pub di_tilt: Option<f32>,
+    pub amp_on: Option<bool>,
+    pub amp_voicing: Option<String>,
+    pub amp_gain: Option<f32>,
+    pub amp_bass: Option<f32>,
+    pub amp_mid: Option<f32>,
+    pub amp_treble: Option<f32>,
+    pub amp_level: Option<f32>,
+    pub cab_on: Option<bool>,
+    pub cab_model: Option<String>,
+    pub cab_mix: Option<f32>,
+}
+
+/// The factory presets of one plugin entry.
+pub fn factory(entry: PresetEntry) -> Vec<Preset> {
+    FACTORY.iter().filter_map(|t| parse(t).ok()).filter(|p| p.entry == entry).collect()
+}
+
+pub fn parse(text: &str) -> Result<Preset, String> {
+    let p: Preset = toml::from_str(text).map_err(|e| e.to_string())?;
+    p.check()?;
+    Ok(p)
+}
+
+fn enum_by_id<T: Enum>(id: &str) -> Option<T> {
+    T::ids()?.iter().position(|i| *i == id).map(T::from_index)
+}
+
+impl Preset {
+    /// Every enum value names a known variant.
+    pub fn check(&self) -> Result<(), String> {
+        let v = &self.values;
+        let bad = |what: &str, id: &str| format!("{}: unknown {what} '{id}'", self.name);
+        macro_rules! check_enum {
+            ($field:ident, $ty:ty) => {
+                if let Some(id) = &v.$field {
+                    enum_by_id::<$ty>(id).ok_or_else(|| bad(stringify!($field), id))?;
+                }
+            };
+        }
+        check_enum!(pickup, SelectorParam);
+        check_enum!(plucking, PluckingParam);
+        check_enum!(strum_mode, StrumModeParam);
+        check_enum!(strum_voicing, VoicingParam);
+        check_enum!(strum_pattern, PatternParam);
+        check_enum!(amp_voicing, AmpVoicingParam);
+        check_enum!(cab_model, CabParam);
+        Ok(())
+    }
+
+    /// Sets the parameters through the host (each change is one automation gesture).
+    /// `instruments`: the entry's instrument names in selector order.
+    pub fn apply(&self, p: &WingfretParams, setter: &ParamSetter, instruments: &[&str]) {
+        fn set<P: Param>(setter: &ParamSetter, param: &P, value: P::Plain) {
+            setter.begin_set_parameter(param);
+            setter.set_parameter(param, value);
+            setter.end_set_parameter(param);
+        }
+        fn float(setter: &ParamSetter, param: &FloatParam, v: Option<f32>) {
+            set(setter, param, v.unwrap_or(param.default_plain_value()));
+        }
+        fn choice<T: Enum + PartialEq + 'static>(
+            setter: &ParamSetter,
+            param: &EnumParam<T>,
+            id: &Option<String>,
+        ) {
+            let v = id.as_deref().and_then(enum_by_id::<T>).unwrap_or(param.default_plain_value());
+            set(setter, param, v);
+        }
+        if let Some(i) = instruments.iter().position(|n| n.eq_ignore_ascii_case(&self.instrument)) {
+            set(setter, &p.instrument, i as i32);
+        }
+        let v = &self.values;
+        choice(setter, &p.pickup, &v.pickup);
+        float(setter, &p.pick_position, v.pick_position);
+        float(setter, &p.pick_hardness, v.pick_hardness);
+        choice(setter, &p.plucking, &v.plucking);
+        set(setter, &p.fretless, v.fretless.unwrap_or(false));
+        float(setter, &p.piezo_mix, v.piezo_mix);
+        float(setter, &p.noise, v.noise);
+        float(setter, &p.fret_buzz, v.fret_buzz);
+        float(setter, &p.humanize, v.humanize);
+        choice(setter, &p.strum_mode, &v.strum_mode);
+        choice(setter, &p.strum_voicing, &v.strum_voicing);
+        choice(setter, &p.strum_pattern, &v.strum_pattern);
+        float(setter, &p.output_trim, v.output_trim);
+        float(setter, &p.di_tilt, v.di_tilt);
+        set(setter, &p.amp_on, v.amp_on.unwrap_or(false));
+        choice(setter, &p.amp_voicing, &v.amp_voicing);
+        float(setter, &p.amp_gain, v.amp_gain);
+        float(setter, &p.amp_bass, v.amp_bass);
+        float(setter, &p.amp_mid, v.amp_mid);
+        float(setter, &p.amp_treble, v.amp_treble);
+        float(setter, &p.amp_level, v.amp_level);
+        set(setter, &p.cab_on, v.cab_on.unwrap_or(false));
+        choice(setter, &p.cab_model, &v.cab_model);
+        float(setter, &p.cab_mix, v.cab_mix);
+    }
+
+    /// Numeric values that the parameter would clamp (for tests and tools).
+    pub fn out_of_range(&self, p: &WingfretParams) -> Vec<String> {
+        let v = &self.values;
+        let mut bad = Vec::new();
+        let mut f = |name: &str, param: &FloatParam, x: Option<f32>| {
+            if let Some(x) = x {
+                let back = param.preview_plain(param.preview_normalized(x));
+                if (back - x).abs() > 1e-3 * (1.0 + x.abs()) {
+                    bad.push(format!("{} {name} = {x}", self.name));
+                }
+            }
+        };
+        f("pick_position", &p.pick_position, v.pick_position);
+        f("pick_hardness", &p.pick_hardness, v.pick_hardness);
+        f("piezo_mix", &p.piezo_mix, v.piezo_mix);
+        f("noise", &p.noise, v.noise);
+        f("fret_buzz", &p.fret_buzz, v.fret_buzz);
+        f("humanize", &p.humanize, v.humanize);
+        f("output_trim", &p.output_trim, v.output_trim);
+        f("di_tilt", &p.di_tilt, v.di_tilt);
+        f("amp_gain", &p.amp_gain, v.amp_gain);
+        f("amp_bass", &p.amp_bass, v.amp_bass);
+        f("amp_mid", &p.amp_mid, v.amp_mid);
+        f("amp_treble", &p.amp_treble, v.amp_treble);
+        f("amp_level", &p.amp_level, v.amp_level);
+        f("cab_mix", &p.cab_mix, v.cab_mix);
+        bad
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::EntryDefaults;
+
+    #[test]
+    fn factory_presets_are_valid() {
+        let mut names = std::collections::HashSet::new();
+        for text in FACTORY {
+            let p = parse(text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+            assert!(names.insert(p.name.clone()), "duplicate preset name {}", p.name);
+            let d = match p.entry {
+                PresetEntry::Guitars => EntryDefaults::GUITARS,
+                PresetEntry::Bass => EntryDefaults::BASS,
+            };
+            assert!(
+                d.instruments.iter().any(|n| n.eq_ignore_ascii_case(&p.instrument)),
+                "{}: instrument {} is not in the {:?} entry",
+                p.name,
+                p.instrument,
+                p.entry
+            );
+            let params = WingfretParams::new(&d);
+            let bad = p.out_of_range(&params);
+            assert!(bad.is_empty(), "out of range: {bad:?}");
+        }
+        assert!(factory(PresetEntry::Guitars).len() >= 5);
+        assert!(factory(PresetEntry::Bass).len() >= 3);
+    }
+
+    #[test]
+    fn unknown_values_are_rejected() {
+        let t =
+            "name = \"x\"\nentry = \"bass\"\ninstrument = \"Tawny\"\n[values]\npickup = \"nope\"\n";
+        assert!(parse(t).is_err());
+        let t = "name = \"x\"\nentry = \"bass\"\ninstrument = \"Tawny\"\n[values]\nwhat = 1\n";
+        assert!(parse(t).is_err());
+    }
+}

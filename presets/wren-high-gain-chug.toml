@@ -1,0 +1,16 @@
+# Tight palm-muted riffing: bridge pickup, hard pick near the bridge, high gain, scooped a little.
+name = "Wren High Gain Chug"
+entry = "guitars"
+instrument = "Wren"
+[values]
+pickup = "bridge"
+pick_position = 80.0
+pick_hardness = 0.9
+amp_on = true
+amp_voicing = "high_gain"
+amp_gain = 0.75
+amp_bass = 2.0
+amp_mid = -3.0
+amp_treble = 2.0
+cab_on = true
+cab_model = "closed_4x12"
