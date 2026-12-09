@@ -4,11 +4,13 @@
 //! Notes that arrive at the same sample are solved together as a chord ([`Performer::handle_batch`]);
 //! notes arriving one by one use the causal note solver, which tracks the hand.
 
+use crate::chords::{self, REGIONS, VoicingLibrary};
 use crate::event::{
     Articulation, EventBuf, InputEvent, InputMode, LegatoKind, NotePriority, OutOfRange,
     PerformanceEvent, PluckKind, ReleaseMode, WheelMode,
 };
 use crate::fingering::{BoardState, Fretboard, MAX_CHORD, Occupancy, Placement};
+use crate::strum::{Step, StrumDirection, StrumMode, StrumSettings, VoicingMode};
 use wingfret_instrument::{InstrumentDef, MAX_STRINGS};
 
 /// MIDI CC numbers used here.
@@ -25,6 +27,12 @@ const SLIDE_MS_MIN: f32 = 30.0;
 const SLIDE_MS_MAX: f32 = 250.0;
 /// Most notes in one batch handled as a chord.
 const MAX_BATCH: usize = 32;
+/// Keys a strummed chord can hold.
+const MAX_HELD: usize = 16;
+/// Stroke keys after the articulation keyswitches: down, up, chuck, mute.
+const STROKE_KEYS: u8 = 4;
+/// Level of soft pattern strokes relative to accented ones.
+const SOFT_STROKE: f32 = 0.6;
 /// Natural harmonics tried, strongest first (harmonic number).
 const HARMONICS: [f32; 7] = [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
 
@@ -76,6 +84,7 @@ pub struct PerformerSettings {
     pub palm: f32,
     /// Notes softer than this are ghost notes: picked and muted at once (0 = off).
     pub ghost_velocity: f32,
+    pub strum: StrumSettings,
 }
 
 impl Default for PerformerSettings {
@@ -101,6 +110,7 @@ impl Default for PerformerSettings {
             vibrato_depth: 0.4,
             palm: 0.0,
             ghost_velocity: 0.08,
+            strum: StrumSettings::default(),
         }
     }
 }
@@ -178,6 +188,26 @@ pub struct Performer {
     pub out_of_range: u32,
     /// Notes dropped because no string was free (priority, or more notes than strings).
     pub dropped: u32,
+    voicings: VoicingLibrary,
+    /// Keys held for the strummed chord, with velocity.
+    strum_keys: [(u8, f32); MAX_HELD],
+    strum_n: usize,
+    /// The chord's fret per string (`None` = not struck) and strings struck muted.
+    shape: [Option<f32>; MAX_STRINGS],
+    shape_muted: [bool; MAX_STRINGS],
+    /// When the last stroke started, its direction and how many strings it crossed.
+    stroke_ms: f64,
+    stroke_down: bool,
+    next_down: bool,
+}
+
+/// A stroke requested by a key or a pattern step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StrokeKey {
+    Down,
+    Up,
+    Chuck,
+    Mute,
 }
 
 impl Performer {
@@ -203,6 +233,14 @@ impl Performer {
             vibrato_sent: 0.0,
             out_of_range: 0,
             dropped: 0,
+            voicings: VoicingLibrary::new(&[], 0),
+            strum_keys: [(0, 0.0); MAX_HELD],
+            strum_n: 0,
+            shape: [None; MAX_STRINGS],
+            shape_muted: [false; MAX_STRINGS],
+            stroke_ms: f64::NEG_INFINITY,
+            stroke_down: true,
+            next_down: true,
         };
         p.set_instrument(inst);
         p
@@ -216,6 +254,9 @@ impl Performer {
             self.open[s] = d.note;
         }
         self.octave_offset = inst.midi.octave_offset;
+        self.voicings = VoicingLibrary::new(&self.open[..self.n], inst.fret_count.min(36) as u8);
+        self.strum_n = 0;
+        self.shape = [None; MAX_STRINGS];
         self.strings = [StringState::default(); MAX_STRINGS];
         self.sustain = false;
         self.last_string = None;
@@ -226,6 +267,10 @@ impl Performer {
     pub fn set_settings(&mut self, set: PerformerSettings, out: &mut EventBuf) {
         if set.articulation != self.set.articulation {
             self.artic = set.articulation;
+        }
+        if set.strum.mode != self.set.strum.mode && self.strum_n > 0 {
+            self.strum_n = 0;
+            self.mute_strum(out);
         }
         self.set = set;
         self.update_palm(out);
@@ -295,6 +340,10 @@ impl Performer {
                 continue;
             }
             match ev {
+                InputEvent::NoteOn { key, velocity, .. } if velocity > 0.0 && self.strumming() => {
+                    self.strum_add(key, velocity);
+                    k += 1;
+                }
                 InputEvent::NoteOn { channel, key, velocity, voice_id }
                     if velocity > 0.0 && self.set.mode != InputMode::Guitar && k < MAX_BATCH =>
                 {
@@ -302,28 +351,57 @@ impl Performer {
                     k += 1;
                 }
                 _ => {
-                    self.flush_chord(&chord[..k], out);
+                    if self.strumming() {
+                        if k > 0 {
+                            self.strum_notes_played(out);
+                        }
+                    } else {
+                        self.flush_chord(&chord[..k], out);
+                    }
                     k = 0;
                     self.handle(ev, out);
                 }
             }
         }
-        self.flush_chord(&chord[..k], out);
+        if self.strumming() {
+            if k > 0 {
+                self.strum_notes_played(out);
+            }
+        } else {
+            self.flush_chord(&chord[..k], out);
+        }
     }
 
     fn is_control(&self, ev: &InputEvent) -> bool {
         match *ev {
             InputEvent::Cc { .. } => true,
             InputEvent::NoteOn { key, .. } | InputEvent::NoteOff { key, .. } => {
-                self.keyswitch(key).is_some()
+                self.keyswitch(key).is_some() || self.stroke_key(key).is_some()
             }
             _ => false,
         }
     }
 
-    /// True if `key` is an articulation keyswitch with the current settings.
+    /// Notes are strummed (keyboard input with the strummer on).
+    fn strumming(&self) -> bool {
+        self.set.strum.mode != StrumMode::Off && self.set.mode == InputMode::Keyboard
+    }
+
+    fn stroke_key(&self, key: u8) -> Option<StrokeKey> {
+        if !self.strumming() || !self.set.keyswitches {
+            return None;
+        }
+        let i = key
+            .checked_sub(self.set.keyswitch_base)?
+            .checked_sub(Articulation::KEYSWITCHES.len() as u8)?;
+        (i < STROKE_KEYS).then(|| {
+            [StrokeKey::Down, StrokeKey::Up, StrokeKey::Chuck, StrokeKey::Mute][i as usize]
+        })
+    }
+
+    /// True if `key` is an articulation keyswitch or stroke key with the current settings.
     pub fn is_keyswitch(&self, key: u8) -> bool {
-        self.keyswitch(key).is_some()
+        self.keyswitch(key).is_some() || self.stroke_key(key).is_some()
     }
 
     fn keyswitch(&self, key: u8) -> Option<Articulation> {
@@ -341,6 +419,17 @@ impl Performer {
                     if velocity > 0.0 {
                         self.set_articulation(a, out);
                     }
+                } else if let Some(k) = self.stroke_key(key) {
+                    if velocity > 0.0 {
+                        self.stroke_key_pressed(k, velocity, out);
+                    }
+                } else if self.strumming() {
+                    if velocity > 0.0 {
+                        self.strum_add(key, velocity);
+                        self.strum_notes_played(out);
+                    } else {
+                        self.strum_remove(key, out);
+                    }
                 } else if velocity <= 0.0 {
                     self.note_off(channel, key, voice_id, out);
                 } else {
@@ -348,7 +437,10 @@ impl Performer {
                 }
             }
             InputEvent::NoteOff { channel, key, voice_id } => {
-                if self.keyswitch(key).is_none() {
+                if self.keyswitch(key).is_some() || self.stroke_key(key).is_some() {
+                } else if self.strumming() {
+                    self.strum_remove(key, out);
+                } else {
                     self.note_off(channel, key, voice_id, out)
                 }
             }
@@ -790,6 +882,8 @@ impl Performer {
 
     fn all_off(&mut self, out: &mut EventBuf) {
         self.sustain = false;
+        self.strum_n = 0;
+        self.shape = [None; MAX_STRINGS];
         for s in 0..self.n {
             if self.strings[s].ringing || self.strings[s].held {
                 self.release(s, ReleaseMode::Choke, out);
@@ -864,6 +958,257 @@ impl Performer {
             semitones: st.wheel + st.tuning,
             glide_ms,
         });
+    }
+}
+
+impl Performer {
+    /// Keys are held for a strummed chord (the pattern player strums while this is true).
+    pub fn strum_held(&self) -> bool {
+        self.strum_n > 0
+    }
+
+    fn strum_add(&mut self, key: u8, velocity: f32) {
+        if let Some(e) = self.strum_keys[..self.strum_n].iter_mut().find(|e| e.0 == key) {
+            e.1 = velocity;
+        } else if self.strum_n < MAX_HELD {
+            self.strum_keys[self.strum_n] = (key, velocity);
+            self.strum_n += 1;
+        } else {
+            self.dropped += 1;
+        }
+    }
+
+    fn strum_remove(&mut self, key: u8, out: &mut EventBuf) {
+        let Some(i) = self.strum_keys[..self.strum_n].iter().position(|e| e.0 == key) else {
+            return;
+        };
+        self.strum_keys[i] = self.strum_keys[self.strum_n - 1];
+        self.strum_n -= 1;
+        for st in self.strings[..self.n].iter_mut() {
+            st.held = self.strum_n > 0 && st.ringing;
+        }
+        if self.strum_n == 0 {
+            if !self.sustain {
+                self.mute_strum(out);
+            }
+            self.shape = [None; MAX_STRINGS];
+        } else {
+            self.update_shape();
+        }
+    }
+
+    fn strum_velocity(&self) -> f32 {
+        self.strum_keys[..self.strum_n].iter().fold(0.0f32, |m, e| m.max(e.1))
+    }
+
+    /// New chord notes arrived (Strum mode strokes now; Pattern mode waits for the next step).
+    fn strum_notes_played(&mut self, out: &mut EventBuf) {
+        self.update_shape();
+        if self.set.strum.mode != StrumMode::Strum {
+            return;
+        }
+        let elapsed = (self.now_ms - self.stroke_ms) as f32;
+        if elapsed >= 0.0 && elapsed < self.set.strum.window_ms {
+            // Late notes of the same chord join the stroke in progress.
+            self.stroke(self.stroke_down, self.strum_velocity(), false, -elapsed, true, out);
+            return;
+        }
+        let down = match self.set.strum.direction {
+            StrumDirection::Down => true,
+            StrumDirection::Up => false,
+            StrumDirection::Alternate => {
+                let d = self.next_down;
+                self.next_down = !d;
+                d
+            }
+        };
+        self.stroke(down, self.strum_velocity(), false, 0.0, false, out);
+    }
+
+    fn stroke_key_pressed(&mut self, k: StrokeKey, velocity: f32, out: &mut EventBuf) {
+        match k {
+            StrokeKey::Down => self.stroke(true, velocity, false, 0.0, false, out),
+            StrokeKey::Up => self.stroke(false, velocity, false, 0.0, false, out),
+            StrokeKey::Chuck => self.stroke(true, velocity, true, 0.0, false, out),
+            StrokeKey::Mute => self.mute_strum(out),
+        }
+    }
+
+    /// Play one pattern step `delay_ms` from now (called by the pattern player).
+    pub fn pattern_step(&mut self, step: Step, delay_ms: f32, out: &mut EventBuf) {
+        if self.strum_n == 0 {
+            return;
+        }
+        let vel = self.strum_velocity();
+        match step {
+            Step::Stroke { down, accent } => {
+                let v = if accent { vel } else { vel * SOFT_STROKE };
+                self.stroke(down, v, false, delay_ms, false, out);
+            }
+            Step::Chuck { down } => {
+                self.stroke(down, vel * SOFT_STROKE, true, delay_ms, false, out)
+            }
+            Step::Mute => {
+                for s in 0..self.n {
+                    if self.strings[s].ringing {
+                        self.strings[s].ringing = false;
+                        out.push_at(
+                            delay_ms,
+                            PerformanceEvent::Release { string: s as u8, mode: ReleaseMode::Mute },
+                        );
+                    }
+                }
+            }
+            Step::Rest => {}
+        }
+    }
+
+    /// The chord's shape from the held keys.
+    fn update_shape(&mut self) {
+        let mut pitches = [0.0f32; MAX_HELD];
+        let mut m = 0;
+        for i in 0..self.strum_n {
+            if let Some(p) = self.playable_pitch(self.strum_keys[i].0) {
+                pitches[m] = p;
+                m += 1;
+            }
+        }
+        self.shape = [None; MAX_STRINGS];
+        self.shape_muted = [false; MAX_STRINGS];
+        if m == 0 {
+            return;
+        }
+        if self.set.strum.voicing == VoicingMode::Guitar {
+            let bass = pitches[..m].iter().fold(f32::MAX, |a, &b| a.min(b));
+            let pcs = chords::pitch_classes(&pitches[..m]);
+            if let Some(chord) = chords::detect(pcs, (bass.round() as i32).rem_euclid(12) as u8) {
+                let hand = self.hand_lock.unwrap_or(self.hand);
+                let region = if hand <= 4.0 {
+                    0
+                } else if hand <= 9.0 {
+                    1
+                } else {
+                    REGIONS - 1
+                };
+                if let Some(v) = self.voicings.voicing(chord, region) {
+                    let (mut lo, mut hi) = (usize::MAX, 0);
+                    for s in 0..self.n {
+                        if let Some(f) = v[s] {
+                            self.shape[s] = Some(f as f32);
+                            lo = lo.min(s);
+                            hi = hi.max(s);
+                        }
+                    }
+                    // Strings inside the chord, and one below its bass, are struck muted.
+                    for s in lo..=(hi + 1).min(self.n.saturating_sub(1)) {
+                        if self.shape[s].is_none() {
+                            self.shape[s] = Some(0.0);
+                            self.shape_muted[s] = true;
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+        // As played: the chord solver places every note (all strings count as free).
+        let st = BoardState { hand: self.hand, hand_lock: self.hand_lock, ..Default::default() };
+        let mut places = [None; MAX_CHORD];
+        let m = m.min(MAX_CHORD);
+        self.board.solve_chord(&st, &pitches[..m], &mut places);
+        for p in places[..m].iter().flatten() {
+            self.shape[p.string] = Some(p.fret);
+        }
+    }
+
+    /// Strum the current shape. `delay_ms` shifts the whole stroke (negative = it started that
+    /// long ago); `join` only adds strings that are not yet sounding the right fret.
+    fn stroke(
+        &mut self,
+        down: bool,
+        velocity: f32,
+        chuck: bool,
+        delay_ms: f32,
+        join: bool,
+        out: &mut EventBuf,
+    ) {
+        let n = self.n;
+        // Strings in stroke order: down = lowest pitch (highest index) first.
+        let mut order = [0usize; MAX_STRINGS];
+        let mut m = 0;
+        for i in 0..n {
+            let s = if down { n - 1 - i } else { i };
+            let part = self.shape[s].is_some() || (chuck && self.strum_n == 0);
+            if part {
+                order[m] = s;
+                m += 1;
+            }
+        }
+        if chuck && m == 0 {
+            // No chord held: the fretting hand mutes every string.
+            for i in 0..n {
+                order[i] = if down { n - 1 - i } else { i };
+            }
+            m = n;
+        }
+        if !down {
+            m = m.min(self.set.strum.up_strings.max(1) as usize);
+        }
+        if m == 0 {
+            return;
+        }
+        let set = self.set.strum;
+        if !join {
+            // Strings left over from the previous chord stop as the stroke begins.
+            for s in 0..n {
+                if self.strings[s].ringing && self.shape[s].is_none() {
+                    self.strings[s].ringing = false;
+                    self.strings[s].held = false;
+                    out.push_at(
+                        delay_ms.max(0.0),
+                        PerformanceEvent::Release { string: s as u8, mode: ReleaseMode::Mute },
+                    );
+                }
+            }
+            self.stroke_ms = self.now_ms + delay_ms as f64;
+            self.stroke_down = down;
+        }
+        self.clock += 1;
+        for (k, &s) in order[..m].iter().enumerate() {
+            let fret = self.shape[s].unwrap_or(0.0);
+            let muted = chuck || self.shape_muted[s] || self.shape[s].is_none();
+            let st = &self.strings[s];
+            if join && st.ringing && st.fret == fret {
+                continue;
+            }
+            let t = delay_ms + set.offset_ms(k, m);
+            let v = (velocity * set.gain(k, m)).clamp(0.01, 1.0);
+            let kind = if muted { PluckKind::Muted } else { PluckKind::Pick };
+            self.strings[s] = StringState {
+                note: None,
+                held: !muted && self.strum_n > 0,
+                ringing: !muted,
+                fret,
+                age: self.clock,
+                ..Default::default()
+            };
+            out.push_at(
+                t.max(0.0),
+                PerformanceEvent::Pluck { string: s as u8, position: fret, velocity: v, kind },
+            );
+        }
+        self.last_note_ms = self.now_ms;
+    }
+
+    /// Stop every strummed string.
+    fn mute_strum(&mut self, out: &mut EventBuf) {
+        for s in 0..self.n {
+            let st = &mut self.strings[s];
+            if st.ringing && st.note.is_none() {
+                st.ringing = false;
+                st.held = false;
+                out.push(PerformanceEvent::Release { string: s as u8, mode: ReleaseMode::Mute });
+            }
+        }
     }
 }
 

@@ -4,11 +4,13 @@
 //!
 //! Real-time safe: no allocation after construction.
 
+pub mod chords;
 pub mod engine;
 pub mod event;
 pub mod fingering;
 pub mod performer;
 pub mod scheduler;
+pub mod strum;
 
 pub use engine::{Engine, EngineSettings, PickupRoles};
 pub use event::{

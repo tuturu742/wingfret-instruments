@@ -57,6 +57,10 @@ pub struct Wingfret {
     /// Transport position expected at the start of the next block (to detect jumps and loops).
     expected_pos: Option<i64>,
     was_playing: bool,
+    /// Lookahead in use since the last activation: latency may only change in `activate`.
+    active_lookahead_ms: f32,
+    /// The lookahead parameter changed and a restart was requested.
+    restart_requested: bool,
 }
 
 impl Default for Wingfret {
@@ -74,6 +78,8 @@ impl Default for Wingfret {
             last_view: None,
             expected_pos: None,
             was_playing: false,
+            active_lookahead_ms: 0.0,
+            restart_requested: false,
         }
     }
 }
@@ -171,7 +177,7 @@ impl Plugin for Wingfret {
         &mut self,
         _layout: &AudioIOLayout,
         config: &BufferConfig,
-        _context: &mut impl ActivateContext<Self>,
+        context: &mut impl ActivateContext<Self>,
     ) -> bool {
         if !(config.sample_rate > 0.0 && config.sample_rate <= 768_000.0) {
             return false;
@@ -191,6 +197,13 @@ impl Plugin for Wingfret {
         if rebuild {
             self.engine = Some(Engine::new(self.instrument.clone(), config.sample_rate));
         }
+        if let Some(e) = self.engine.as_mut() {
+            let settings = self.params.settings();
+            self.active_lookahead_ms = settings.lookahead_ms;
+            self.restart_requested = false;
+            e.set_settings(&settings);
+            context.set_latency_samples(e.latency_samples());
+        }
         true
     }
 
@@ -209,7 +222,14 @@ impl Plugin for Wingfret {
         let Some(engine) = self.engine.as_mut() else {
             return ProcessStatus::Error("not activated");
         };
-        engine.set_settings(&self.params.settings());
+        let mut settings = self.params.settings();
+        if settings.lookahead_ms != self.active_lookahead_ms && !self.restart_requested {
+            // Lookahead switched: latency can only change while the plugin is reactivated.
+            context.request_restart();
+            self.restart_requested = true;
+        }
+        settings.lookahead_ms = self.active_lookahead_ms;
+        engine.set_settings(&settings);
 
         let frames = buffer.samples();
 

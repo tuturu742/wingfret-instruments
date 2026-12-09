@@ -1,0 +1,28 @@
+# Em7 with the Funk Sixteenths pattern: chucks between the strokes, 100 bpm.
+instrument = "../../instruments/wren.toml"
+duration_s = 5.0
+[settings]
+strum = "pattern"
+voicing = "guitar"
+pattern = 3
+bpm = 100
+[[events]]
+t = 0.0
+note = "E3"
+len = 3.9
+velocity = 0.9
+[[events]]
+t = 0.0
+note = "G3"
+len = 3.9
+velocity = 0.9
+[[events]]
+t = 0.0
+note = "B3"
+len = 3.9
+velocity = 0.9
+[[events]]
+t = 0.0
+note = "D4"
+len = 3.9
+velocity = 0.9

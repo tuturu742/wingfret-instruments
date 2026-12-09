@@ -97,6 +97,36 @@ fn engine_does_not_allocate_on_the_audio_path() {
         e.transport_jump();
         let _ = e.view();
     }
+    // M4 paths: strums (guitar voicings are searched on first use), patterns with the host
+    // transport and without, stroke keys, lookahead.
+    use wingfret_perform::strum::{StrumMode, VoicingMode};
+    for round in 0..12u32 {
+        let mut st = EngineSettings::default();
+        st.performer.strum.mode =
+            if round % 3 == 0 { StrumMode::Strum } else { StrumMode::Pattern };
+        st.performer.strum.voicing =
+            if round % 2 == 0 { VoicingMode::Guitar } else { VoicingMode::AsPlayed };
+        st.performer.strum.pattern = (round % 9) as u8;
+        st.lookahead_ms = if round % 4 == 0 { 30.0 } else { 0.0 };
+        e.set_settings(&st);
+        let root = 48 + (round % 12) as u8;
+        for k in [root, root + 4, root + 7] {
+            e.queue(0, on(k));
+        }
+        e.queue(500, on(32 + (round % 4) as u8));
+        for b in 0..40 {
+            if round % 2 == 0 {
+                e.set_transport(Some((b as f64 * 0.02, 24_000.0)));
+            } else {
+                e.set_transport(None);
+            }
+            e.render(&mut buf);
+        }
+        for k in [root, root + 4, root + 7] {
+            e.queue(0, off(k));
+        }
+        e.render(&mut buf);
+    }
     e.handle(InputEvent::AllNotesOff);
     e.reset();
     e.render(&mut buf);

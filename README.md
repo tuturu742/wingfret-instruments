@@ -54,6 +54,17 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
   fully); "String Noise" sets pick scrape, finger squeak on wound strings and release noise; "Fret Buzz"
   lets hard notes hit the next fret; "Humanize" varies timing (late only), velocity and pick position,
   the same way at the same song position every time.
+- **Strummer** ("Strummer" parameter):
+  - *Strum Chords*: notes played together are strummed (down, up or alternating), with strum time, curve,
+    level falloff and how many strings an up stroke reaches. Late notes of a chord join the stroke.
+  - *Pattern*: hold a chord and a pattern strums it in time with the host (nine built-in patterns, swing);
+    with the transport stopped it runs at the last tempo.
+  - *Strum Voicing*: "Notes as Played", or "Guitar Chord Shapes": hold any chord (three notes are enough)
+    and it is played as a guitarist would, with muted strings.
+  - Stroke keys right after the articulation keyswitches (32 to 35): down stroke, up stroke, chuck
+    (muted strings), mute.
+  - "Lookahead (DAW playback)" adds 30 ms latency (reported to the host) so strums are centred on the
+    beat, chords played slightly apart are gathered and humanising can move notes earlier.
 - **Controllers:** mod wheel (CC 1) = vibrato, CC 4 = palm mute amount, CC 64 = sustain (let notes ring), pitch wheel
   bends the last note (2 semitones by default).
 - **MPE** and **MIDI guitar** (one channel per string) modes are under Input Mode.
