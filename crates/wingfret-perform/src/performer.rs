@@ -773,10 +773,13 @@ impl Performer {
             out.push(PerformanceEvent::Release { string: s as u8, mode: ReleaseMode::Mute });
             return;
         }
-        // Per-channel bend that arrived before the note (MPE, guitar mode).
+        // Per-channel bend that arrived before the note (MPE, guitar mode). An MPE note also
+        // takes the master channel's bend, as it would once sounding.
         let initial = match self.set.mode {
-            InputMode::Mpe if note.channel != 0 => {
-                self.channel_bend[note.channel as usize & 15] * self.set.mpe_bend_range
+            InputMode::Mpe => {
+                let own = self.channel_bend[note.channel as usize & 15];
+                let master = if note.channel == 0 { 0.0 } else { self.channel_bend[0] };
+                (own + master) * self.set.mpe_bend_range
             }
             InputMode::Guitar => {
                 self.channel_bend[note.channel as usize & 15] * self.set.bend_range
@@ -1435,6 +1438,23 @@ mod tests {
         // A new note on a held string is a hammer-on (string-based legato).
         on(&mut p, 5, 47, &mut out);
         assert_eq!(legatos(&out), vec![(5, 7.0, LegatoKind::Hammer)]);
+    }
+
+    #[test]
+    fn mpe_note_starts_with_its_channel_and_the_master_bend() {
+        let set = PerformerSettings { mode: InputMode::Mpe, ..Default::default() };
+        let mut p = Performer::new(&inst(), set);
+        let mut out = EventBuf::default();
+        p.handle(InputEvent::PitchBend { channel: 0, value: 0.25 }, &mut out);
+        p.handle(InputEvent::PitchBend { channel: 3, value: 0.25 }, &mut out);
+        out.clear();
+        on(&mut p, 3, 57, &mut out);
+        let bend = out.as_slice().iter().find_map(|e| match *e {
+            PerformanceEvent::Bend { semitones, .. } => Some(semitones),
+            _ => None,
+        });
+        // (0.25 + 0.25) of the 48-semitone MPE range.
+        assert!(bend.is_some_and(|b| (b - 24.0).abs() < 1e-4), "{bend:?}");
     }
 
     #[test]
