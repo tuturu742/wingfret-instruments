@@ -4,7 +4,7 @@
 //! from different blocks for a moment; the view is redrawn on the next change.
 
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use wingfret_instrument::InstrumentDef;
 use wingfret_instrument::MAX_STRINGS;
 use wingfret_perform::{Articulation, FingeringView};
@@ -28,6 +28,8 @@ pub struct Shared {
     /// User IR: bumped when the path changes (load again); the session rate (bits; 0 = not
     /// active) the IR must be prepared for; a line for the GUI about the last load.
     ir_gen: AtomicU32,
+    /// The user IR loaded last: `(generation << 32) | sample rate bits`.
+    ir_loaded: AtomicU64,
     rate: AtomicU32,
     ir_status: RwLock<String>,
 }
@@ -46,6 +48,7 @@ impl Default for Shared {
             instrument: RwLock::new(None),
             instrument_gen: AtomicU32::new(0),
             ir_gen: AtomicU32::new(0),
+            ir_loaded: AtomicU64::new(u64::MAX),
             rate: AtomicU32::new(0),
             ir_status: RwLock::new(String::new()),
         }
@@ -73,6 +76,18 @@ impl Shared {
 
     pub fn ir_generation(&self) -> u32 {
         self.ir_gen.load(Ordering::Acquire)
+    }
+
+    /// Not on the audio thread: the user IR of generation `generation` was loaded for `rate`.
+    pub fn set_ir_loaded(&self, generation: u32, rate: f32) {
+        self.ir_loaded
+            .store(((generation as u64) << 32) | rate.to_bits() as u64, Ordering::Release);
+    }
+
+    /// Whether the user IR of the current generation is loaded for `rate`.
+    pub fn ir_is_loaded(&self, rate: f32) -> bool {
+        let want = ((self.ir_generation() as u64) << 32) | rate.to_bits() as u64;
+        self.ir_loaded.load(Ordering::Acquire) == want
     }
 
     /// Main thread (activation): the session sample rate.

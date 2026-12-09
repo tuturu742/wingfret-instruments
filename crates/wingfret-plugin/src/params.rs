@@ -531,10 +531,10 @@ pub struct WingfretParams {
 
     /// Versioned state saved with the project (instrument copy).
     #[persist = "wingfret_state"]
-    pub state: std::sync::Arc<std::sync::RwLock<crate::state::SavedState>>,
+    pub state: crate::state::Watched<crate::state::SavedState>,
     /// Path of the user cabinet impulse response (WAV); empty = none.
     #[persist = "user_ir"]
-    pub user_ir: std::sync::Arc<std::sync::RwLock<String>>,
+    pub user_ir: crate::state::Watched<String>,
 }
 
 impl Default for WingfretParams {
@@ -722,8 +722,8 @@ impl WingfretParams {
             cab_model: EnumParam::new("Cabinet Model", d.cab).non_automatable(),
             cab_mix: percent("Cabinet Mix", 1.0),
             strings: std::array::from_fn(StringParams::new),
-            state: std::sync::Arc::new(std::sync::RwLock::new(crate::state::SavedState::default())),
-            user_ir: std::sync::Arc::new(std::sync::RwLock::new(String::new())),
+            state: crate::state::Watched::new(crate::state::SavedState::default()),
+            user_ir: crate::state::Watched::new(String::new()),
         }
     }
 }

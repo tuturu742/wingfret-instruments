@@ -11,10 +11,11 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use wingfret_perform::Engine;
 
-/// An engine and the index of the instrument it plays.
+/// An engine, the instrument it plays and that instrument's selector index.
 pub struct Built {
     pub index: usize,
     pub engine: Engine,
+    pub def: wingfret_instrument::InstrumentDef,
 }
 
 /// One-slot hand-over in each direction: new objects in, old ones back out to be dropped off the
@@ -148,7 +149,11 @@ mod tests {
         let b = Builder::spawn(
             swap.clone(),
             move |index, sample_rate| {
-                Box::new(Built { index, engine: Engine::new(def.clone(), sample_rate) })
+                Box::new(Built {
+                    index,
+                    engine: Engine::new(def.clone(), sample_rate),
+                    def: def.clone(),
+                })
             },
             || {},
         );

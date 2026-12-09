@@ -133,6 +133,10 @@ pub struct Wingfret<E: Entry> {
     active_lookahead_ms: f32,
     /// The lookahead parameter changed and a restart was requested.
     restart_requested: bool,
+    /// How many times the host had set the saved state and the user IR path when they were
+    /// last applied (a project or preset load, undo, A/B: the instrument and IR follow).
+    state_sets: u32,
+    ir_sets: u32,
     _entry: PhantomData<E>,
 }
 
@@ -145,27 +149,22 @@ impl<E: Entry> Default for Wingfret<E> {
         let builder = {
             let (params, shared) = (params.clone(), shared.clone());
             let (ir_params, ir_shared, ir_cabs) = (params.clone(), shared.clone(), cabs.clone());
-            // Last (IR generation, rate) loaded.
-            let mut loaded = (u32::MAX, 0u32);
             Builder::spawn(
                 swap.clone(),
                 move |index, sample_rate| {
-                    let toml = E::INSTRUMENTS[index.min(E::INSTRUMENTS.len() - 1)];
-                    let def = parse_builtin(toml);
+                    let index = index.min(E::INSTRUMENTS.len() - 1);
+                    let def = resolve_instrument::<E>(&params, index);
                     let mut engine = Engine::new(def.clone(), sample_rate);
                     engine.set_settings(&params.settings());
-                    if let Ok(mut s) = params.state.write() {
-                        *s = state::SavedState::new(toml);
-                    }
                     shared.set_instrument(&def);
-                    Box::new(Built { index, engine })
+                    Box::new(Built { index, engine, def })
                 },
                 move || {
                     ir_cabs.collect();
                     let rate = ir_shared.rate();
-                    let want = (ir_shared.ir_generation(), rate.to_bits());
-                    if rate > 0.0 && want != loaded {
-                        loaded = want;
+                    if rate > 0.0 && !ir_shared.ir_is_loaded(rate) {
+                        let generation = ir_shared.ir_generation();
+                        ir_shared.set_ir_loaded(generation, rate);
                         let path = ir_params.user_ir.read().map(|p| p.clone()).unwrap_or_default();
                         match ir::load_cab(&path, rate) {
                             Ok((cab, status)) => {
@@ -201,6 +200,8 @@ impl<E: Entry> Default for Wingfret<E> {
             was_playing: false,
             active_lookahead_ms: 0.0,
             restart_requested: false,
+            state_sets: 0,
+            ir_sets: 0,
             _entry: PhantomData,
         }
     }
@@ -240,6 +241,24 @@ fn to_input(ev: &NoteEvent<()>) -> Option<InputEvent> {
         NoteEvent::MidiCC { channel, cc, value, .. } => InputEvent::Cc { channel, cc, value },
         _ => return None,
     })
+}
+
+/// The instrument for selector `index`: the copy saved with the project when it is that
+/// instrument, else the built-in one. Updates the saved state to match. Not on the audio thread.
+fn resolve_instrument<E: Entry>(params: &WingfretParams, index: usize) -> InstrumentDef {
+    let loaded = params.state.read().map(|s| s.clone()).unwrap_or_default();
+    let (state, def) = state::resolve(
+        loaded.clone(),
+        E::INSTRUMENTS[index],
+        E::DEFAULTS.instruments[index],
+        E::INSTRUMENTS[0],
+    );
+    if state != loaded
+        && let Ok(mut s) = params.state.write()
+    {
+        *s = state;
+    }
+    def
 }
 
 impl<E: Entry> Wingfret<E> {
@@ -320,16 +339,9 @@ impl<E: Entry> Plugin for Wingfret<E> {
         // The selector decides which instrument; the project's embedded copy of that instrument
         // file is used when it matches, so a project keeps the instrument it was made with.
         let index = self.wanted_index();
-        let toml = E::INSTRUMENTS[index];
-        let loaded = self.params.state.read().map(|s| s.clone()).unwrap_or_default();
-        let mut state = loaded.migrate(E::INSTRUMENTS[0]);
-        if state.instrument != E::DEFAULTS.instruments[index] {
-            state = state::SavedState::new(toml);
-        }
-        let def = state.instrument_def(toml);
-        if let Ok(mut s) = self.params.state.write() {
-            *s = state;
-        }
+        self.state_sets = self.params.state.sets();
+        self.ir_sets = self.params.user_ir.sets();
+        let def = resolve_instrument::<E>(&self.params, index);
         if def != self.instrument || index != self.index {
             self.instrument = def;
             self.index = index;
@@ -347,6 +359,8 @@ impl<E: Entry> Plugin for Wingfret<E> {
         // offline render starts with them; the builder thread takes over later changes.
         if self.rig.as_ref().is_none_or(|_| self.shared.rate() != config.sample_rate) {
             let mut rig = Rig::new(config.sample_rate);
+            // The builder thread loads it only when the generation or the rate changes after this.
+            self.shared.set_ir_loaded(self.shared.ir_generation(), config.sample_rate);
             let path = self.params.user_ir.read().map(|p| p.clone()).unwrap_or_default();
             match ir::load_cab(&path, config.sample_rate) {
                 Ok((cab, status)) => {
@@ -363,7 +377,8 @@ impl<E: Entry> Plugin for Wingfret<E> {
             self.engine.as_ref().is_none_or(|b| b.engine.sample_rate() != config.sample_rate);
         if rebuild {
             let engine = Engine::new(self.instrument.clone(), config.sample_rate);
-            self.engine = Some(Box::new(Built { index, engine }));
+            let def = self.instrument.clone();
+            self.engine = Some(Box::new(Built { index, engine, def }));
         }
         if let Some(b) = self.engine.as_mut() {
             let settings = self.params.settings();
@@ -392,9 +407,12 @@ impl<E: Entry> Plugin for Wingfret<E> {
     ) -> ProcessStatus {
         // Instrument switching: build the new engine in the background, swap it in when ready.
         let want = self.wanted_index();
-        if let Some(new) = self.swap.take() {
+        if let Some(mut new) = self.swap.take() {
             if new.engine.sample_rate() == self.sample_rate {
                 self.index = new.index;
+                // The new engine's instrument becomes this instance's; the old one moves into
+                // the new box (dropped with it later, never here: freeing is not real-time safe).
+                std::mem::swap(&mut self.instrument, &mut new.def);
                 if let Some(old) = self.engine.replace(new) {
                     // Dropped by the builder thread.
                     self.swap.retire(old);
@@ -405,7 +423,18 @@ impl<E: Entry> Plugin for Wingfret<E> {
             }
             self.pending = None;
         }
-        if want != self.index && self.pending != Some(want) {
+        // The host loaded a project or preset (or undid, or switched A/B) while running: build
+        // the instrument it saved, and load its IR. nice-plug does not activate the plugin again
+        // after a state load, so this cannot wait for `activate`.
+        let state_sets = self.params.state.sets();
+        let reload = state_sets != self.state_sets;
+        self.state_sets = state_sets;
+        let ir_sets = self.params.user_ir.sets();
+        if ir_sets != self.ir_sets {
+            self.ir_sets = ir_sets;
+            self.shared.request_ir_load();
+        }
+        if reload || (want != self.index && self.pending != Some(want)) {
             self.pending = Some(want);
             self.builder.request(want, self.sample_rate);
         }
