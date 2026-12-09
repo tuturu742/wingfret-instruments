@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
 env:
@@ -25,6 +26,8 @@ jobs:
       - run: cargo test --workspace
 
   validate-plugin:
+    permissions:
+      contents: write
     # Built on the oldest supported glibc (2.35): bundles built on newer systems link newer symbol
     # versions and fail to load in Flatpak hosts and older distributions.
     runs-on: ubuntu-22.04
@@ -59,3 +62,15 @@ jobs:
         with:
           name: wingfret-linux-x86_64
           path: target/bundled/
+      - name: Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="wingfret-${GITHUB_REF_NAME}-linux-x86_64"
+          mkdir -p "dist/$name"
+          cp -r target/bundled/* LICENSE README.md CHANGELOG.md "dist/$name/"
+          (cd dist && tar czf "$name.tar.gz" "$name" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          notes=$(awk '/^## /{n++} n==1' CHANGELOG.md)
+          gh release create "$GITHUB_REF_NAME" "dist/$name.tar.gz" "dist/$name.tar.gz.sha256" \
+            --title "Wingfret $GITHUB_REF_NAME" --notes "$notes"
