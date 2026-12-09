@@ -455,12 +455,13 @@ pub(crate) fn contact(e: &Excitation) -> Contact {
         ExcitationKind::Pop => 0.003,
         ExcitationKind::Tap | ExcitationKind::Hammer => 0.006,
     } * (1.3 - 0.6 * vel);
-    // The thumb drives the string toward the board; a pop pulls it well away from it.
+    // The thumb drives the string toward the board; a pop pulls it well away from it. Set so the
+    // hardest slaps still leave 3 dB of headroom at the common DI level (tests/clips).
     let amp_mm = PLUCK_MM
         * vel
         * match e.kind {
-            ExcitationKind::Thumb => -2.6,
-            ExcitationKind::Pop => -2.6,
+            ExcitationKind::Thumb => -2.3,
+            ExcitationKind::Pop => -2.3,
             _ => 1.0,
         };
     Contact {
