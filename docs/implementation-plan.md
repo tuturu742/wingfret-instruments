@@ -202,6 +202,8 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
 - No real DI recordings or amp captures yet. Freely licensed DI datasets to use for comparison (local
   only, never committed): GOAT (electric guitar DI, CC BY 4.0), GuitarSet (acoustic hexaphonic, CC BY 4.0).
 
+- **String models (2026-12-09):** ship both the waveguide and the modal bank, chosen with the "String
+  Model" setting (waveguide by default). Both sound usable and different; neither replaces the other.
 - **Plugin entries (2026-12-09):** one engine and one plugin library, exposing two entries: Wingfret
   Guitars and Wingfret Bass (the framework's export macros take several plugin types). Not one plugin per
   instrument: a project must be able to switch instruments within an entry without losing settings or
@@ -434,12 +436,12 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
   basses. Without stiffness the difference vanishes, so it comes from the waveguide's stiffness
   filter. It is an allpass chain at the bridge with a delay budget; a pluck shape written into the
   loop does not account for it, which inflates the upper partials. The modal bank keeps the ideal
-  pluck spectrum. **Follow-up:** make the waveguide's excitation dispersion-aware (or calibrate the
-  bass voicing against the modal reference), because the basses' treble is currently partly an
-  artifact.
+  pluck spectrum. The owner listened to both in Spinus and found both usable, each with its own
+  character, so the brighter waveguide stays as it is (see the owner decisions). A dispersion-aware
+  waveguide excitation stays an option for later, not a fix that is needed.
 - **CPU** (48 kHz, strummed chords): Wren 5.0 % of one core (waveguide 1.2 %), Vesper 3.0 %
   (waveguide 1.2 %). Silent strings are skipped (no bridge coupling to keep them going).
-- The waveguide stays the default.
+- Both models ship; the waveguide stays the default.
 
 ### Build: glibc floor
 - Spinus runs as a Flatpak (runtime org.freedesktop.Platform 25.08, glibc 2.42) and could not load bundles

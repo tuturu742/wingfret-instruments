@@ -81,8 +81,10 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
   plugin): voicings Clean, Crunch, High Gain and Bass, with gain, bass, mid, treble and level; cabinets
   1x12 Open, 4x12 Closed, 4x10 Bass, 1x15 Bass, or your own impulse response (mono or stereo WAV, up to
   0.5 s: type its path under "IR file" and press Load). Neither adds latency.
-- **String model:** Waveguide (default; light, with bridge coupling and sympathetic ringing) or Modal
-  (every partial tuned and damped exactly; about four times the CPU; no sympathetic ringing yet).
+- **String model:** two sounds of the same strings, switched with the "String Model" setting.
+  Waveguide (default): brighter, light on CPU, with bridge coupling and sympathetic ringing. Modal:
+  smoother and darker, every partial tuned and damped exactly, about four times the CPU, no
+  sympathetic ringing yet.
 - **Presets:** the Preset menu in the window header loads a factory sound (instrument, pickups, plucking,
   strummer, amp and cabinet); anything a preset does not set goes back to its default. Presets are
   plain TOML files in `presets/`.
