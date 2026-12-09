@@ -37,6 +37,21 @@ Install for testing: copy `Wingfret Guitars.clap` to `~/.clap/` and `Wingfret Gu
 CI builds both bundles and runs [clap-validator](https://github.com/free-audio/clap-validator) and
 [pluginval](https://github.com/Tracktion/pluginval) on them; the bundles are attached to each CI run.
 
+## Playing
+
+- **Keyboard mode** (default): play notes; Wingfret picks strings and frets like a guitarist. Notes struck
+  together are fingered as a chord. A note played while the previous one is still held becomes a hammer-on
+  or pull-off on the same string.
+- **Keyswitches** (from C1 = MIDI 24 upward, configurable): C1 normal, C#1 palm mute, D1 legato,
+  D#1 slide, E1 dead notes.
+- **Controllers:** mod wheel (CC 1) = vibrato, CC 4 = palm mute amount, CC 64 = let notes ring, pitch wheel
+  bends the last note (2 semitones by default).
+- **MPE** and **MIDI guitar** (one channel per string) modes are under Input Mode.
+- **Fretboard window** ([preview](docs/images/fretboard-m2.png)): shows what is played where. Click a fret to keep the hand in that position; click the
+  nut or right-click to return to automatic fingering.
+
+Offline: `cargo run --release -p wingfret-cli -- play tests/clips/m2-01-palm-mute-chug.toml -o chug.wav`.
+
 ## Licence
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).

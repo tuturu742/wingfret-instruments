@@ -3,7 +3,7 @@
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use wingfret_cli::{analysis, render, script, wav};
+use wingfret_cli::{analysis, perform_script, render, script, wav};
 
 #[derive(Parser)]
 #[command(name = "wingfret", version, about = "Wingfret offline renderer and analysis tools")]
@@ -23,7 +23,15 @@ enum Cmd {
         #[arg(long)]
         normalize: bool,
     },
-    /// Render every script in a directory into an output directory (normalised).
+    /// Play a performance script (notes, keyswitches, controllers) through the full engine and
+    /// write the DI output (calibrated level, not normalised).
+    Play {
+        script: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// Render every script in a directory into an output directory. String scripts are
+    /// normalised; performance scripts keep the calibrated DI level.
     RenderAll { dir: PathBuf, out: PathBuf },
     /// Measure CPU use: render a strummed chord on every string through the full engine.
     Bench {
@@ -65,6 +73,11 @@ fn render_script(path: &Path, normalize: bool) -> Result<(u32, Vec<f32>), String
     Ok((s.spec.sample_rate as u32, x))
 }
 
+fn play_script(path: &Path) -> Result<(u32, Vec<f32>), String> {
+    let s = perform_script::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((s.sample_rate as u32, perform_script::render(&s)))
+}
+
 fn run(cli: Cli) -> Result<(), String> {
     match cli.cmd {
         Cmd::Render { script, output, normalize } => {
@@ -77,6 +90,16 @@ fn run(cli: Cli) -> Result<(), String> {
                 analysis::peak(&x)
             );
         }
+        Cmd::Play { script, output } => {
+            let (fs, x) = play_script(&script)?;
+            wav::write_mono(&output, fs, &x).map_err(|e| e.to_string())?;
+            println!(
+                "{} ({:.2} s, peak {:.1} dBFS)",
+                output.display(),
+                x.len() as f32 / fs as f32,
+                20.0 * analysis::peak(&x).max(1e-9).log10()
+            );
+        }
         Cmd::RenderAll { dir, out } => {
             let mut entries: Vec<_> = std::fs::read_dir(&dir)
                 .map_err(|e| e.to_string())?
@@ -85,7 +108,11 @@ fn run(cli: Cli) -> Result<(), String> {
                 .collect();
             entries.sort();
             for p in entries {
-                let (fs, x) = render_script(&p, true)?;
+                let (fs, x) = if perform_script::is_perform_script(&p) {
+                    play_script(&p)?
+                } else {
+                    render_script(&p, true)?
+                };
                 let name = p.file_stem().unwrap().to_string_lossy().to_string() + ".wav";
                 let o = out.join(name);
                 wav::write_mono(&o, fs, &x).map_err(|e| e.to_string())?;

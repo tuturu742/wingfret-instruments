@@ -96,8 +96,14 @@ struct Voice {
     /// Tension pitch offset, semitones.
     bend: Ramp,
     termination: Termination,
+    stop_stepped: bool,
     damping: f32,
     base_damping: f32,
+    palm: f32,
+    palm_pos_m: f32,
+    /// Junction transmission at the palm (1 = no palm), and the palm's fraction of the length.
+    palm_alpha: f32,
+    palm_frac: f32,
     idle_muted: bool,
     dirty: bool,
     coef_semis: f32,
@@ -118,8 +124,13 @@ impl Voice {
             stop: Ramp::default(),
             bend: Ramp::default(),
             termination: Termination::Open,
+            stop_stepped: false,
             damping: 0.0,
             base_damping: 0.0,
+            palm: 0.0,
+            palm_pos_m: 0.015,
+            palm_alpha: 1.0,
+            palm_frac: 0.0,
             idle_muted: false,
             dirty: true,
             coef_semis: 0.0,
@@ -239,6 +250,9 @@ impl WaveguideBank {
             rate_lo += 0.5;
             rate_hi += 6.0;
         }
+        let palm = v.palm as f64;
+        rate_lo += palm * 1.5;
+        rate_hi += palm * 1.5;
         let loss = LossCoefs::design(1.0 / rate_lo, 1.0 / rate_hi, f1, fs);
         let was_valid = v.disp_valid;
         let redesign = !v.disp_valid || (semis - v.disp_semis).abs() > DISPERSION_REDESIGN_SEMIS;
@@ -285,6 +299,7 @@ impl WaveguideBank {
     fn update_tap_fracs(&mut self, taps: &Taps) {
         for s in 0..self.n {
             let len = self.vibrating_length_m(s);
+            self.voices[s].palm_frac = (self.voices[s].palm_pos_m / len).clamp(0.0, 1.0);
             for t in 0..taps.count.min(MAX_TAPS) {
                 self.tap_frac[s][t] = (taps.pos_m[t][s] / len).clamp(0.0, 1.0);
             }
@@ -376,6 +391,8 @@ impl StringBank for WaveguideBank {
             v.bend.set(0.0, 0);
             v.termination = Termination::Open;
             v.damping = 0.0;
+            v.palm = 0.0;
+            v.palm_alpha = 1.0;
             v.idle_muted = false;
         }
         self.silent = true;
@@ -403,6 +420,7 @@ impl StringBank for WaveguideBank {
         let samples = self.glide_samples(glide);
         let v = &mut self.voices[s];
         v.stop.set(stop.position_frets.clamp(0.0, 36.0), samples);
+        v.stop_stepped = glide.stepped && samples > 0;
         if v.termination != stop.termination {
             v.termination = stop.termination;
         }
@@ -474,6 +492,23 @@ impl StringBank for WaveguideBank {
         v.dirty = true;
     }
 
+    fn set_palm_mute(&mut self, s: usize, amount: f32, position_m: f32) {
+        if s >= self.n {
+            return;
+        }
+        let v = &mut self.voices[s];
+        let amount = amount.clamp(0.0, 1.0);
+        if (v.palm - amount).abs() > 1e-4 || (v.palm_pos_m - position_m).abs() > 1e-5 {
+            v.palm = amount;
+            v.palm_pos_m = position_m.clamp(0.002, 0.1);
+            // Damper resistance relative to the string impedance grows with the amount. The palm
+            // mostly absorbs: a stiff damper would reflect and shorten the string (sharp, bright).
+            let r = 0.3 * amount * amount;
+            v.palm_alpha = 1.0 / (1.0 + 0.5 * r);
+            v.dirty = true;
+        }
+    }
+
     fn set_base_damping(&mut self, s: usize, amount: f32) {
         if s >= self.n {
             return;
@@ -540,7 +575,9 @@ impl StringBank for WaveguideBank {
                 let intonation = self.params[s].intonation_cents * 0.01;
                 let capo = self.capo;
                 let v = &mut self.voices[s];
-                let stop = v.stop.next();
+                let stop_raw = v.stop.next();
+                let stop =
+                    if v.stop_stepped && v.stop.left > 0 { stop_raw.round() } else { stop_raw };
                 let bend = v.bend.next();
                 let semis = capo + stop + bend + intonation * stop.clamp(0.0, 1.0);
                 let f1 = open_hz * (semis / 12.0).exp2();
@@ -561,6 +598,20 @@ impl StringBank for WaveguideBank {
                 let v = &mut self.voices[s];
                 v.line.push(outgoing[s]);
                 let map = LoopMap::new(v.n_line, v.filt_delay);
+                if v.palm_alpha < 1.0 {
+                    // Scattering junction of a damper at the palm (after the push, cells are one
+                    // sample older). Stored left cells are the negated left-going wave.
+                    let (right, left) = map.cells_of(v.palm_frac);
+                    let kr = (1.0 + right).round() as usize;
+                    let kl = (1.0 + left).round() as usize;
+                    if kr != kl {
+                        let a = v.line.get(kr);
+                        let b = -v.line.get(kl);
+                        let yj = v.palm_alpha * (a + b);
+                        v.line.set(kr, yj - b);
+                        v.line.set(kl, -(yj - a));
+                    }
+                }
                 for t in 0..ntaps {
                     let (right, left) = map.cells_of(self.tap_frac[s][t]);
                     // After the push every cell is one sample older.

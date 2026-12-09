@@ -3,8 +3,9 @@
 //!
 //! Construction allocates; everything else is real-time safe.
 
-use crate::event::{EventBuf, InputEvent, PerformanceEvent, ReleaseMode};
-use crate::performer::{Performer, PerformerSettings};
+use crate::event::{EventBuf, InputEvent, LegatoKind, PerformanceEvent, ReleaseMode};
+use crate::performer::{FingeringView, Performer, PerformerSettings, slide_ms};
+use crate::scheduler::{Flush, Scheduler};
 use wingfret_core::output::{OutputSettings, OutputStage};
 use wingfret_core::pickup::{PICKUP_BLOCK, PickupSettings, PickupStage, Selector};
 use wingfret_core::{
@@ -15,6 +16,10 @@ use wingfret_instrument::{InstrumentDef, MAX_PICKUPS, MAX_STRINGS};
 
 /// Glide used when a per-string detune setting changes.
 const DETUNE_GLIDE_MS: f32 = 20.0;
+/// Hammer-on strength relative to the note velocity.
+const HAMMER_LEVEL: f32 = 0.35;
+/// Events handled per batch (events due at the same sample).
+const BATCH: usize = 64;
 
 /// Pickup settings addressed by role (bridge, middle, neck) rather than by index, so the same
 /// parameters work for instruments with one, two or three pickups.
@@ -86,6 +91,10 @@ pub struct EngineSettings {
     pub string_level: [f32; MAX_STRINGS],
     pub string_damping: [f32; MAX_STRINGS],
     pub string_detune_cents: [f32; MAX_STRINGS],
+    /// Fretting-hand vibrato rate.
+    pub vibrato_rate_hz: f32,
+    /// Manual hand position (fret), or `None` to let the solver move the hand.
+    pub hand_lock: Option<f32>,
 }
 
 impl Default for EngineSettings {
@@ -104,6 +113,8 @@ impl Default for EngineSettings {
             string_level: [1.0; MAX_STRINGS],
             string_damping: [0.0; MAX_STRINGS],
             string_detune_cents: [0.0; MAX_STRINGS],
+            vibrato_rate_hz: 5.5,
+            hand_lock: None,
         }
     }
 }
@@ -122,6 +133,15 @@ pub struct Engine {
     events: EventBuf,
     settings: EngineSettings,
     bend: [f32; MAX_STRINGS],
+    /// Vibrato offset currently applied, semitones.
+    vib: [f32; MAX_STRINGS],
+    vib_depth: f32,
+    vib_phase: f32,
+    fret: [f32; MAX_STRINGS],
+    scheduler: Scheduler,
+    batch: [InputEvent; BATCH],
+    /// Samples rendered since construction (the scheduler's clock).
+    clock: u64,
     string_buf: [[f32; PICKUP_BLOCK]; MAX_STRINGS],
     last_frames: usize,
     pickups_dirty: bool,
@@ -150,6 +170,13 @@ impl Engine {
             events: EventBuf::default(),
             settings,
             bend: [0.0; MAX_STRINGS],
+            vib: [0.0; MAX_STRINGS],
+            vib_depth: 0.0,
+            vib_phase: 0.0,
+            fret: [0.0; MAX_STRINGS],
+            scheduler: Scheduler::new(),
+            batch: [InputEvent::AllNotesOff; BATCH],
+            clock: 0,
             string_buf: [[0.0; PICKUP_BLOCK]; MAX_STRINGS],
             last_frames: 0,
             pickups_dirty: true,
@@ -181,13 +208,16 @@ impl Engine {
 
     /// Silence everything and clear filter state.
     pub fn reset(&mut self) {
+        self.scheduler.flush(self.clock, Flush::All);
         self.events.clear();
         self.performer.handle(InputEvent::AllNotesOff, &mut self.events);
         self.events.clear();
         for s in 0..self.n {
             self.bank.reset(s);
             self.bend[s] = 0.0;
+            self.vib[s] = 0.0;
         }
+        self.vib_depth = 0.0;
         self.pickups.reset();
         self.output.reset();
         self.apply_all_settings();
@@ -197,7 +227,10 @@ impl Engine {
         let s = self.settings;
         self.bank.set_reference_pitch(s.reference_hz);
         self.bank.set_capo(s.capo);
-        self.performer.set_settings(s.performer);
+        self.events.clear();
+        self.performer.set_settings(s.performer, &mut self.events);
+        self.apply_events();
+        self.performer.set_hand_lock(s.hand_lock);
         self.output.configure(&s.output);
         for i in 0..self.n {
             self.bank.set_base_damping(i, (s.damping + s.string_damping[i]).min(1.0));
@@ -226,7 +259,11 @@ impl Engine {
                 self.performer.handle(InputEvent::AllNotesOff, &mut self.events);
                 self.apply_events();
             }
-            self.performer.set_settings(new.performer);
+            self.performer.set_settings(new.performer, &mut self.events);
+            self.apply_events();
+        }
+        if new.hand_lock != old.hand_lock {
+            self.performer.set_hand_lock(new.hand_lock);
         }
         if new.output != old.output {
             self.output.configure(&new.output);
@@ -254,14 +291,44 @@ impl Engine {
 
     /// Handle one input event now (call between render blocks for sample accuracy).
     pub fn handle(&mut self, ev: InputEvent) {
+        self.handle_batch(&[ev]);
+    }
+
+    /// Handle events that happen at the same instant (chords are fingered together).
+    pub fn handle_batch(&mut self, evs: &[InputEvent]) {
         self.quiet = false;
         self.events.clear();
-        self.performer.handle(ev, &mut self.events);
+        self.performer.handle_batch(evs, &mut self.events);
         self.apply_events();
     }
 
+    /// Queue an event `offset` samples after the start of the next rendered frame. Events are
+    /// dispatched sample-accurately by [`Engine::render_block`]. Returns false if the queue is full.
+    pub fn queue(&mut self, offset: u32, ev: InputEvent) -> bool {
+        if matches!(ev, InputEvent::AllNotesOff) {
+            self.scheduler.flush(self.clock, Flush::All);
+        }
+        self.scheduler.push(self.clock + offset as u64, ev)
+    }
+
+    /// The host transport jumped, looped or stopped: drop queued future notes (note-offs still
+    /// happen).
+    pub fn transport_jump(&mut self) {
+        self.scheduler.flush(self.clock, Flush::Resync);
+    }
+
+    /// Lock the fretting hand at a fret (manual override from the fretboard), or release it.
+    pub fn set_hand_lock(&mut self, fret: Option<f32>) {
+        self.performer.set_hand_lock(fret);
+    }
+
+    /// What the fretboard view shows.
+    pub fn view(&self) -> FingeringView {
+        self.performer.view()
+    }
+
     fn apply_tension(&mut self, s: usize, glide: Glide) {
-        let semis = self.bend[s] + self.settings.string_detune_cents[s] * 0.01;
+        let semis = self.bend[s] + self.vib[s] + self.settings.string_detune_cents[s] * 0.01;
         self.bank.set_tension(s, (semis / 12.0).exp2(), glide);
     }
 
@@ -271,6 +338,7 @@ impl Engine {
             match ev {
                 PerformanceEvent::Pluck { string, position, velocity } => {
                     let s = string as usize;
+                    self.fret[s] = position;
                     self.bank.set_stop(s, Stop::fret(position), Glide::INSTANT);
                     self.bend[s] = 0.0;
                     self.apply_tension(s, Glide::INSTANT);
@@ -282,6 +350,7 @@ impl Engine {
                         contact_ms: 1.0,
                     };
                     self.bank.excite(s, &e);
+                    self.pickups.string_excited(s);
                 }
                 PerformanceEvent::Release { string, mode } => {
                     let s = string as usize;
@@ -299,6 +368,54 @@ impl Engine {
                     self.bend[s] = semitones;
                     self.apply_tension(s, Glide::ms(glide_ms));
                 }
+                PerformanceEvent::Legato { string, position, kind, velocity } => {
+                    let s = string as usize;
+                    let from = self.fret[s];
+                    self.fret[s] = position;
+                    match kind {
+                        LegatoKind::Hammer => {
+                            self.bank.set_stop(s, Stop::fret(position), Glide::INSTANT);
+                            // The finger strikes the string right behind the fret.
+                            let len = self.bank.vibrating_length_m(s);
+                            let e = Excitation {
+                                position_m: len * 0.95,
+                                velocity: velocity * HAMMER_LEVEL,
+                                kind: ExcitationKind::Hammer,
+                                contact_ms: 1.0,
+                            };
+                            self.bank.excite(s, &e);
+                            self.pickups.string_excited(s);
+                        }
+                        LegatoKind::Pull => {
+                            self.bank.set_stop(s, Stop::fret(position), Glide::INSTANT);
+                            // An instant length change remaps the waves under the pickup.
+                            self.pickups.string_excited(s);
+                        }
+                        LegatoKind::Slide => {
+                            // Fret by fret on a fretted neck; a smooth glide when fretless.
+                            let ms = slide_ms(position - from);
+                            let glide = if self.inst.fret_count == 0 {
+                                Glide::ms(ms)
+                            } else {
+                                Glide::stepped(ms)
+                            };
+                            self.bank.set_stop(s, Stop::fret(position), glide);
+                        }
+                    }
+                    self.bank.set_idle_damping(s, false);
+                }
+                PerformanceEvent::Damp { string, amount } => {
+                    let pos = self.settings.performer.palm_position_m;
+                    match string {
+                        Some(s) => self.bank.set_palm_mute(s as usize, amount, pos),
+                        None => {
+                            for s in 0..self.n {
+                                self.bank.set_palm_mute(s, amount, pos);
+                            }
+                        }
+                    }
+                }
+                PerformanceEvent::Vibrato { depth } => self.vib_depth = depth,
                 PerformanceEvent::Sustain(_) => {}
             }
         }
@@ -309,10 +426,25 @@ impl Engine {
     /// number of frames rendered; per-string signals for those frames are then available from
     /// [`Engine::string_output`].
     pub fn render_block(&mut self, main: &mut [f32]) -> usize {
-        let frames = main.len().min(PICKUP_BLOCK);
+        // Dispatch events due now, then render up to the next queued event.
+        loop {
+            let n = self.scheduler.pop_due(self.clock, &mut self.batch);
+            if n == 0 {
+                break;
+            }
+            let batch = self.batch;
+            self.handle_batch(&batch[..n]);
+        }
+        let mut frames = main.len().min(PICKUP_BLOCK);
+        if let Some(t) = self.scheduler.next_time() {
+            frames = frames.min((t - self.clock) as usize);
+        }
         if frames == 0 {
             return 0;
         }
+        self.clock += frames as u64;
+        self.performer.tick(frames as f64 * 1000.0 / self.fs as f64);
+        self.update_vibrato(frames);
         if self.quiet && self.bank.is_silent() {
             main[..frames].fill(0.0);
             for s in 0..self.n {
@@ -365,6 +497,29 @@ impl Engine {
         }
         self.last_frames = frames;
         frames
+    }
+
+    /// Vibrato is a control-rate LFO on tension: each block glides to the next LFO value.
+    fn update_vibrato(&mut self, frames: usize) {
+        let active = self.vib_depth > 0.0;
+        if !active && self.vib[..self.n].iter().all(|&v| v == 0.0) {
+            self.vib_phase = 0.0;
+            return;
+        }
+        let dt = frames as f32 / self.fs;
+        self.vib_phase = (self.vib_phase + dt * self.settings.vibrato_rate_hz).fract();
+        let lfo = (self.vib_phase * std::f32::consts::TAU).sin();
+        let glide = Glide::ms(dt * 1000.0);
+        let open_too = self.settings.performer.bend_open_strings;
+        for s in 0..self.n {
+            let fretted = self.performer.sounding(s).is_some_and(|f| f > 0.0 || open_too);
+            // Vibrato is one-sided (pitch only rises), like pushing the string across the fret.
+            let target = if active && fretted { self.vib_depth * 0.5 * (1.0 + lfo) } else { 0.0 };
+            if target != self.vib[s] {
+                self.vib[s] = target;
+                self.apply_tension(s, glide);
+            }
+        }
     }
 
     /// Render `out.len()` frames of the main output.

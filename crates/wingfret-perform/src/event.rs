@@ -68,12 +68,94 @@ pub enum ReleaseMode {
     Choke,
 }
 
+/// How a legato note continues the previous one on the same string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegatoKind {
+    /// Finger hammers onto a higher fret: small excitation, no pick.
+    Hammer,
+    /// Finger lifts to a lower fret (or open): no new excitation.
+    Pull,
+    /// Finger slides along the neck: stepped on a fretted neck.
+    Slide,
+}
+
+/// Latched playing technique, chosen by keyswitch or UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Articulation {
+    #[default]
+    Normal,
+    /// Palm mute on every note.
+    PalmMute,
+    /// Every new note continues the last sounding note on its string when it can (hammer/pull).
+    Legato,
+    /// Like legato, but transitions are slides.
+    Slide,
+    /// Fully muted ("dead") notes.
+    Dead,
+}
+
+impl Articulation {
+    /// Keyswitch order, from the keyswitch base key upward.
+    pub const KEYSWITCHES: [Articulation; 5] = [
+        Articulation::Normal,
+        Articulation::PalmMute,
+        Articulation::Legato,
+        Articulation::Slide,
+        Articulation::Dead,
+    ];
+
+    pub fn index(self) -> u8 {
+        Self::KEYSWITCHES.iter().position(|&a| a == self).unwrap_or(0) as u8
+    }
+
+    pub fn from_index(i: u8) -> Self {
+        Self::KEYSWITCHES.get(i as usize).copied().unwrap_or_default()
+    }
+}
+
+/// What the pitch wheel bends in keyboard mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WheelMode {
+    /// The string of the most recent note.
+    #[default]
+    LastNote,
+    /// Every sounding string.
+    AllNotes,
+    /// Nothing.
+    Off,
+}
+
+/// Notes that no string can play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutOfRange {
+    #[default]
+    Ignore,
+    /// Move by octaves into the playable range.
+    Fold,
+}
+
+/// When every string that could play a new note is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NotePriority {
+    /// The new note takes the string (the old note stops).
+    #[default]
+    Newest,
+    /// The new note is dropped.
+    Oldest,
+}
+
 /// The contract between the performance layer and the sound layer. Strings are zero-based
 /// (0 = highest string).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PerformanceEvent {
     /// Fret (continuous fret position, 0 = open/capo) and pick the string.
     Pluck { string: u8, position: f32, velocity: f32 },
+    /// Change the fretted position without picking.
+    Legato { string: u8, position: f32, kind: LegatoKind, velocity: f32 },
+    /// Palm mute amount (0..1) on one string or all.
+    Damp { string: Option<u8>, amount: f32 },
+    /// Fretting-hand vibrato depth (peak semitones) on fretted sounding strings.
+    Vibrato { depth: f32 },
     /// End the note on a string.
     Release { string: u8, mode: ReleaseMode },
     /// Pitch offset from tension, semitones, reached over `glide_ms`.
@@ -98,7 +180,7 @@ impl Default for EventBuf {
 }
 
 impl EventBuf {
-    pub const CAPACITY: usize = 64;
+    pub const CAPACITY: usize = 128;
 
     pub fn push(&mut self, e: PerformanceEvent) {
         if self.len < Self::CAPACITY {

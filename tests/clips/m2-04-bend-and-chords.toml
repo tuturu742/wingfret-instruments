@@ -1,0 +1,63 @@
+# Whole-step bend on G3 (wheel range 2 st), then simultaneous chords fingered together.
+instrument = "../../instruments/wren.toml"
+duration_s = 5.0
+[[events]]
+t = 0.0
+note = "A3"
+len = 1.2
+[[events]]
+t = 0.3
+bend = 0.25
+[[events]]
+t = 0.4
+bend = 0.6
+[[events]]
+t = 0.5
+bend = 1.0
+[[events]]
+t = 1.1
+bend = 0.0
+[[events]]
+t = 1.5
+note = "C3"
+len = 1.4
+[[events]]
+t = 1.5
+note = "E3"
+len = 1.4
+[[events]]
+t = 1.5
+note = "G3"
+len = 1.4
+[[events]]
+t = 1.5
+note = "C4"
+len = 1.4
+[[events]]
+t = 1.5
+note = "E4"
+len = 1.4
+[[events]]
+t = 3.0
+note = "G2"
+len = 2.0
+[[events]]
+t = 3.0
+note = "B2"
+len = 2.0
+[[events]]
+t = 3.0
+note = "D3"
+len = 2.0
+[[events]]
+t = 3.0
+note = "G3"
+len = 2.0
+[[events]]
+t = 3.0
+note = "B3"
+len = 2.0
+[[events]]
+t = 3.0
+note = "G4"
+len = 2.0

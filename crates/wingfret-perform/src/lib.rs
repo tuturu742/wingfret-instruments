@@ -6,8 +6,13 @@
 
 pub mod engine;
 pub mod event;
+pub mod fingering;
 pub mod performer;
+pub mod scheduler;
 
 pub use engine::{Engine, EngineSettings, PickupRoles};
-pub use event::{EventBuf, InputEvent, InputMode, PerformanceEvent, ReleaseMode};
-pub use performer::{Performer, PerformerSettings};
+pub use event::{
+    Articulation, EventBuf, InputEvent, InputMode, LegatoKind, NotePriority, OutOfRange,
+    PerformanceEvent, ReleaseMode, WheelMode,
+};
+pub use performer::{FingeringView, LegatoMode, Performer, PerformerSettings};

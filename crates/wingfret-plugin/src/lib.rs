@@ -3,13 +3,18 @@
 //! Thin by design: framework code lives only in this crate. All sound and performance logic is in
 //! `wingfret_perform::Engine`, which the offline tools drive too.
 
+pub mod editor;
 mod params;
+pub mod shared;
 
+use nice_plug::editor::dpi::LogicalSize;
 use nice_plug::midi::Channel;
 use nice_plug::prelude::*;
+use nice_plug_egui::{EguiEditor, EguiEditorState, EguiNiceSettings, RepaintNotifier};
+use shared::Shared;
 use std::sync::Arc;
 use wingfret_instrument::{InstrumentDef, MAX_STRINGS};
-use wingfret_perform::{Engine, InputEvent};
+use wingfret_perform::{Engine, FingeringView, InputEvent};
 
 pub use params::WingfretParams;
 
@@ -34,18 +39,38 @@ const STRING_PORT_NAMES: [&str; MAX_STRINGS] = [
 
 const MONO: NonZeroU32 = new_nonzero_u32(1);
 
-fn builtin_instrument() -> InstrumentDef {
+/// The instrument the plugin plays until the instrument selector arrives (M5).
+pub fn builtin_instrument() -> InstrumentDef {
     wingfret_instrument::parse(WREN_TOML).expect("built-in instrument is valid").def
 }
 
 pub struct Wingfret {
     params: Arc<WingfretParams>,
     engine: Option<Engine>,
+    shared: Arc<Shared>,
+    editor_state: Arc<EguiEditorState>,
+    repaint: RepaintNotifier,
+    last_view: Option<FingeringView>,
+    /// Transport position expected at the start of the next block (to detect jumps and loops).
+    expected_pos: Option<i64>,
+    was_playing: bool,
 }
 
 impl Default for Wingfret {
     fn default() -> Self {
-        Self { params: Arc::new(WingfretParams::default()), engine: None }
+        Self {
+            params: Arc::new(WingfretParams::default()),
+            engine: None,
+            shared: Arc::new(Shared::default()),
+            editor_state: EguiEditorState::from_size(
+                LogicalSize::new(editor::WINDOW_W, editor::WINDOW_H),
+                1.0,
+            ),
+            repaint: RepaintNotifier::new(),
+            last_view: None,
+            expected_pos: None,
+            was_playing: false,
+        }
     }
 }
 
@@ -121,12 +146,21 @@ impl Plugin for Wingfret {
     const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
     const SAMPLE_ACCURATE_AUTOMATION: bool = false;
 
-    type Editor = ();
+    type Editor = EguiEditor<editor::Editor>;
     type SysExMessage = ();
     type BackgroundTask = ();
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
+    }
+
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        nice_plug_egui::create_egui_editor(
+            self.editor_state.clone(),
+            self.repaint.clone(),
+            EguiNiceSettings { title: "Wingfret Guitars".into(), ..Default::default() },
+            editor::Editor::new(self.params.clone(), self.shared.clone(), builtin_instrument()),
+        )
     }
 
     fn activate(
@@ -163,37 +197,57 @@ impl Plugin for Wingfret {
         engine.set_settings(&self.params.settings());
 
         let frames = buffer.samples();
+
+        // Transport stop, jump or loop: drop queued future notes (none are queued in live mode
+        // yet; strums and humanising will queue ahead).
+        let t = context.transport();
+        let pos_now = t.pos_samples();
+        let jumped = match (self.expected_pos, pos_now) {
+            (Some(e), Some(p)) => t.playing && self.was_playing && e != p,
+            _ => false,
+        };
+        if jumped || (self.was_playing && !t.playing) {
+            engine.transport_jump();
+        }
+        self.was_playing = t.playing;
+        self.expected_pos = pos_now.map(|p| p + if t.playing { frames as i64 } else { 0 });
+
+        // Queue the block's events; the engine dispatches them at their sample.
+        while let Some(ev) = context.next_event() {
+            if let Some(input) = to_input(&ev) {
+                engine.queue(ev.timing(), input);
+            }
+        }
+
         let outs = buffer.as_slice();
         let n_strings = engine.string_count();
-        let mut next = context.next_event();
         let mut pos = 0;
         while pos < frames {
-            while let Some(ev) = next {
-                if ev.timing() as usize > pos {
-                    break;
-                }
-                if let Some(input) = to_input(&ev) {
-                    engine.handle(input);
-                }
-                next = context.next_event();
+            let (first, rest) = outs.split_at_mut(1);
+            let done = engine.render_block(&mut first[0][pos..frames]);
+            for ch in rest.iter_mut() {
+                ch[pos..pos + done].copy_from_slice(&first[0][pos..pos + done]);
             }
-            let until = next.map_or(frames, |e| (e.timing() as usize).clamp(pos + 1, frames));
-            while pos < until {
-                let (first, rest) = outs.split_at_mut(1);
-                let done = engine.render_block(&mut first[0][pos..until]);
-                for ch in rest.iter_mut() {
-                    ch[pos..pos + done].copy_from_slice(&first[0][pos..pos + done]);
-                }
-                for (s, port) in aux.outputs.iter_mut().enumerate() {
-                    for ch in port.as_slice().iter_mut() {
-                        if s < n_strings {
-                            ch[pos..pos + done].copy_from_slice(engine.string_output(s));
-                        } else {
-                            ch[pos..pos + done].fill(0.0);
-                        }
+            for (s, port) in aux.outputs.iter_mut().enumerate() {
+                for ch in port.as_slice().iter_mut() {
+                    if s < n_strings {
+                        ch[pos..pos + done].copy_from_slice(engine.string_output(s));
+                    } else {
+                        ch[pos..pos + done].fill(0.0);
                     }
                 }
-                pos += done;
+            }
+            pos += done;
+        }
+
+        // Publish the fingering for the fretboard view.
+        let view = engine.view();
+        if self.last_view != Some(view) {
+            let perf = engine.performer();
+            self.shared.publish(&view, perf.dropped, perf.out_of_range);
+            self.last_view = Some(view);
+            if self.editor_state.is_open() {
+                self.repaint.request_repaint();
             }
         }
         ProcessStatus::Normal
