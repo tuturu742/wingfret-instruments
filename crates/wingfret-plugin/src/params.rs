@@ -6,10 +6,77 @@
 use nice_plug::prelude::*;
 use wingfret_core::pickup::Selector;
 use wingfret_instrument::MAX_STRINGS;
+use wingfret_perform::strum::{StrumDirection, StrumMode, VoicingMode};
 use wingfret_perform::{
     Articulation, EngineSettings, InputMode, LegatoMode, NotePriority, OutOfRange, PickupRoles,
     WheelMode,
 };
+
+/// Lookahead used when "Lookahead (DAW playback)" is on.
+pub const LOOKAHEAD_MS: f32 = 30.0;
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrumModeParam {
+    #[id = "off"]
+    Off,
+    #[id = "strum"]
+    #[name = "Strum Chords"]
+    Strum,
+    #[id = "pattern"]
+    #[name = "Pattern"]
+    Pattern,
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoicingParam {
+    #[id = "as_played"]
+    #[name = "Notes as Played"]
+    AsPlayed,
+    #[id = "guitar"]
+    #[name = "Guitar Chord Shapes"]
+    Guitar,
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectionParam {
+    #[id = "down"]
+    Down,
+    #[id = "up"]
+    Up,
+    #[id = "alternate"]
+    Alternate,
+}
+
+/// Strumming patterns, in the order of `wingfret_perform::strum::PATTERNS`.
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatternParam {
+    #[id = "down_8ths"]
+    #[name = "Down Eighths"]
+    DownEighths,
+    #[id = "folk"]
+    #[name = "Folk (D DU UDU)"]
+    Folk,
+    #[id = "pop_16ths"]
+    #[name = "Pop Sixteenths"]
+    Pop,
+    #[id = "funk_16ths"]
+    #[name = "Funk Sixteenths"]
+    Funk,
+    #[id = "chuck_groove"]
+    #[name = "Chuck Groove"]
+    Chuck,
+    #[id = "reggae"]
+    #[name = "Reggae Offbeat"]
+    Reggae,
+    #[id = "gallop"]
+    Gallop,
+    #[id = "waltz"]
+    #[name = "Waltz (3/4)"]
+    Waltz,
+    #[id = "whole"]
+    #[name = "Whole Notes"]
+    Whole,
+}
 
 #[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputModeParam {
@@ -277,6 +344,28 @@ pub struct WingfretParams {
     #[id = "humanize_seed"]
     pub humanize_seed: IntParam,
 
+    // Strummer (M4).
+    #[id = "strum_mode"]
+    pub strum_mode: EnumParam<StrumModeParam>,
+    #[id = "strum_voicing"]
+    pub strum_voicing: EnumParam<VoicingParam>,
+    #[id = "strum_direction"]
+    pub strum_direction: EnumParam<DirectionParam>,
+    #[id = "strum_time"]
+    pub strum_time: FloatParam,
+    #[id = "strum_curve"]
+    pub strum_curve: FloatParam,
+    #[id = "strum_falloff"]
+    pub strum_falloff: FloatParam,
+    #[id = "strum_up_strings"]
+    pub strum_up_strings: IntParam,
+    #[id = "strum_pattern"]
+    pub strum_pattern: EnumParam<PatternParam>,
+    #[id = "strum_swing"]
+    pub strum_swing: FloatParam,
+    #[id = "lookahead"]
+    pub lookahead: BoolParam,
+
     #[id = "output_trim"]
     pub output_trim: FloatParam,
     #[id = "di_tilt"]
@@ -406,6 +495,31 @@ impl Default for WingfretParams {
                 IntRange::Linear { min: 1, max: 9999 },
             )
             .non_automatable(),
+            strum_mode: EnumParam::new("Strummer", StrumModeParam::Off),
+            strum_voicing: EnumParam::new("Strum Voicing", VoicingParam::AsPlayed),
+            strum_direction: EnumParam::new("Strum Direction", DirectionParam::Alternate),
+            strum_time: FloatParam::new(
+                "Strum Time",
+                28.0,
+                FloatRange::Skewed { min: 0.0, max: 150.0, factor: 0.6 },
+            )
+            .with_unit(" ms")
+            .with_step_size(0.5),
+            strum_curve: FloatParam::new(
+                "Strum Curve",
+                0.0,
+                FloatRange::Linear { min: -1.0, max: 1.0 },
+            )
+            .with_step_size(0.01),
+            strum_falloff: db("Strum Level Falloff", -3.0, -12.0, 6.0),
+            strum_up_strings: IntParam::new(
+                "Up Stroke Strings",
+                4,
+                IntRange::Linear { min: 1, max: MAX_STRINGS as i32 },
+            ),
+            strum_pattern: EnumParam::new("Strum Pattern", PatternParam::Folk),
+            strum_swing: percent("Strum Swing", 0.0),
+            lookahead: BoolParam::new("Lookahead (DAW playback)", false).non_automatable(),
             output_trim: db("Output Trim", 0.0, -24.0, 12.0),
             di_tilt: db("DI Tilt", 0.0, -6.0, 6.0),
             di_resonance: FloatParam::new(
@@ -490,6 +604,28 @@ impl WingfretParams {
         s.release_mute = self.release_mute.value();
         s.idle_mute = self.idle_mute.value();
         s.damping = self.damping.value();
+        let st = &mut s.performer.strum;
+        st.mode = match self.strum_mode.value() {
+            StrumModeParam::Off => StrumMode::Off,
+            StrumModeParam::Strum => StrumMode::Strum,
+            StrumModeParam::Pattern => StrumMode::Pattern,
+        };
+        st.voicing = match self.strum_voicing.value() {
+            VoicingParam::AsPlayed => VoicingMode::AsPlayed,
+            VoicingParam::Guitar => VoicingMode::Guitar,
+        };
+        st.direction = match self.strum_direction.value() {
+            DirectionParam::Down => StrumDirection::Down,
+            DirectionParam::Up => StrumDirection::Up,
+            DirectionParam::Alternate => StrumDirection::Alternate,
+        };
+        st.time_ms = self.strum_time.value();
+        st.curve = self.strum_curve.value();
+        st.falloff_db = self.strum_falloff.value();
+        st.up_strings = self.strum_up_strings.value().clamp(1, MAX_STRINGS as i32) as u8;
+        st.pattern = self.strum_pattern.value() as u8;
+        st.swing = self.strum_swing.value();
+        s.lookahead_ms = if self.lookahead.value() { LOOKAHEAD_MS } else { 0.0 };
         s.noise = self.noise.value();
         s.fret_buzz = self.fret_buzz.value();
         s.performer.ghost_velocity = self.ghost_velocity.value();
@@ -503,5 +639,20 @@ impl WingfretParams {
             s.string_detune_cents[i] = p.detune.value();
         }
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wingfret_perform::strum::PATTERNS;
+
+    #[test]
+    fn pattern_choices_match_the_engine_patterns() {
+        let names = PatternParam::variants();
+        assert_eq!(names.len(), PATTERNS.len());
+        for (n, p) in names.iter().zip(PATTERNS.iter()) {
+            assert_eq!(*n, p.name);
+        }
     }
 }

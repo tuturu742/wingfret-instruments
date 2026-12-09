@@ -79,6 +79,25 @@ impl Scheduler {
         due
     }
 
+    /// After a batch was popped at `now`: also pop note-ons queued up to `until` that come next
+    /// in the queue (lookahead mode gathers a chord played slightly apart). Stops at the first
+    /// event that is not a note-on.
+    pub fn pop_note_ons_until(&mut self, until: u64, out: &mut [InputEvent]) -> usize {
+        let mut n = 0;
+        while n < out.len()
+            && self.items.get(n).is_some_and(|e| {
+                e.at <= until
+                    && matches!(e.ev, InputEvent::NoteOn { velocity, .. } if velocity > 0.0)
+            })
+        {
+            n += 1;
+        }
+        for (o, e) in out.iter_mut().zip(self.items.drain(..n)) {
+            *o = e.ev;
+        }
+        n
+    }
+
     /// Clear future events after a transport jump or stop. Events that must still happen are
     /// moved to `now`.
     pub fn flush(&mut self, now: u64, mode: Flush) {
@@ -95,6 +114,56 @@ impl Scheduler {
                 // Moving times to `now` keeps the order (all moved entries were later than `now`).
             }
         }
+    }
+}
+
+/// Fixed-capacity queue of string-level events at absolute sample times (strokes of a strum).
+#[derive(Debug, Clone)]
+pub struct TimedQueue<T: Copy> {
+    items: Vec<(u64, T)>,
+    cap: usize,
+    pub overflow: u32,
+}
+
+impl<T: Copy> TimedQueue<T> {
+    /// Allocates. Not real-time safe; everything else is.
+    pub fn new(cap: usize) -> Self {
+        Self { items: Vec::with_capacity(cap), cap, overflow: 0 }
+    }
+
+    pub fn push(&mut self, at: u64, v: T) -> bool {
+        if self.items.len() >= self.cap {
+            self.overflow += 1;
+            return false;
+        }
+        let i = self.items.partition_point(|e| e.0 <= at);
+        self.items.insert(i, (at, v));
+        true
+    }
+
+    pub fn next_time(&self) -> Option<u64> {
+        self.items.first().map(|e| e.0)
+    }
+
+    /// Remove and return the first item due at or before `now`.
+    pub fn pop_due(&mut self, now: u64) -> Option<T> {
+        if self.items.first().is_some_and(|e| e.0 <= now) {
+            Some(self.items.remove(0).1)
+        } else {
+            None
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
     }
 }
 

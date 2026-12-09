@@ -57,6 +57,8 @@ pub struct Wingfret {
     /// Transport position expected at the start of the next block (to detect jumps and loops).
     expected_pos: Option<i64>,
     was_playing: bool,
+    /// Latency last reported to the host, samples.
+    latency: u32,
 }
 
 impl Default for Wingfret {
@@ -74,6 +76,7 @@ impl Default for Wingfret {
             last_view: None,
             expected_pos: None,
             was_playing: false,
+            latency: 0,
         }
     }
 }
@@ -171,7 +174,7 @@ impl Plugin for Wingfret {
         &mut self,
         _layout: &AudioIOLayout,
         config: &BufferConfig,
-        _context: &mut impl ActivateContext<Self>,
+        context: &mut impl ActivateContext<Self>,
     ) -> bool {
         if !(config.sample_rate > 0.0 && config.sample_rate <= 768_000.0) {
             return false;
@@ -190,6 +193,11 @@ impl Plugin for Wingfret {
         let rebuild = self.engine.as_ref().is_none_or(|e| e.sample_rate() != config.sample_rate);
         if rebuild {
             self.engine = Some(Engine::new(self.instrument.clone(), config.sample_rate));
+        }
+        if let Some(e) = self.engine.as_mut() {
+            e.set_settings(&self.params.settings());
+            self.latency = e.latency_samples();
+            context.set_latency_samples(self.latency);
         }
         true
     }
@@ -210,6 +218,12 @@ impl Plugin for Wingfret {
             return ProcessStatus::Error("not activated");
         };
         engine.set_settings(&self.params.settings());
+        let latency = engine.latency_samples();
+        if latency != self.latency {
+            // Lookahead switched: the host delays everything else to line up.
+            context.set_latency_samples(latency);
+            self.latency = latency;
+        }
 
         let frames = buffer.samples();
 

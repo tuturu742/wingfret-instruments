@@ -1,0 +1,23 @@
+# C major held for two bars: the Folk pattern (D DU UDU) at 120 bpm.
+instrument = "../../instruments/wren.toml"
+duration_s = 5.0
+[settings]
+strum = "pattern"
+voicing = "guitar"
+pattern = 1
+bpm = 120
+[[events]]
+t = 0.0
+note = "C3"
+len = 3.9
+velocity = 0.85
+[[events]]
+t = 0.0
+note = "E3"
+len = 3.9
+velocity = 0.85
+[[events]]
+t = 0.0
+note = "G3"
+len = 3.9
+velocity = 0.85

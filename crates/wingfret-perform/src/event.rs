@@ -73,6 +73,8 @@ pub enum PluckKind {
     Tap,
     /// Picked and muted at once by the fretting hand: a short, quiet note (low velocities).
     Ghost,
+    /// Struck while fully muted (muted strings in a voicing, chucks): a percussive click.
+    Muted,
 }
 
 /// What happens to a string when its note ends.
@@ -190,10 +192,11 @@ pub enum PerformanceEvent {
     Sustain(bool),
 }
 
-/// Fixed-capacity event buffer (no allocation).
+/// Fixed-capacity event buffer (no allocation). Each event can be delayed (strums).
 #[derive(Debug, Clone)]
 pub struct EventBuf {
     items: [PerformanceEvent; Self::CAPACITY],
+    delays_ms: [f32; Self::CAPACITY],
     len: usize,
     /// Events dropped because the buffer was full.
     pub dropped: u32,
@@ -201,7 +204,12 @@ pub struct EventBuf {
 
 impl Default for EventBuf {
     fn default() -> Self {
-        Self { items: [PerformanceEvent::Sustain(false); Self::CAPACITY], len: 0, dropped: 0 }
+        Self {
+            items: [PerformanceEvent::Sustain(false); Self::CAPACITY],
+            delays_ms: [0.0; Self::CAPACITY],
+            len: 0,
+            dropped: 0,
+        }
     }
 }
 
@@ -209,12 +217,23 @@ impl EventBuf {
     pub const CAPACITY: usize = 128;
 
     pub fn push(&mut self, e: PerformanceEvent) {
+        self.push_at(0.0, e);
+    }
+
+    /// Queue `e` to happen `delay_ms` from now.
+    pub fn push_at(&mut self, delay_ms: f32, e: PerformanceEvent) {
         if self.len < Self::CAPACITY {
             self.items[self.len] = e;
+            self.delays_ms[self.len] = delay_ms.max(0.0);
             self.len += 1;
         } else {
             self.dropped += 1;
         }
+    }
+
+    /// Delay of event `i`, milliseconds.
+    pub fn delay_ms(&self, i: usize) -> f32 {
+        self.delays_ms[i]
     }
 
     pub fn as_slice(&self) -> &[PerformanceEvent] {

@@ -27,6 +27,7 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use wingfret_core::pickup::Selector;
 use wingfret_instrument::InstrumentDef;
+use wingfret_perform::strum::{PATTERNS, StrumDirection, StrumMode, VoicingMode};
 use wingfret_perform::{Articulation, Engine, EngineSettings, InputEvent};
 
 #[derive(Debug, thiserror::Error)]
@@ -66,6 +67,18 @@ struct RawSettings {
     fret_buzz: Option<f32>,
     humanize: Option<f32>,
     idle_mute: Option<bool>,
+    /// off | strum | pattern
+    strum: Option<String>,
+    /// as_played | guitar
+    voicing: Option<String>,
+    /// down | up | alternate
+    direction: Option<String>,
+    strum_ms: Option<f32>,
+    /// Index into the pattern library.
+    pattern: Option<u8>,
+    swing: Option<f32>,
+    /// Host tempo: the script plays as if the transport runs from beat 0 at this tempo.
+    bpm: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,6 +109,8 @@ fn d_vel() -> f32 {
 /// A loaded performance script.
 pub struct PlayScript {
     pub inst: InstrumentDef,
+    /// Host tempo, if the script runs with a playing transport.
+    pub bpm: Option<f64>,
     pub sample_rate: f32,
     pub duration_s: f32,
     pub settings: EngineSettings,
@@ -190,6 +205,41 @@ pub fn load(path: &Path) -> Result<PlayScript, PlayError> {
     if let Some(v) = raw.settings.idle_mute {
         settings.idle_mute = v;
     }
+    let bad =
+        |what: &str, v: &str| PlayError::Event { index: 0, msg: format!("unknown {what} {v}") };
+    let st = &mut settings.performer.strum;
+    if let Some(m) = &raw.settings.strum {
+        st.mode = match m.as_str() {
+            "off" => StrumMode::Off,
+            "strum" => StrumMode::Strum,
+            "pattern" => StrumMode::Pattern,
+            o => return Err(bad("strum mode", o)),
+        };
+    }
+    if let Some(v) = &raw.settings.voicing {
+        st.voicing = match v.as_str() {
+            "as_played" => VoicingMode::AsPlayed,
+            "guitar" => VoicingMode::Guitar,
+            o => return Err(bad("voicing", o)),
+        };
+    }
+    if let Some(d) = &raw.settings.direction {
+        st.direction = match d.as_str() {
+            "down" => StrumDirection::Down,
+            "up" => StrumDirection::Up,
+            "alternate" => StrumDirection::Alternate,
+            o => return Err(bad("direction", o)),
+        };
+    }
+    if let Some(ms) = raw.settings.strum_ms {
+        st.time_ms = ms.clamp(0.0, 200.0);
+    }
+    if let Some(p) = raw.settings.pattern {
+        st.pattern = p.min(PATTERNS.len() as u8 - 1);
+    }
+    if let Some(sw) = raw.settings.swing {
+        st.swing = sw.clamp(0.0, 1.0);
+    }
     if let Some(false) = raw.settings.auto_legato {
         settings.performer.legato = wingfret_perform::LegatoMode::Off;
     }
@@ -230,6 +280,7 @@ pub fn load(path: &Path) -> Result<PlayScript, PlayError> {
     }
     Ok(PlayScript {
         inst,
+        bpm: raw.settings.bpm.filter(|b| *b > 0.0),
         sample_rate: raw.sample_rate,
         duration_s: raw.duration_s,
         settings,
@@ -257,7 +308,19 @@ pub fn render(script: &PlayScript) -> Vec<f32> {
             next += 1;
         }
         let end = horizon.min(total);
-        e.render(&mut out[pos..end]);
+        if let Some(bpm) = script.bpm {
+            // A host plays in blocks and reports its position at each one.
+            let spb = script.sample_rate as f64 * 60.0 / bpm;
+            let mut p = pos;
+            while p < end {
+                let q = (p + 512).min(end);
+                e.set_transport(Some((p as f64 / spb, spb)));
+                e.render(&mut out[p..q]);
+                p = q;
+            }
+        } else {
+            e.render(&mut out[pos..end]);
+        }
         pos = end;
     }
     out

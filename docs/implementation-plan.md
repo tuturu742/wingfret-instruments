@@ -339,6 +339,27 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
 - **State:** `wingfret_state` saved with the project: version, instrument name, the instrument file.
   Version 0 (M1, M2 projects) migrates to Wren. A newer state's unknown fields are ignored.
 
+### M4
+- **Strokes** are performance events with a delay: the performer emits each string's pluck with its
+  offset, the engine puts delayed events in a fixed queue (512) and renders up to the next one, so a
+  strum is sample-accurate across any block size (test: block sizes 4096, 64 and 37 give identical
+  output).
+- **Voicings** are searched on the instrument itself (any tuning, 4 to 12 strings; the six highest
+  strings are voiced): per hand position, every combination of muted / open / fretted chord tones
+  within four frets, scored for strings sounding, root in the bass, open strings, stretch, inner
+  muted strings and fingers (one barre plus three). Standard tuning gives the textbook open shapes
+  (C x32010, G 320003, D xx0232, Am x02210, Em 022000). Each chord and region is searched once and
+  cached in a table allocated with the instrument (a few thousand evaluations, well under a block).
+- **Pattern clock** is computed from the song position, not counted: a step fires when its beat
+  falls inside the range played since the last block. A range that does not continue the last one
+  (loop, jump, start) restarts the count, so loops and tempo changes stay on the grid. With the
+  transport stopped, a pattern runs from the moment the chord is pressed at the last host tempo.
+- **Lookahead** is a fixed 30 ms: notes are queued that much later and the host compensates. Strums
+  start half their length early (centred), note-ons within the join window are gathered into one
+  chord, and humanising becomes early-or-late.
+- Muted strings and chucks: picked, then damped at once with the fretting hand modelled as a
+  damper in the middle of the string.
+
 ### Build: glibc floor
 - Spinus runs as a Flatpak (runtime org.freedesktop.Platform 25.08, glibc 2.42) and could not load bundles
   built on the development machine (glibc 2.43): `atan2f@GLIBC_2.43` from egui's math crate, plus

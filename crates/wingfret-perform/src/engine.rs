@@ -5,7 +5,8 @@
 
 use crate::event::{EventBuf, InputEvent, LegatoKind, PerformanceEvent, PluckKind, ReleaseMode};
 use crate::performer::{FingeringView, Performer, PerformerSettings, slide_ms};
-use crate::scheduler::{Flush, Scheduler};
+use crate::scheduler::{Flush, Scheduler, TimedQueue};
+use crate::strum::{PATTERNS, StepClock, StrumMode};
 use wingfret_core::noise::hash;
 use wingfret_core::output::{OutputSettings, OutputStage};
 use wingfret_core::pickup::{PICKUP_BLOCK, PickupSettings, PickupStage, Selector};
@@ -39,6 +40,10 @@ const TAP_NOISE_MM: f32 = 0.03;
 const HUMAN_LATE_MS: f32 = 12.0;
 const HUMAN_VELOCITY: f32 = 0.25;
 const HUMAN_PICK_M: f32 = 0.008;
+/// Timed string events (strums) waiting to happen.
+const STROKE_QUEUE: usize = 512;
+/// Tempo for patterns while the host transport is stopped, if it never reported one.
+const FREE_BPM: f64 = 120.0;
 /// Humaniser time grid (ticks per beat) used to seed each note.
 const HUMAN_TICKS_PER_BEAT: f64 = 960.0;
 
@@ -124,6 +129,10 @@ pub struct EngineSettings {
     pub humanize: f32,
     /// Humaniser seed: the same seed plays the same variations at the same song positions.
     pub humanize_seed: u32,
+    /// Lookahead for DAW playback (0 = live): notes are delayed by this much, so strums can be
+    /// centred on the beat, humanising can move notes earlier and chords played slightly apart
+    /// are gathered. The plugin reports it to the host as latency.
+    pub lookahead_ms: f32,
 }
 
 impl Default for EngineSettings {
@@ -148,6 +157,7 @@ impl Default for EngineSettings {
             fret_buzz: 0.0,
             humanize: 0.0,
             humanize_seed: 1,
+            lookahead_ms: 0.0,
         }
     }
 }
@@ -180,9 +190,22 @@ pub struct Engine {
     pickups_dirty: bool,
     /// Bank silent and every filter flushed: render zeros without processing.
     quiet: bool,
-    /// Host song position (beats) at the next rendered frame, and samples per beat.
-    transport: Option<(f64, f64)>,
+    /// Host song position: engine clock at the anchor, beats there, samples per beat.
+    transport: Option<(u64, f64, f64)>,
+    strokes: TimedQueue<PerformanceEvent>,
+    step_clock: StepClock,
+    /// Pattern steps are scheduled up to this clock.
+    pattern_until: u64,
+    /// Clock when a pattern started without the host transport, and the tempo it uses.
+    free_start: Option<u64>,
+    last_spb: f64,
+    /// The last plucks (clock, string, muted), newest at `pluck_count - 1` (ring buffer).
+    pluck_log: [(u64, u8, bool); PLUCK_LOG],
+    pluck_count: usize,
 }
+
+/// Plucks remembered for tests and the view.
+pub const PLUCK_LOG: usize = 128;
 
 impl Engine {
     /// Build an engine for `inst` at `fs`. Allocates; not real-time safe.
@@ -217,6 +240,13 @@ impl Engine {
             pickups_dirty: true,
             quiet: false,
             transport: None,
+            strokes: TimedQueue::new(STROKE_QUEUE),
+            step_clock: StepClock::default(),
+            pattern_until: 0,
+            free_start: None,
+            last_spb: 0.0,
+            pluck_log: [(0, 0, false); PLUCK_LOG],
+            pluck_count: 0,
         };
         e.apply_all_settings();
         e
@@ -245,6 +275,8 @@ impl Engine {
     /// Silence everything and clear filter state.
     pub fn reset(&mut self) {
         self.scheduler.flush(self.clock, Flush::All);
+        self.strokes.clear();
+        self.step_clock.reset();
         self.events.clear();
         self.performer.handle(InputEvent::AllNotesOff, &mut self.events);
         self.events.clear();
@@ -347,22 +379,128 @@ impl Engine {
     pub fn queue(&mut self, offset: u32, ev: InputEvent) -> bool {
         if matches!(ev, InputEvent::AllNotesOff) {
             self.scheduler.flush(self.clock, Flush::All);
+            self.strokes.clear();
         }
+        let look = self.lookahead_samples() as i64;
         let (delay, ev) = self.humanize(offset, ev);
-        self.scheduler.push(self.clock + offset as u64 + delay as u64, ev)
+        let mut at = offset as i64 + look + delay as i64;
+        // With lookahead, a strum starts early by half its time so it is centred on the note.
+        let strum = self.settings.performer.strum;
+        if look > 0
+            && strum.mode == StrumMode::Strum
+            && matches!(ev, InputEvent::NoteOn { velocity, .. } if velocity > 0.0)
+        {
+            at -= ((strum.time_ms * 0.5 * 0.001 * self.fs) as i64).min(look);
+        }
+        self.scheduler.push(self.clock + at.max(0) as u64, ev)
+    }
+
+    /// Latency the host must compensate (lookahead mode), samples.
+    pub fn latency_samples(&self) -> u32 {
+        (self.settings.lookahead_ms.max(0.0) * 0.001 * self.fs).round() as u32
+    }
+
+    fn lookahead_samples(&self) -> u32 {
+        self.latency_samples()
     }
 
     /// Tell the engine where the host song is: `beats` at the next rendered frame and the
     /// samples per beat (`None` when the transport is stopped). Seeds the humaniser, so the same
     /// note at the same song position always gets the same variation.
     pub fn set_transport(&mut self, pos: Option<(f64, f64)>) {
-        self.transport = pos;
+        let new = pos.map(|(b, spb)| (self.clock, b, spb));
+        // A jump, loop or start/stop restarts the pattern grid.
+        let continuous = match (self.transport, new) {
+            (Some((c0, b0, spb0)), Some((c1, b1, _))) => {
+                let predicted = b0 + (c1 - c0) as f64 / spb0;
+                (predicted - b1).abs() < 1e-3
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if !continuous {
+            self.step_clock.reset();
+            self.pattern_until = self.clock;
+            self.free_start = None;
+        }
+        if let Some((_, _, spb)) = new {
+            self.last_spb = spb;
+        }
+        self.transport = new;
+    }
+
+    /// Song position (beats) at engine clock `at`, from the host or the free-running clock.
+    fn beats_at(&self, at: u64) -> Option<f64> {
+        match self.transport {
+            Some((c, b, spb)) if spb > 0.0 => Some(b + (at as f64 - c as f64) / spb),
+            _ => {
+                let start = self.free_start?;
+                Some((at as f64 - start as f64) / self.free_spb())
+            }
+        }
+    }
+
+    fn free_spb(&self) -> f64 {
+        if self.last_spb > 0.0 { self.last_spb } else { self.fs as f64 * 60.0 / FREE_BPM }
+    }
+
+    /// Schedule the pattern's strokes up to `until` (engine clock).
+    fn run_pattern(&mut self, until: u64) {
+        let strum = self.settings.performer.strum;
+        if strum.mode != StrumMode::Pattern || !self.performer.strum_held() {
+            self.free_start = None;
+            self.pattern_until = until;
+            if strum.mode != StrumMode::Pattern {
+                self.step_clock.reset();
+            }
+            return;
+        }
+        if self.transport.is_none() && self.free_start.is_none() {
+            // Not playing: start a pattern of our own when the chord is pressed.
+            self.free_start = Some(self.clock);
+            self.step_clock.reset();
+            self.pattern_until = self.clock;
+        }
+        let from_clock = self.pattern_until.max(self.clock);
+        if until <= from_clock {
+            return;
+        }
+        let (Some(b0), Some(b1)) = (self.beats_at(from_clock), self.beats_at(until)) else {
+            return;
+        };
+        self.pattern_until = until;
+        let pat = &PATTERNS[(strum.pattern as usize).min(PATTERNS.len() - 1)];
+        let spb = match self.transport {
+            Some((_, _, spb)) => spb,
+            None => self.free_spb(),
+        };
+        let look = self.lookahead_samples() as f64;
+        let anchor = if look > 0.0 {
+            (strum.time_ms as f64 * 0.5 * 0.001 * self.fs as f64).min(look)
+        } else {
+            0.0
+        };
+        let mut steps = [(0i64, 0.0f64); 16];
+        let mut n = 0;
+        self.step_clock.steps(pat, strum.swing, b0, b1, |k, b| {
+            if n < steps.len() {
+                steps[n] = (k, b);
+                n += 1;
+            }
+        });
+        for &(k, b) in &steps[..n] {
+            let at = from_clock as f64 + (b - b0) * spb + look - anchor;
+            let delay_ms = ((at - self.clock as f64).max(0.0) / self.fs as f64 * 1000.0) as f32;
+            self.events.clear();
+            self.performer.pattern_step(pat.step(k as usize), delay_ms, &mut self.events);
+            self.apply_events();
+        }
     }
 
     /// Humaniser for a queued event: extra delay in samples (notes only, late only) and the
     /// event with its velocity varied. Notes at the same song position share one delay, so
     /// chords stay chords.
-    fn humanize(&self, offset: u32, ev: InputEvent) -> (u32, InputEvent) {
+    fn humanize(&self, offset: u32, ev: InputEvent) -> (i32, InputEvent) {
         let amount = self.settings.humanize.clamp(0.0, 1.0);
         let InputEvent::NoteOn { channel, key, velocity, voice_id } = ev else {
             return (0, ev);
@@ -371,16 +509,19 @@ impl Engine {
             return (0, ev);
         }
         let tick = match self.transport {
-            Some((beats, spb)) if spb > 0.0 => {
-                ((beats + offset as f64 / spb) * HUMAN_TICKS_PER_BEAT).round() as i64
-            }
-            _ => (self.clock + offset as u64) as i64,
+            Some(_) => (self.beats_at(self.clock + offset as u64).unwrap_or(0.0)
+                * HUMAN_TICKS_PER_BEAT)
+                .round() as i64,
+            None => (self.clock + offset as u64) as i64,
         };
         let seed = self.settings.humanize_seed;
         let unit = |h: u32| (h >> 8) as f32 / 16_777_216.0;
         let t = unit(hash(&[seed, tick as u32, (tick >> 32) as u32, 0x7417]));
         let v = unit(hash(&[seed, tick as u32, (tick >> 32) as u32, key as u32]));
-        let delay = (t * amount * HUMAN_LATE_MS * 0.001 * self.fs) as u32;
+        let range = amount * HUMAN_LATE_MS * 0.001 * self.fs;
+        // Live: late only. With lookahead the note can also come early (centred on the grid).
+        let look = self.lookahead_samples() as f32;
+        let delay = if look > 0.0 { ((t - 0.5) * range).max(-look) } else { t * range } as i32;
         let velocity =
             (velocity * (1.0 + (v - 0.5) * 2.0 * HUMAN_VELOCITY * amount)).clamp(0.01, 1.0);
         (delay, InputEvent::NoteOn { channel, key, velocity, voice_id })
@@ -390,6 +531,9 @@ impl Engine {
     /// happen).
     pub fn transport_jump(&mut self) {
         self.scheduler.flush(self.clock, Flush::Resync);
+        self.strokes.clear();
+        self.step_clock.reset();
+        self.pattern_until = self.clock;
     }
 
     /// Lock the fretting hand at a fret (manual override from the fretboard), or release it.
@@ -410,6 +554,21 @@ impl Engine {
     fn apply_events(&mut self) {
         for i in 0..self.events.len() {
             let ev = self.events.as_slice()[i];
+            let delay = self.events.delay_ms(i);
+            if delay > 0.0 {
+                let at = self.clock + (delay * 0.001 * self.fs).round() as u64;
+                if at > self.clock {
+                    self.strokes.push(at, ev);
+                    continue;
+                }
+            }
+            self.apply_event(ev);
+        }
+        self.events.clear();
+    }
+
+    fn apply_event(&mut self, ev: PerformanceEvent) {
+        {
             match ev {
                 PerformanceEvent::Pluck { string, position, velocity, kind } => {
                     self.pluck(string as usize, position, velocity, kind);
@@ -503,7 +662,6 @@ impl Engine {
                 PerformanceEvent::Sustain(_) => {}
             }
         }
-        self.events.clear();
     }
 
     fn noise_mm(&self, base: f32) -> f32 {
@@ -511,7 +669,21 @@ impl Engine {
         base * 2.0 * self.settings.noise.clamp(0.0, 1.0)
     }
 
+    /// Recent plucks, oldest first: (engine clock, string, muted).
+    pub fn pluck_log(&self) -> impl Iterator<Item = (u64, u8, bool)> + '_ {
+        let n = self.pluck_count.min(PLUCK_LOG);
+        (self.pluck_count - n..self.pluck_count).map(|i| self.pluck_log[i % PLUCK_LOG])
+    }
+
+    /// Samples rendered so far (the clock events are scheduled against).
+    pub fn clock(&self) -> u64 {
+        self.clock
+    }
+
     fn pluck(&mut self, s: usize, position: f32, velocity: f32, kind: PluckKind) {
+        self.pluck_log[self.pluck_count % PLUCK_LOG] =
+            (self.clock, s as u8, kind == PluckKind::Muted);
+        self.pluck_count += 1;
         // A sounding string is stopped by the pick first: its old note fades on its own.
         self.bank.retake(s, RETAKE_FADE_MS);
         self.fret[s] = position;
@@ -528,6 +700,14 @@ impl Engine {
             pick_m += 2.0 * u * HUMAN_PICK_M * human;
         }
         let hard = self.settings.pick_hardness;
+        // The fretting hand resting on the string (muted strokes) acts like a palm in the middle
+        // of the string; other notes get the current palm mute back.
+        if kind == PluckKind::Muted {
+            self.bank.set_palm_mute(s, 1.0, len * 0.5);
+        } else {
+            let pos = self.settings.performer.palm_position_m;
+            self.bank.set_palm_mute(s, self.performer.palm(), pos);
+        }
         let e = match kind {
             PluckKind::Tap => Excitation {
                 // The fingertip hits right behind the fret.
@@ -545,6 +725,9 @@ impl Engine {
         };
         self.bank.excite(s, &e);
         self.pickups.string_excited(s);
+        if kind == PluckKind::Muted {
+            self.bank.damp(s, &Damping { amount: 1.0 });
+        }
         match kind {
             PluckKind::Harmonic { node } => {
                 self.bank.touch(s, node, 1.0, HARMONIC_TOUCH_MS);
@@ -579,16 +762,36 @@ impl Engine {
     /// [`Engine::string_output`].
     pub fn render_block(&mut self, main: &mut [f32]) -> usize {
         // Dispatch events due now, then render up to the next queued event.
+        let gather = if self.settings.lookahead_ms > 0.0
+            && self.settings.performer.strum.mode == StrumMode::Strum
+        {
+            (self.settings.performer.strum.window_ms * 0.001 * self.fs) as u64
+        } else {
+            0
+        };
         loop {
-            let n = self.scheduler.pop_due(self.clock, &mut self.batch);
+            let mut n = self.scheduler.pop_due(self.clock, &mut self.batch);
             if n == 0 {
                 break;
+            }
+            if gather > 0 && n < BATCH {
+                // Lookahead: notes of the same chord that arrive a little later join it.
+                n += self.scheduler.pop_note_ons_until(self.clock + gather, &mut self.batch[n..]);
             }
             let batch = self.batch;
             self.handle_batch(&batch[..n]);
         }
+        let horizon = self.clock + main.len().min(PICKUP_BLOCK) as u64;
+        self.run_pattern(horizon);
+        while let Some(ev) = self.strokes.pop_due(self.clock) {
+            self.quiet = false;
+            self.apply_event(ev);
+        }
         let mut frames = main.len().min(PICKUP_BLOCK);
         if let Some(t) = self.scheduler.next_time() {
+            frames = frames.min((t - self.clock) as usize);
+        }
+        if let Some(t) = self.strokes.next_time() {
             frames = frames.min((t - self.clock) as usize);
         }
         if frames == 0 {
