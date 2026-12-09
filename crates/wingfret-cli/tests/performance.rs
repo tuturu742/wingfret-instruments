@@ -224,3 +224,22 @@ fn a_broken_string_never_silences_or_poisons_the_outputs() {
         assert!(late > 1e-4, "{model:?}: the output went silent ({late:e})");
     }
 }
+
+/// Clicking a fret in the instrument window plays that string at that fret, bypassing the
+/// fingering; it sounds until released, and host note-offs do not end it.
+#[test]
+fn audition_plays_the_clicked_string_and_fret() {
+    let mut e = Engine::new(wren(), FS);
+    // String 4 (A) at fret 7: E3, which the fingering would put elsewhere.
+    e.audition(4, Some(7.0), 0.75);
+    assert_eq!(e.view().frets[4], Some(7.0));
+    e.handle(off(52)); // E3 from the host: not this note
+    let held = render(&mut e, 0.5);
+    assert!(rms(&held[ms(400.0)..]) > 1e-3, "the audition stopped");
+    let want = 440.0 * 2f64.powf((52.0 - 69.0) / 12.0);
+    let f = pitch(&held, ms(100.0), ms(300.0), want);
+    assert!(cents(f, want).abs() < 5.0, "{f} Hz");
+    e.audition(4, None, 0.0);
+    let after = render(&mut e, 0.5);
+    assert!(rms(&after[ms(300.0)..]) < rms(&held[ms(400.0)..]) * 0.05, "the release did not mute");
+}

@@ -426,6 +426,18 @@ impl Engine {
         self.apply_events();
     }
 
+    /// Play `string` at `fret` now (`Some`), or release it (`None`): the instrument window's
+    /// click-to-play. Bypasses the fingering, uses the current articulation.
+    pub fn audition(&mut self, string: usize, fret: Option<f32>, velocity: f32) {
+        self.quiet = false;
+        self.events.clear();
+        match fret {
+            Some(f) => self.performer.audition(string, f, velocity, &mut self.events),
+            None => self.performer.audition_off(string, &mut self.events),
+        }
+        self.apply_events();
+    }
+
     /// Queue an event `offset` samples after the start of the next rendered frame. Events are
     /// dispatched sample-accurately by [`Engine::render_block`]. Returns false if the queue is full.
     pub fn queue(&mut self, offset: u32, ev: InputEvent) -> bool {

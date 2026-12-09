@@ -968,7 +968,32 @@ impl Performer {
     }
 }
 
+/// The note an audition (a click in the instrument window) plays: key 255 is no MIDI key, so no
+/// note-off from the host can end it.
+const AUDITION: Note = Note { channel: 0, key: 255, voice_id: None };
+
 impl Performer {
+    /// Play `string` at `fret` directly, as clicked in the instrument window: no fingering, the
+    /// current articulation. The note sounds until [`Performer::audition_off`].
+    pub fn audition(&mut self, string: usize, fret: f32, velocity: f32, out: &mut EventBuf) {
+        if string >= self.n {
+            return;
+        }
+        let fret = fret.clamp(0.0, self.board.fret_count());
+        self.pluck(Placement { string, fret }, AUDITION, velocity.clamp(0.01, 1.0), out);
+    }
+
+    /// Release an audition on `string` (nothing if the string has since played something else).
+    pub fn audition_off(&mut self, string: usize, out: &mut EventBuf) {
+        if string >= self.n || self.strings[string].note != Some(AUDITION) {
+            return;
+        }
+        self.strings[string].held = false;
+        if !self.sustain {
+            self.release(string, ReleaseMode::Mute, out);
+        }
+    }
+
     /// Keys are held for a strummed chord (the pattern player strums while this is true).
     pub fn strum_held(&self) -> bool {
         self.strum_n > 0
