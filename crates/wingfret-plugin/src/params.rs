@@ -141,6 +141,14 @@ pub enum ArticulationParam {
 }
 
 #[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StringModelParam {
+    #[id = "waveguide"]
+    Waveguide,
+    #[id = "modal"]
+    Modal,
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluckingParam {
     #[id = "pick"]
     Pick,
@@ -369,6 +377,8 @@ pub struct WingfretParams {
     pub plucking: EnumParam<PluckingParam>,
     #[id = "fretless"]
     pub fretless: BoolParam,
+    #[id = "string_model"]
+    pub string_model: EnumParam<StringModelParam>,
     /// Piezo pickup share of the main output.
     #[id = "piezo_mix"]
     pub piezo_mix: FloatParam,
@@ -552,6 +562,8 @@ impl WingfretParams {
             })),
             plucking: EnumParam::new("Plucking", d.plucking),
             fretless: BoolParam::new("Fretless", false).non_automatable(),
+            string_model: EnumParam::new("String Model", StringModelParam::Waveguide)
+                .non_automatable(),
             piezo_mix: percent("Piezo Mix", 0.0),
             left_handed: BoolParam::new("Left-Handed View", false).non_automatable(),
             input_mode: EnumParam::new("Input Mode", InputModeParam::Keyboard).non_automatable(),
@@ -830,6 +842,10 @@ impl WingfretParams {
             PluckingParam::Fingers => Plucking::Fingers,
         };
         s.fretless = self.fretless.value();
+        s.string_model = match self.string_model.value() {
+            StringModelParam::Waveguide => wingfret_perform::BankKind::Waveguide,
+            StringModelParam::Modal => wingfret_perform::BankKind::Modal,
+        };
         s.piezo_mix = self.piezo_mix.value();
         s.noise = self.noise.value();
         s.fret_buzz = self.fret_buzz.value();

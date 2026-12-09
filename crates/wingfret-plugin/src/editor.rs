@@ -210,6 +210,8 @@ impl NiceEguiApp for Editor {
                 ui.add(widgets::ParamSlider::for_param(&p.bend_range, &setter));
                 ui.label("Fretless");
                 ui.add(widgets::ParamSlider::for_param(&p.fretless, &setter));
+                ui.label("String model");
+                ui.add(widgets::ParamSlider::for_param(&p.string_model, &setter));
                 ui.end_row();
             });
 

@@ -18,3 +18,4 @@ pub use event::{
     PerformanceEvent, PluckKind, ReleaseMode, WheelMode,
 };
 pub use performer::{FingeringView, LegatoMode, Performer, PerformerSettings};
+pub use wingfret_core::BankKind;

@@ -290,8 +290,13 @@ Bidirectional waveguide (two delay lines) so excitation and taps at any position
 - **Tuning compensation**: subtract loop filters' phase delay from the delay length. Per-string intonation compensation (saddle compensation, stiffness sharpening, fretting-pressure sharpening).
 - **Nonlinear extras** (switchable, locally oversampled): string-fret/fingerboard collision (required for slap and fret buzz), tension modulation (pitch glide on hard plucks).
 
-### 8.2 Modal engine (later)
-Bank of damped resonators with mode shapes; heavier but more accurate for slap, body coupling and inharmonic basses. Same `StringBank` interface.
+### 8.2 Modal engine
+Bank of damped resonators with mode shapes; heavier but more accurate for slap, body coupling and inharmonic basses. Same `StringBank` interface (`ModalBank`; `Banks` holds both and switches at run time without allocating).
+
+- Mode `k` has shape `sin(k pi u)` and frequency `k f1 sqrt((1 + B k^2)/(1 + B))`; each is one complex pole (real part: displacement amplitude, imaginary part: velocity). Modes stop at 160 or 16 kHz.
+- Decay per mode is the waveguide's loop loss evaluated at the mode's frequency, so both models share the decay data; palm and harmonic touch are point dashpots (`2 r f1 sin^2(k pi u)` extra decay rate per mode).
+- Plucks project the rounded triangle onto the modes; strikes (slap, pop) give modal velocities. Fret collisions move the string back with the least change of potential energy (passive by construction).
+- Bridge rigid for now: no bridge coupling or sympathetic ringing (the waveguide has them).
 
 ### 8.3 Bridge, coupling and body (inside the per-sample loop)
 - Each sample, every string's bridge force drives a shared **bridge admittance** model (a small modal bank). The bridge motion is fed back into every string's bridge termination.
