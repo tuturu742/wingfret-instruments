@@ -234,9 +234,9 @@ Technique to engine mapping:
 
 ### 7.1 Input modes
 - **Keyboard**: plain notes; fingering solver chooses strings.
-- **MPE**: channels are assigned per note dynamically (not per string). Per-note pitch bend, pressure and slide (CC74) map to bend, damping/vibrato and configurable targets. Fingering solver still chooses strings.
+- **MPE** (lower zone, master channel 1): channels are assigned per note dynamically (not per string). Per-note pitch bend, plus the master channel's bend, bends the note's string. Fingering solver still chooses strings. Not yet: per-note pressure and slide (CC74) (planned targets: damping/vibrato and configurable), the upper zone, and per-channel controllers (CCs act on every note).
 - **MIDI guitar mode**: fixed channel per string (configurable base channel); string from channel, fret position from pitch; per-channel bend maps to that string.
-- **CLAP note expressions**: tuning, pressure, brightness and similar, routed to the same targets as MPE.
+- **CLAP note expressions**: tuning bends the note's string. Pressure, brightness and the others are not used yet (planned: the same targets as MPE).
 
 ### 7.2 MIDI mapping rules
 - Octave convention: guitars sound an octave below written; configurable per instrument.
