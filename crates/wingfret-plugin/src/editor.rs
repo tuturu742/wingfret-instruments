@@ -69,6 +69,15 @@ pub struct Editor {
     instruments: &'static [&'static str],
     /// Last preset chosen in this window (presets are not stored: the parameters are).
     preset: Option<usize>,
+    logo: Option<egui::TextureHandle>,
+}
+
+/// The logo for the header, drawn by `design/tools/make_logo.py` (RGBA, 2x for HiDPI).
+const LOGO_RGBA: &[u8] = include_bytes!("../assets/logo-header.rgba");
+const LOGO_PX: [usize; 2] = [39, 64];
+
+fn logo_image() -> egui::ColorImage {
+    egui::ColorImage::from_rgba_unmultiplied(LOGO_PX, LOGO_RGBA)
 }
 
 impl Editor {
@@ -90,6 +99,7 @@ impl Editor {
             presets,
             instruments,
             preset: None,
+            logo: None,
         }
     }
 }
@@ -107,6 +117,7 @@ impl NiceEguiApp for Editor {
         style.visuals.window_fill = col::BG;
         style.visuals.selection.bg_fill = col::ACCENT.gamma_multiply(0.6);
         egui_ctx.set_global_style(style);
+        self.logo = Some(egui_ctx.load_texture("logo", logo_image(), egui::TextureOptions::LINEAR));
         self.gui = Some(nice_gui_ctx);
         Ok(())
     }
@@ -127,6 +138,11 @@ impl NiceEguiApp for Editor {
 
         egui::Frame::new().fill(col::BG).inner_margin(10.0).show(ui, |ui| {
             ui.horizontal(|ui| {
+                if let Some(logo) = &self.logo {
+                    let h = 32.0;
+                    let w = h * LOGO_PX[0] as f32 / LOGO_PX[1] as f32;
+                    ui.add(egui::Image::new((logo.id(), egui::vec2(w, h))));
+                }
                 ui.label(egui::RichText::new("WINGFRET").color(col::ACCENT).strong().size(16.0));
                 ui.add(widgets::ParamSlider::for_param(&p.instrument, &setter).with_width(110.0));
                 let shown = self
@@ -654,5 +670,14 @@ fn mirror(shape: &mut Shape, axis2: f32) {
         }
         Shape::Text(t) => t.pos.x = axis2 - t.pos.x - t.galley.size().x,
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod logo_tests {
+    #[test]
+    fn logo_bitmap_matches_its_size() {
+        assert_eq!(super::LOGO_RGBA.len(), super::LOGO_PX[0] * super::LOGO_PX[1] * 4);
+        let _ = super::logo_image();
     }
 }
