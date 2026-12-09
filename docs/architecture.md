@@ -341,7 +341,7 @@ Open source under GPLv3. CLAP and VST3 both ship from M1. Keep dependencies GPLv
 
 ### 9.3 Parameters (fixed layout)
 Plugin parameters cannot change with string count, so the layout is fixed:
-- Global: instrument preset (not automatable, since swapping instruments takes time), tuning preset, reference pitch, capo, pickup selector and levels, pick position, pickup positions, damping, strummer, humaniser, noise levels, output trim, DI shaping, built-in amp (bypass, voicing, gain, tone, level) and cabinet (bypass, IR choice, mix).
+- Global: instrument preset (not automatable, since swapping instruments takes time; the list depends on the plugin entry: Wingfret Guitars or Wingfret Bass, two entries from one library), tuning preset, reference pitch, capo, pickup selector and levels, pick position, pickup positions, damping, strummer, humaniser, noise levels, output trim, DI shaping, built-in amp (bypass, voicing, gain, tone, level) and cabinet (bypass, IR choice, mix).
 - **Per-string: 12 fixed slots** (unused slots hidden in the GUI, ignored by the engine). Only musically useful per-string parameters are automatable (level, damping, detune); physical string data (gauge, material) comes from the instrument file and is not automatable.
 - Changing instrument or string count is never done on the audio thread (see 9.5).
 

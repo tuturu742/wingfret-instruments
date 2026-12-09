@@ -169,8 +169,11 @@ Checks: strums cross block boundaries correctly; pattern sync across tempo chang
 
 Deliverables: Tawny (4-string bass), Vesper (5-string bass), Kestrel (7), Noctule (9, multiscale),
 slap/pop with collision, fretless with finger termination, multiscale drawing (fanned frets, slanted bridge).
+Two plugin entries from one library (see section 5): **Wingfret Guitars** (Wren, Kestrel, Noctule) and
+**Wingfret Bass** (Tawny, Vesper), each with its own instrument selector, defaults and window size.
 
-Checks: pitch tests on all instruments and on multiscale; low-end level/sub content checks for basses.
+Checks: pitch tests on all instruments and on multiscale; low-end level/sub content checks for basses;
+both entries pass clap-validator and pluginval; the guitar entry keeps its M1 IDs so existing projects load.
 
 ### M6: complete instrument
 
@@ -198,6 +201,17 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
 - Concept images: use them to draw the vector bodies (M6); delete the originals once the vectors are done.
 - No real DI recordings or amp captures yet. Freely licensed DI datasets to use for comparison (local
   only, never committed): GOAT (electric guitar DI, CC BY 4.0), GuitarSet (acoustic hexaphonic, CC BY 4.0).
+
+- **Plugin entries (2026-12-09):** one engine and one plugin library, exposing two entries: Wingfret
+  Guitars and Wingfret Bass (the framework's export macros take several plugin types). Not one plugin per
+  instrument: a project must be able to switch instruments within an entry without losing settings or
+  automation, and fixes ship once. Basses get their own entry for their defaults (pick position, finger
+  plucking, slap/pop, output level), a wider window for the longer neck, and so bass players find it.
+  - The guitar entry keeps the M1 IDs (`io.github.wingfret.guitars`, VST3 `WingfretGuitars1`); the bass
+    entry gets new ones in M5. Plugin IDs are stored in projects: settle them before the first release.
+  - Both entries share the fixed parameter layout, so the per-entry difference is defaults and the list
+    of instruments in the selector.
+  - Browsing individual instruments is handled with presets, not extra entries.
 
 ## 6. Implementation notes (what was decided while building)
 
