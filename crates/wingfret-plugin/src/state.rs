@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn version_1_round_trips_and_keeps_its_instrument() {
-        let mut edited = WREN.replace("t60_low_s = 5.0", "t60_low_s = 4.0");
+        let mut edited = WREN.replace("t60_low_s = 8.0", "t60_low_s = 4.0");
         edited = edited.replace("name = \"Wren\"", "name = \"Wren (old)\"");
         let s = SavedState::new(&edited);
         let json = serde_json::to_string(&s).unwrap();

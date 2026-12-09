@@ -26,7 +26,7 @@ use crate::pitch::{midi_to_hz, stop_length_m};
 use crate::waveguide::{
     BUZZ_CLEARANCE_MAX, CHUNK, DAMP_RAMP_MS, IDLE_MUTE_AMOUNT, NEXT_FRET_FRAC, RESET_LIMIT_MM,
     Ramp, SILENCE_MS, SLAP_CLEARANCE, SLAP_CONTACT_MS, TAIL_MIN_MS, contact, decay_times,
-    palm_resistance, touch_resistance,
+    palm_resistance, pluck_rounding, touch_resistance,
 };
 use crate::{Capacity, MAX_TAPS};
 use std::f32::consts::PI;
@@ -47,6 +47,7 @@ struct StringParams {
     b_open: f32,
     t60_low: f32,
     t60_high: f32,
+    loss_corner_hz: f32,
     intonation_cents: f32,
 }
 
@@ -362,9 +363,7 @@ impl ModalBank {
         let b = p.b_open * ((capo + stop) / 6.0).exp2() / (ratio * ratio);
         let (t60_lo, t60_hi) =
             decay_times(p.t60_low, p.t60_high, v.damping_cur, v.termination, v.palm);
-        let loss = LossCoefs::design(t60_lo, t60_hi, f1 as f64, fs as f64);
-        let (lg, la) = (loss.g as f32, loss.a as f32);
-        let lg2 = (lg * (1.0 - la)).powi(2);
+        let loss = LossCoefs::design(t60_lo, t60_hi, p.loss_corner_hz as f64, f1 as f64, fs as f64);
         // Point dashpots: a mode decays at 2 r f1 sin^2 (r = resistance / wave impedance).
         let palm_frac = (v.palm_pos_m / len).clamp(0.0, 1.0);
         let palm_rate = 2.0 * palm_resistance(v.palm) * f1;
@@ -387,7 +386,7 @@ impl ModalBank {
             let w = 2.0 * PI * f / fs;
             let (sw, cw) = w.sin_cos();
             // The waveguide's loss per loop pass at this frequency, f1 passes per second.
-            let h2 = lg2 / (1.0 - 2.0 * la * cw + la * la);
+            let h2 = loss.power(cw as f64) as f32;
             let mut rate = -0.5 * h2.max(1e-30).ln() * f1;
             rate += palm_rate * palm_phi[k] * palm_phi[k];
             rate += touch_rate * touch_phi[k] * touch_phi[k];
@@ -436,6 +435,7 @@ impl StringBank for ModalBank {
                 b_open: d.inharmonicity,
                 t60_low: d.t60_low_s,
                 t60_high: d.t60_high_s,
+                loss_corner_hz: d.loss_corner_hz,
                 intonation_cents: d.intonation_cents,
             };
         }
@@ -516,6 +516,7 @@ impl StringBank for ModalBank {
         let c = contact(e);
         let u0 = (e.position_m / len).clamp(0.02, 0.98);
         let w = c.width_m / len;
+        let h = pluck_rounding(&c, self.wave_speed_mps(s), len, u0, 0.0, 1.0);
         let v = &mut self.voices[s];
         v.slap_frac = if c.strike { u0 } else { 0.0 };
         v.slap_left = if c.strike { (SLAP_CONTACT_MS * 0.001 * self.fs) as u32 } else { 0 };
@@ -524,9 +525,11 @@ impl StringBank for ModalBank {
         let denom = PI * PI * u0 * (1.0 - u0);
         for k in 0..MAX_MODES {
             let kk = (k + 1) as f32;
-            // The rounded contact: a box average over its width.
-            let x = 0.5 * PI * kk * w;
-            let smooth = if x > 1e-4 { x.sin() / x } else { 1.0 };
+            // A strike's contact: a box average over its width. A pluck's apex: the triangle
+            // kernel of the contact and the release (sinc squared), as in the waveguide.
+            let sinc = |x: f32| if x > 1e-4 { x.sin() / x } else { 1.0 };
+            let smooth =
+                if c.strike { sinc(0.5 * PI * kk * w) } else { sinc(0.5 * PI * kk * h).powi(2) };
             if c.strike {
                 // A velocity impulse at u0: displacement amplitude 2 A sin(k pi u0) / (k pi),
                 // starting from zero (sin phase).

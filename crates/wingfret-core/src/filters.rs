@@ -4,79 +4,150 @@
 
 use std::f64::consts::PI;
 
-/// Frequency at which the "high" decay time of a string is specified.
-pub const LOSS_REF_HIGH_HZ: f64 = 2000.0;
+/// Default frequency around which a string's decay changes from its low to its high decay time.
+pub const LOSS_CORNER_HZ: f64 = 1000.0;
 
-/// One-pole lowpass with DC gain `g`: `H(z) = g(1-a) / (1 - a z^-1)`, `0 <= a < 1`, `0 <= g <= 1`.
-/// Gain never exceeds `g`, so the loop stays passive.
+/// First-order shelf with DC gain `g` falling to `g_hi` at high frequencies:
+/// `H(z) = k (1 - q z^-1) / (1 - p z^-1)`, `-1 < q <= p < 1`, `p >= 0`.
+///
+/// A real string loses its low partials slowly, loses more as the frequency rises, and the
+/// rate levels off above about 1 to 2 kHz: measured guitars keep partials at 3 to 6 kHz for
+/// seconds. A one-pole lowpass keeps falling and would kill them within a fraction of a second.
+/// The magnitude falls monotonically from `g` to `g_hi`, so the loop stays passive (`g <= 1`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LossFilter {
     b0: f32,
+    b1: f32,
     a1: f32,
+    x1: f32,
     y1: f32,
 }
 
 /// Coefficients for a [`LossFilter`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LossCoefs {
+    /// DC gain per loop pass.
     pub g: f64,
-    pub a: f64,
+    pub k: f64,
+    pub q: f64,
+    pub p: f64,
 }
 
-/// Largest loss-filter pole (phase delay at low frequencies up to about 9 samples).
-pub const LOSS_POLE_MAX: f64 = 0.9;
+/// Largest loss-filter pole (numerical safety).
+pub const LOSS_POLE_MAX: f64 = 0.9999;
+
+/// Largest delay of the loss filter at low frequencies, samples. The loop is shortened by it to
+/// stay in tune, and a heavy mute (a deep shelf) would otherwise move the read point by hundreds
+/// of samples within a few milliseconds (a click). A light shelf, as on a ringing string, has a
+/// small delay even with its pole near 1, so the corner holds at any sample rate.
+pub const LOSS_DELAY_MAX: f64 = 9.0;
 
 impl LossCoefs {
-    /// Loss per loop pass so that low partials decay in `t60_low_s` and partials at
-    /// [`LOSS_REF_HIGH_HZ`] in `t60_high_s`, for a loop at `f1_hz`.
-    pub fn design(t60_low_s: f64, t60_high_s: f64, f1_hz: f64, fs: f64) -> Self {
+    /// Loss per loop pass so that low partials decay in `t60_low_s`, the highest partials in
+    /// `t60_high_s`, with the decay rate halfway between the two at `corner_hz`, for a loop at
+    /// `f1_hz`.
+    pub fn design(t60_low_s: f64, t60_high_s: f64, corner_hz: f64, f1_hz: f64, fs: f64) -> Self {
         let g = 10f64.powf(-3.0 / (t60_low_s * f1_hz)).min(1.0);
-        let gh = 10f64.powf(-3.0 / (t60_high_s.min(t60_low_s) * f1_hz)).min(g);
-        let r = (gh / g).clamp(1e-6, 1.0);
-        let w = 2.0 * PI * LOSS_REF_HIGH_HZ.min(0.45 * fs) / fs;
-        let a = if r >= 1.0 - 1e-9 {
-            0.0
-        } else {
-            // Solve |1-a|^2 = r^2 (1 - 2a cos w + a^2) for the root in [0, 1).
-            let r2 = r * r;
-            let p = 1.0 - r2 * w.cos();
-            let q = 1.0 - r2;
-            // Capped: the filter's phase delay at low frequencies is about a / (1 - a) samples,
-            // and the loop is shortened by it to stay in tune. A heavy mute would otherwise
-            // move the read point by hundreds of samples within a few milliseconds (a click).
-            ((p - (p * p - q * q).max(0.0).sqrt()) / q).clamp(0.0, LOSS_POLE_MAX)
-        };
-        Self { g, a }
+        let g_hi = 10f64.powf(-3.0 / (t60_high_s.min(t60_low_s) * f1_hz)).min(g);
+        let rho = (g_hi / g.max(1e-30)).clamp(1e-6, 1.0);
+        if rho >= 1.0 - 1e-9 {
+            return Self { g, k: g, q: 0.0, p: 0.0 };
+        }
+        // Halfway in decay rate is the geometric mean in gain.
+        let target = (g * g_hi).sqrt();
+        let cw = (2.0 * PI * corner_hz.clamp(20.0, 0.45 * fs) / fs).cos();
+        // A pole further up moves the transition down: |H| at the corner falls with p.
+        let (mut lo, mut hi) = (0.0, LOSS_POLE_MAX);
+        let mut c = Self::shelf(g, rho, hi);
+        if c.power(cw) < target * target {
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                c = Self::shelf(g, rho, mid);
+                if c.power(cw) > target * target {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+        }
+        // The low-frequency delay grows with the pole: pull it back if it is too long (the
+        // corner then moves up).
+        if c.dc_delay() > LOSS_DELAY_MAX {
+            let (mut lo, mut hi) = (0.0, c.p);
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                c = Self::shelf(g, rho, mid);
+                if c.dc_delay() > LOSS_DELAY_MAX {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            c = Self::shelf(g, rho, lo);
+        }
+        c
+    }
+
+    /// Phase delay at DC, samples.
+    pub fn dc_delay(&self) -> f64 {
+        self.p / (1.0 - self.p) - self.q / (1.0 - self.q)
+    }
+
+    /// The shelf from `g` to `g * rho` with its pole at `p`.
+    fn shelf(g: f64, rho: f64, p: f64) -> Self {
+        // H(-1) / H(1) = rho: (1 + q) / (1 - q) = rho (1 + p) / (1 - p).
+        let m = rho * (1.0 + p) / (1.0 - p);
+        let q = (m - 1.0) / (m + 1.0);
+        Self { g, k: g * (1.0 - p) / (1.0 - q), q, p }
+    }
+
+    /// Squared magnitude at a frequency with `cos(w) = cw`.
+    pub fn power(&self, cw: f64) -> f64 {
+        let (q, p) = (self.q, self.p);
+        self.k * self.k * (1.0 - 2.0 * q * cw + q * q) / (1.0 - 2.0 * p * cw + p * p)
     }
 
     /// Phase delay in samples at normalised frequency `w` (radians/sample).
     pub fn phase_delay(&self, w: f64) -> f64 {
-        (self.a * w.sin()).atan2(1.0 - self.a * w.cos()) / w
+        let (s, c) = w.sin_cos();
+        ((self.p * s).atan2(1.0 - self.p * c) - (self.q * s).atan2(1.0 - self.q * c)) / w
     }
 
     /// Magnitude at `w`.
     pub fn magnitude(&self, w: f64) -> f64 {
-        let re = 1.0 - self.a * w.cos();
-        let im = self.a * w.sin();
-        self.g * (1.0 - self.a) / (re * re + im * im).sqrt()
+        self.power(w.cos()).sqrt()
     }
 }
 
 impl LossFilter {
     pub fn set(&mut self, c: LossCoefs) {
-        self.b0 = (c.g * (1.0 - c.a)) as f32;
-        self.a1 = c.a as f32;
+        self.b0 = c.k as f32;
+        self.b1 = (-c.k * c.q) as f32;
+        self.a1 = c.p as f32;
     }
 
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
-        let y = self.b0 * x + self.a1 * self.y1;
+        let y = self.b0 * x + self.b1 * self.x1 + self.a1 * self.y1;
+        self.x1 = x;
         self.y1 = y;
         y
     }
 
     pub fn reset(&mut self) {
+        self.x1 = 0.0;
         self.y1 = 0.0;
+    }
+
+    /// The same filter at rest.
+    pub fn zeroed(&self) -> Self {
+        Self { x1: 0.0, y1: 0.0, ..*self }
+    }
+
+    /// Adds another run's state (the filter is linear: the response to a sum of inputs).
+    pub fn add_state(&mut self, other: &Self) {
+        self.x1 += other.x1;
+        self.y1 += other.y1;
     }
 }
 
@@ -138,6 +209,28 @@ impl Dispersion {
     pub fn reset(&mut self) {
         self.x1 = [0.0; MAX_ALLPASS];
         self.y1 = [0.0; MAX_ALLPASS];
+    }
+
+    /// The same filter at rest, with the coefficient it is heading for (no ramp).
+    pub fn zeroed(&self) -> Self {
+        let a = if self.a_left > 0 { self.a_target } else { self.a };
+        Self { a, a_target: a, a_left: 0, x1: [0.0; MAX_ALLPASS], y1: [0.0; MAX_ALLPASS], ..*self }
+    }
+
+    /// Jumps to the coefficient a ramp is heading for (safe on a silent string).
+    pub fn finish_ramp(&mut self) {
+        if self.a_left > 0 {
+            self.a = self.a_target;
+            self.a_left = 0;
+        }
+    }
+
+    /// Adds another run's state (the filter is linear: the response to a sum of inputs).
+    pub fn add_state(&mut self, other: &Self) {
+        for i in 0..self.stages.min(other.stages) {
+            self.x1[i] += other.x1[i];
+            self.y1[i] += other.y1[i];
+        }
     }
 }
 
@@ -405,14 +498,43 @@ mod tests {
     #[test]
     fn loss_filter_is_passive_and_hits_targets() {
         let fs = 48000.0;
-        let c = LossCoefs::design(8.0, 1.0, 110.0, fs);
-        for i in 1..500 {
-            let w = PI * i as f64 / 500.0;
-            assert!(c.magnitude(w) <= c.g + 1e-12);
+        for (lo, hi, corner, f1) in
+            [(8.0, 1.0, 1000.0, 110.0), (12.0, 3.0, 800.0, 82.4), (6.0, 2.0, 1500.0, 660.0)]
+        {
+            let c = LossCoefs::design(lo, hi, corner, f1, fs);
+            let mut last = f64::MAX;
+            for i in 1..500 {
+                let w = PI * i as f64 / 500.0;
+                let m = c.magnitude(w);
+                assert!(
+                    m <= c.g + 1e-12 && m <= last + 1e-12,
+                    "not passive or not monotonic at {w}"
+                );
+                last = m;
+            }
+            let gain = |t60: f64| 10f64.powf(-3.0 / (t60 * f1));
+            assert!((c.magnitude(1e-6) - gain(lo)).abs() < 1e-9);
+            assert!((c.magnitude(PI) - gain(hi)).abs() < 1e-9);
+            let wc = 2.0 * PI * corner / fs;
+            let mid = (gain(lo) * gain(hi)).sqrt();
+            assert!((c.magnitude(wc) / mid - 1.0).abs() < 1e-6, "{} vs {mid}", c.magnitude(wc));
+            assert!(c.phase_delay(2.0 * PI * f1 / fs) >= 0.0);
         }
-        let wh = 2.0 * PI * LOSS_REF_HIGH_HZ / fs;
-        let gh = 10f64.powf(-3.0 / (1.0 * 110.0));
-        assert!((c.magnitude(wh) - gh).abs() < 1e-6, "{} vs {gh}", c.magnitude(wh));
+    }
+
+    #[test]
+    fn loss_corner_holds_at_any_rate_and_mutes_keep_a_short_delay() {
+        for fs in [44_100.0, 96_000.0, 192_000.0] {
+            let c = LossCoefs::design(8.0, 3.0, 800.0, 82.4, fs);
+            let gain = |t60: f64| 10f64.powf(-3.0 / (t60 * 82.4));
+            let mid = (gain(8.0) * gain(3.0)).sqrt();
+            let m = c.magnitude(2.0 * PI * 800.0 / fs);
+            assert!((m / mid - 1.0).abs() < 1e-6, "{fs}: {m} vs {mid}");
+        }
+        // A full mute: low partials in 8 s, the rest in 20 ms.
+        let c = LossCoefs::design(8.0, 0.02, 1000.0, 82.4, 192_000.0);
+        assert!(c.dc_delay() <= LOSS_DELAY_MAX + 1e-9, "{}", c.dc_delay());
+        assert!(c.magnitude(PI) <= c.g);
     }
 
     #[test]

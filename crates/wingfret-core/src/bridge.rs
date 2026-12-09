@@ -76,6 +76,8 @@ pub struct Bridge {
     z_total: f32,
     /// Previous `outgoing - incoming` per string, for the force derivative.
     prev_diff: [f32; MAX_STRINGS],
+    /// String was just plucked: its next difference is the new reference (see `string_excited`).
+    fresh: [bool; MAX_STRINGS],
     /// Bridge displacement of the last sample (mm).
     y_b: f32,
 }
@@ -89,6 +91,7 @@ impl Default for Bridge {
             z: [1.0; MAX_STRINGS],
             z_total: 0.0,
             prev_diff: [0.0; MAX_STRINGS],
+            fresh: [false; MAX_STRINGS],
             y_b: 0.0,
         }
     }
@@ -163,6 +166,10 @@ impl Bridge {
             // A fading old note (held against a rigid bridge) still pushes on the saddle: without it
             // the force would jump when a sounding string is played again (a click in the piezo).
             let diff = outgoing[s] - incoming[s] + tails[s];
+            if self.fresh[s] {
+                self.fresh[s] = false;
+                self.prev_diff[s] = diff;
+            }
             force += self.z[s] * (diff - self.prev_diff[s]);
             self.prev_diff[s] = diff;
         }
@@ -212,8 +219,19 @@ impl Bridge {
         !self.y_b.is_finite() || self.modes[..self.count].iter().any(|m| !m.s1.is_finite())
     }
 
+    /// A pluck sets the string's shape at once, and with it the bent string's static load on the
+    /// saddle. A real pick bends the string over a moment before letting go, so the saddle
+    /// never sees that load as a jump: the next sample becomes the reference (the magnetic
+    /// pickups do the same, `PickupStage::string_excited`).
+    pub fn string_excited(&mut self, s: usize) {
+        if s < MAX_STRINGS {
+            self.fresh[s] = true;
+        }
+    }
+
     pub fn reset(&mut self) {
         self.prev_diff = [0.0; MAX_STRINGS];
+        self.fresh = [false; MAX_STRINGS];
         self.y_b = 0.0;
         for m in self.modes.iter_mut() {
             m.s1 = 0.0;

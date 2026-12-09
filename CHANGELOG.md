@@ -14,9 +14,17 @@ glibc 2.35 or newer).
 - Fretless switch for any instrument: the fingertip stops the string (softer, faster-dying highs),
   slides glide instead of stepping over frets, the board is drawn without frets. Factory preset
   "Vesper Fretless".
-- Two string models: Waveguide (default; bright, light on CPU, bridge coupling and sympathetic
-  ringing) and Modal (smoother and darker, every partial tuned and damped exactly, about four times
-  the CPU).
+- Two string models: Waveguide (default; light on CPU, bridge coupling and sympathetic ringing) and
+  Modal (every partial tuned and damped exactly, about four times the CPU). They agree in level,
+  decay and brightness within about 2 dB.
+- String decay measured against sampled instruments (Ample Sound DIs: Guitar VC, Metal Eclipse,
+  Metal Hellrazer, Metal R, Bass P): the low partials sustain for 10 to 15 s, the decay rate rises
+  to about 1 kHz and levels off, so partials at 3 to 6 kHz ring for about 3 s. Instrument files give
+  `t60_low_s`, `t60_high_s` (the highest partials) and `loss_corner_hz` per string.
+- Tone matched to the same references: a pick or fingertip takes a moment to let go of the string
+  (0.2 to 0.6 ms for a pick, 0.9 ms for a finger, rounding the pluck in both string models), and the
+  pickups' resonances are those of pickups loaded by a cable (2 to 3.4 kHz on the guitars, about
+  1.5 kHz on the Tawny). The Vesper is darker than an active bass.
 - Magnetic pickups (single coils and humbuckers, selector), an under-saddle piezo with its own output
   and a Piezo Mix, fret buzz, finger noise and string squeak.
 - Every instrument plays at the same DI level.
@@ -40,18 +48,17 @@ glibc 2.35 or newer).
 - The instrument drawn to scale (wing bodies, feather headstocks), showing what is played where;
   left-handed view; every parameter in tabs.
 
-### Known issues
-- **Waveguide attack burst on stiff strings** (basses most, natural harmonics too): every pass of the
-  pluck past the pickup carries a short 3 kHz burst, so notes peak 6 to 11 dB higher than in the
-  Modal model at the same loudness (crest about 18 to 25 dB instead of 13 to 16). Two causes, both
-  measured: the dispersion allpass (8 first-order stages, at most 10% of the loop, fitted up to the
-  20th partial) bunches the upper partials instead of spreading them as a stiff string does; and a
-  pluck leaves the loop filters empty, so the first pass also enters them as a step. It is part of
-  why the Waveguide sounds brighter than the Modal model on basses. Use the Modal model, or a
-  limiter, where the peaks matter. Planned: a better dispersion design and filter states loaded with
-  the pluck.
-
-### Fixed during development (from the code audit and the genre demos)
+### Fixed during development (from the code audit, the genre demos and the sampled references)
+- Highs died within half a second (a one-pole loss filter keeps cutting harder with frequency);
+  basses and guitars sounded plinky, then dull.
+- The Waveguide rang up to 13 dB brighter than the Modal model, for the whole note: a pluck left
+  the loop filters at rest, so the wave stepped into them, and a step excites every partial.
+- Pinch harmonics clicked (up to 14 dB above a note's peak) and came out weak: the touching thumb
+  pulled the bent string straight, in one sample. The finger of a harmonic or a pinch is now on the
+  string as the pick lets go, and dampers resist motion only.
+- Slaps and pops peaked about 18 dB above a finger note, into the limiter; now about 12 dB.
+- A note played on a quiet string at a new fret could ring with a fizz: the stiffness filter was
+  still gliding to the new fret's setting when the pluck loaded it.
 - The Tawny played 3.8 dB under the other instruments.
 - Hammer-ons, pull-offs and replayed strings clicked through the piezo (waveguide).
 - With lookahead, a chord change strummed the held chord again; Pattern mode strummed a chord one
