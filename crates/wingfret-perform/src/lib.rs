@@ -12,7 +12,7 @@ pub mod performer;
 pub mod scheduler;
 pub mod strum;
 
-pub use engine::{Engine, EngineSettings, PickupRoles};
+pub use engine::{Engine, EngineSettings, PickupRoles, Plucking};
 pub use event::{
     Articulation, EventBuf, InputEvent, InputMode, LegatoKind, NotePriority, OutOfRange,
     PerformanceEvent, PluckKind, ReleaseMode, WheelMode,

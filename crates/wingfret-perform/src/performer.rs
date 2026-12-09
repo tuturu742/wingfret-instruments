@@ -732,6 +732,10 @@ impl Performer {
             _ if ghost => PluckKind::Ghost,
             Articulation::Pinch => PluckKind::Pinch,
             Articulation::Tap => PluckKind::Tap,
+            Articulation::Pop => PluckKind::Pop,
+            // Thumb on the lower half of the strings, popped fingers on the upper half.
+            Articulation::Slap if p.string >= self.n / 2 => PluckKind::Slap,
+            Articulation::Slap => PluckKind::Pop,
             _ => PluckKind::Pick,
         };
         self.pluck_kind(p, note, velocity, kind, out);

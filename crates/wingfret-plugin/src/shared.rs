@@ -3,7 +3,9 @@
 //! Plain atomics, written once per block by the audio thread and read by the GUI. Values may be
 //! from different blocks for a moment; the view is redrawn on the next change.
 
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use wingfret_instrument::InstrumentDef;
 use wingfret_instrument::MAX_STRINGS;
 use wingfret_perform::{Articulation, FingeringView};
 
@@ -19,6 +21,10 @@ pub struct Shared {
     palm: AtomicU32,
     dropped: AtomicU32,
     out_of_range: AtomicU32,
+    /// The instrument being played, for the view. Written off the audio thread when the
+    /// instrument changes; `instrument_gen` counts the changes.
+    instrument: RwLock<Option<InstrumentDef>>,
+    instrument_gen: AtomicU32,
 }
 
 impl Default for Shared {
@@ -32,6 +38,8 @@ impl Default for Shared {
             palm: AtomicU32::new(0),
             dropped: AtomicU32::new(0),
             out_of_range: AtomicU32::new(0),
+            instrument: RwLock::new(None),
+            instrument_gen: AtomicU32::new(0),
         }
     }
 }
@@ -50,6 +58,24 @@ pub struct Snapshot {
 }
 
 impl Shared {
+    /// Not on the audio thread: the instrument changed.
+    pub fn set_instrument(&self, def: &InstrumentDef) {
+        if let Ok(mut i) = self.instrument.write() {
+            *i = Some(def.clone());
+        }
+        self.instrument_gen.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// GUI: the instrument, if it changed since generation `seen`.
+    pub fn instrument_since(&self, seen: u32) -> Option<(u32, InstrumentDef)> {
+        let g = self.instrument_gen.load(Ordering::Acquire);
+        if g == seen {
+            return None;
+        }
+        let i = self.instrument.read().ok()?;
+        i.clone().map(|d| (g, d))
+    }
+
     /// Audio thread: publish the current fingering. Real-time safe.
     pub fn publish(&self, v: &FingeringView, dropped: u32, out_of_range: u32) {
         let mut held = 0u32;

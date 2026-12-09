@@ -29,6 +29,8 @@ use wingfret_instrument::{InstrumentDef, MAX_STRINGS};
 
 /// Samples between loop-filter coefficient updates.
 const CHUNK: usize = 32;
+/// Time for damping changes (release mutes, idle mutes) to take full effect.
+const DAMP_RAMP_MS: f32 = 15.0;
 /// Peak pluck displacement at velocity 1, millimetres.
 const PLUCK_MM: f32 = 2.5;
 /// A string whose displacement exceeds this (mm) has gone unstable and is reset.
@@ -49,6 +51,13 @@ const TAIL_MIN_MS: f32 = 1.0e-8;
 const NEXT_FRET_FRAC: f32 = 0.0561;
 /// Clearance at the next fret relative to the static action there, with the buzz control at 0.
 const BUZZ_CLEARANCE_MAX: f32 = 4.5;
+/// Clearance under a slapped or popped string where it was struck, relative to the static
+/// height of the string above the frets there: below 1 because the strike drives the string
+/// into the frets.
+const SLAP_CLEARANCE: f32 = 0.6;
+/// How long after a slap or pop the string can hit the frets (the clank is in the attack; after
+/// it the string rings clear of them).
+const SLAP_CONTACT_MS: f32 = 40.0;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Ramp {
@@ -107,7 +116,18 @@ struct Voice {
     bend: Ramp,
     termination: Termination,
     stop_stepped: bool,
+    /// Slap or pop: the string hits the frets where it was struck (fraction of the vibrating
+    /// length from the bridge) until the next pluck; 0 = off.
+    slap_frac: f32,
+    /// Samples left in which the slapped string can still hit the frets.
+    slap_left: u32,
     damping: f32,
+    /// Damping in effect: follows `target_damping()` over [`DAMP_RAMP_MS`] so the loss
+    /// filter's phase (and with it the read point) never jumps on a loud string.
+    damping_cur: f32,
+    /// Samples since the damping ramp started; it steps every [`CHUNK`] samples from the change
+    /// (not from the block start), so playback is the same however the host splits blocks.
+    ramp_ctr: u32,
     base_damping: f32,
     palm: f32,
     palm_pos_m: f32,
@@ -178,8 +198,12 @@ impl Voice {
             stop: Ramp::default(),
             bend: Ramp::default(),
             termination: Termination::Open,
+            slap_frac: 0.0,
+            slap_left: 0,
             stop_stepped: false,
             damping: 0.0,
+            damping_cur: 0.0,
+            ramp_ctr: 0,
             base_damping: 0.0,
             palm: 0.0,
             palm_pos_m: 0.015,
@@ -219,9 +243,13 @@ impl Voice {
         self.tail.line.clear();
     }
 
-    fn damping_amount(&self) -> f32 {
+    fn target_damping(&self) -> f32 {
         let idle = if self.idle_muted { IDLE_MUTE_AMOUNT } else { 0.0 };
         self.damping.max(idle).max(self.base_damping)
+    }
+
+    fn damping_amount(&self) -> f32 {
+        self.damping_cur
     }
 }
 
@@ -324,8 +352,10 @@ impl WaveguideBank {
         let mut rate_lo = 1.0 / p.t60_low as f64 + amount * amount * 20.0;
         let mut rate_hi = 1.0 / p.t60_high as f64 + amount * 60.0;
         if v.termination == Termination::Finger {
-            rate_lo += 0.5;
-            rate_hi += 6.0;
+            // The fingertip is a soft, slightly lossy stop: highs fade sooner, the fundamental
+            // still sustains (a fretless bass keeps most of its sustain).
+            rate_lo += 0.04;
+            rate_hi += 0.9;
         }
         let palm = v.palm as f64;
         rate_lo += palm * 1.5;
@@ -497,6 +527,7 @@ impl StringBank for WaveguideBank {
             v.bend.set(0.0, 0);
             v.termination = Termination::Open;
             v.damping = 0.0;
+            v.damping_cur = 0.0;
             v.palm = 0.0;
             v.palm_alpha = 1.0;
             v.idle_muted = false;
@@ -549,7 +580,16 @@ impl StringBank for WaveguideBank {
             return;
         }
         let vel = e.velocity.clamp(0.0, 1.0);
-        // Release damping is lifted when the string is played again.
+        // Release damping is lifted when the string is played again, at once: a new note
+        // starts from a retaken, quiet string.
+        let v = &mut self.voices[s];
+        v.damping_cur = {
+            let old = v.damping;
+            v.damping = 0.0;
+            let t = v.target_damping();
+            v.damping = old;
+            t
+        };
         if self.voices[s].damping > 0.0 {
             self.voices[s].damping = 0.0;
             self.voices[s].dirty = true;
@@ -559,21 +599,47 @@ impl StringBank for WaveguideBank {
         let width_m = match e.kind {
             ExcitationKind::Pick { stiffness } => 0.003 + 0.004 * (1.0 - stiffness.clamp(0.0, 1.0)),
             ExcitationKind::Finger => 0.012,
-            ExcitationKind::Thumb => 0.02,
-            ExcitationKind::Pop => 0.004,
+            // A slap hits with the bony side of the thumb.
+            ExcitationKind::Thumb => 0.006,
+            ExcitationKind::Pop => 0.003,
             ExcitationKind::Tap | ExcitationKind::Hammer => 0.006,
         } * (1.3 - 0.6 * vel);
         let u0 = (e.position_m / len).clamp(0.02, 0.98);
         let k = width_m / len;
-        let amp = PLUCK_MM * vel;
+        // The thumb drives the string toward the board; a pop pulls it well away from it.
+        let amp = PLUCK_MM
+            * vel
+            * match e.kind {
+                ExcitationKind::Thumb => -2.6,
+                ExcitationKind::Pop => -2.6,
+                _ => 1.0,
+            };
+        let slap = matches!(e.kind, ExcitationKind::Thumb | ExcitationKind::Pop);
+        self.voices[s].slap_frac = if slap { u0 } else { 0.0 };
+        self.voices[s].slap_left =
+            if slap { (SLAP_CONTACT_MS * 0.001 * self.fs) as u32 } else { 0 };
         let shape = |u: f32| amp * smin(u / u0, (1.0 - u) / (1.0 - u0), k).max(0.0);
+        // A strike (the slapping thumb, a popped string snapping back) gives the string velocity, not displacement: the two
+        // travelling waves are +-1/2 of the integral of the velocity profile, a smoothed step at
+        // the strike point (made zero-mean; any constant cancels at the fixed ends). Its
+        // harmonics fall at 6 dB/octave instead of a pluck's 12: the slap's brightness.
+        // A pop is heard as its snap: the released string slamming into the frets, modelled as
+        // the same kind of strike, narrower (the string, not the thumb).
+        let strike = matches!(e.kind, ExcitationKind::Thumb | ExcitationKind::Pop);
+        let step = |u: f32| amp * (0.5 * (1.0 + ((u - u0) / k.max(1e-4)).tanh()) - (1.0 - u0));
         let v = &mut self.voices[s];
         let map = LoopMap::new(n_line, v.filt_delay);
         let last = n_line.ceil() as usize + 1;
         for cell in 1..=last {
             let (u, right) = map.position_of(cell);
             if u <= 1.0 {
-                v.line.add(cell, if right { 0.5 } else { -0.5 } * shape(u));
+                // Stored second-half cells are the negated left-going wave.
+                let x = if strike {
+                    0.5 * step(u)
+                } else {
+                    (if right { 0.5 } else { -0.5 }) * shape(u)
+                };
+                v.line.add(cell, x);
             }
         }
         self.silent = false;
@@ -711,6 +777,7 @@ impl StringBank for WaveguideBank {
             for v in self.voices.iter_mut().take(n) {
                 v.stop.snap();
                 v.bend.snap();
+                v.damping_cur = v.target_damping();
                 v.dirty = true;
             }
             out.clear(n, ntaps);
@@ -723,7 +790,9 @@ impl StringBank for WaveguideBank {
         let mut incoming = [0.0f32; MAX_STRINGS];
         let mut outgoing = [0.0f32; MAX_STRINGS];
         let mut noise_cells = [[(0usize, 0usize); NOISE_VOICES]; MAX_STRINGS];
-        let mut buzz_cells = [(0usize, 0usize, f32::INFINITY); MAX_STRINGS];
+        // Collision point per string: cells, clearance (mm) and how hard the fret pushes back
+        // (0.5 = the string stops at the fret, 1 = it bounces off).
+        let mut buzz_cells = [(0usize, 0usize, f32::INFINITY, 0.5f32); MAX_STRINGS];
         let max_loop = self.max_loop();
         let fs = self.fs;
         let mut any_tail = false;
@@ -750,16 +819,43 @@ impl StringBank for WaveguideBank {
                     }
                     // Collision with the next fret toward the bridge (fretted strings only).
                     buzz_cells[s].2 = f32::INFINITY;
-                    if v.termination == Termination::HardFret && v.palm_alpha >= 1.0 {
+                    if v.slap_left > 0 && v.palm_alpha >= 1.0 {
+                        let (r, l) = map.cells_of(v.slap_frac);
+                        let (kr, kl) = ((1.0 + r).round() as usize, (1.0 + l).round() as usize);
+                        if kr != kl {
+                            // The string rises from the stop toward the bridge saddle.
+                            let clear = SLAP_CLEARANCE * self.action_mm * 2.0 * (1.0 - v.slap_frac);
+                            buzz_cells[s] = (kr, kl, clear, 1.0);
+                        }
+                    } else if v.termination == Termination::HardFret && v.palm_alpha >= 1.0 {
                         let (r, l) = map.cells_of(1.0 - NEXT_FRET_FRAC);
                         let (kr, kl) = ((1.0 + r).round() as usize, (1.0 + l).round() as usize);
                         if kr != kl {
                             // Height above the next fret grows with the action; the string also
                             // moves mostly along the board, so only part of it reaches the fret.
                             let clear = self.buzz_clearance * self.action_mm * 2.0 * NEXT_FRET_FRAC;
-                            buzz_cells[s] = (kr, kl, clear);
+                            buzz_cells[s] = (kr, kl, clear, 0.5);
                         }
                     }
+                }
+            }
+
+            for s in 0..n {
+                let v = &mut self.voices[s];
+                let target = v.target_damping();
+                if v.damping_cur != target {
+                    if v.ramp_ctr.is_multiple_of(CHUNK as u32) {
+                        let step = CHUNK as f32 / (DAMP_RAMP_MS * 0.001 * fs);
+                        v.damping_cur = if (target - v.damping_cur).abs() <= step {
+                            target
+                        } else {
+                            v.damping_cur + step.copysign(target - v.damping_cur)
+                        };
+                        self.update_coefs(s);
+                    }
+                    self.voices[s].ramp_ctr += 1;
+                } else {
+                    v.ramp_ctr = 0;
                 }
             }
 
@@ -806,16 +902,10 @@ impl StringBank for WaveguideBank {
                         v.line.add(kl, -0.5 * x);
                     }
                 }
-                let (kr, kl, clear) = buzz_cells[s];
+                v.slap_left = v.slap_left.saturating_sub(1);
+                let (kr, kl, clear, bounce) = buzz_cells[s];
                 if clear.is_finite() {
-                    let y = v.line.get(kr) - v.line.get(kl);
-                    if y < -clear {
-                        // The fret stops the string: move both waves so the displacement is at
-                        // the fret.
-                        let d = 0.5 * (-clear - y);
-                        v.line.add(kr, d);
-                        v.line.add(kl, -d);
-                    }
+                    fret_contact(&mut v.line, kr, kl, clear, bounce);
                 }
                 let mut tail_y = [0.0f32; MAX_TAPS];
                 if any_tail && v.tail.left > 0 {
@@ -878,6 +968,20 @@ impl StringBank for WaveguideBank {
 
     fn is_silent(&self) -> bool {
         self.silent && !self.pending
+    }
+}
+
+/// The string meets a fret under cells `kr` (right-going wave) and `kl` (stored negated
+/// left-going wave): it stops there (`bounce` 0.5: the displacement is put at the fret) or is
+/// thrown back (1: mirrored). Passive for `bounce` in 0..=1: the two cells' energy changes by
+/// `2 b p (-clear - (1 - b) p) <= 0`, p being how far the string went past the fret.
+#[inline]
+fn fret_contact(line: &mut DelayLine, kr: usize, kl: usize, clear: f32, bounce: f32) {
+    let y = line.get(kr) - line.get(kl);
+    if y < -clear {
+        let d = bounce.clamp(0.0, 1.0) * (-clear - y);
+        line.add(kr, d);
+        line.add(kl, -d);
     }
 }
 
@@ -975,6 +1079,63 @@ mod tests {
             last = e;
         }
         assert_eq!((0..6).map(|s| b.resets(s)).sum::<u32>(), 0);
+    }
+
+    /// Slaps and pops bounce off the frets: the contact only ever takes energy away.
+    #[test]
+    fn fret_contact_never_adds_energy() {
+        let mut rng = crate::noise::Rng::new(7);
+        let mut line = DelayLine::new(16);
+        for _ in 0..100_000 {
+            let (r, l) = (3.0 * rng.bipolar(), 3.0 * rng.bipolar());
+            line.set(2, r);
+            line.set(9, l);
+            let clear = 0.01 + rng.bipolar().abs();
+            let bounce = if rng.bipolar() > 0.0 { 1.0 } else { 0.5 };
+            let before = r * r + l * l;
+            fret_contact(&mut line, 2, 9, clear, bounce);
+            let after = line.get(2).powi(2) + line.get(9).powi(2);
+            assert!(after <= before + 1e-5, "{before} -> {after}");
+            assert!(line.get(2) - line.get(9) >= -clear - 1e-5 || bounce < 1.0);
+        }
+    }
+
+    /// Hard slaps and pops on every string of a bass with a moving bridge stay stable.
+    #[test]
+    fn slaps_and_pops_stay_stable() {
+        let text = include_str!("../../../instruments/tawny.toml");
+        let mut inst = wingfret_instrument::parse(text).unwrap().def;
+        inst.bridge.admittance = 0.2;
+        let mut b = WaveguideBank::new();
+        let caps = Capacity::standard(256);
+        b.prepare(48_000.0, &caps);
+        b.set_instrument(&inst);
+        let mut out = BankOutput::new(&caps);
+        let taps = Taps::single(0.1);
+        for round in 0..4 {
+            for s in 0..4 {
+                b.set_stop(s, Stop::fret((s + round) as f32), Glide::INSTANT);
+                let kind = if s < 2 { ExcitationKind::Pop } else { ExcitationKind::Thumb };
+                b.excite(s, &Excitation { position_m: 0.25, velocity: 1.0, kind, contact_ms: 0.5 });
+            }
+            // Past the contact window, energy per 0.25 s only falls.
+            b.process(&taps, &mut out, 256);
+            for _ in 0..8 {
+                b.process(&taps, &mut out, 256);
+            }
+            let mut last = f64::MAX;
+            for _ in 0..6 {
+                let mut e = 0.0;
+                for _ in 0..47 {
+                    b.process(&taps, &mut out, 256);
+                    e += total_energy(&b);
+                }
+                assert!(e.is_finite());
+                assert!(e <= last * 1.0001, "energy grew: {e} after {last}");
+                last = e;
+            }
+        }
+        assert_eq!((0..4).map(|s| b.resets(s)).sum::<u32>(), 0);
     }
 
     #[test]

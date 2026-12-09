@@ -151,8 +151,8 @@ fn guitar_voicing_plays_a_real_chord_shape_with_muted_strings() {
 #[test]
 fn chuck_strikes_muted_strings_and_dies_quickly() {
     let mut e = engine(|_| {});
-    // Stroke keys follow the eight articulation keyswitches: 32 down, 33 up, 34 chuck, 35 mute.
-    e.queue(0, on(34, 0.9));
+    // Stroke keys follow the ten articulation keyswitches: 34 down, 35 up, 36 chuck, 37 mute.
+    e.queue(0, on(36, 0.9));
     let x = render_in_blocks(&mut e, 9600, 256);
     let log: Vec<_> = e.pluck_log().collect();
     assert_eq!(log.len(), 6);

@@ -1,0 +1,48 @@
+# Noctule (9-string, multiscale): all nine open strings rolled from C#1 up.
+instrument = "../../instruments/noctule.toml"
+duration_s = 5.0
+[[events]]
+t = 0.0
+note = "C#1"
+len = 3.5
+velocity = 0.8
+[[events]]
+t = 0.12
+note = "F#1"
+len = 3.38
+velocity = 0.8
+[[events]]
+t = 0.24
+note = "B1"
+len = 3.26
+velocity = 0.8
+[[events]]
+t = 0.36
+note = "E2"
+len = 3.14
+velocity = 0.8
+[[events]]
+t = 0.48
+note = "A2"
+len = 3.02
+velocity = 0.8
+[[events]]
+t = 0.6
+note = "D3"
+len = 2.9
+velocity = 0.8
+[[events]]
+t = 0.72
+note = "G3"
+len = 2.7800000000000002
+velocity = 0.8
+[[events]]
+t = 0.84
+note = "B3"
+len = 2.66
+velocity = 0.8
+[[events]]
+t = 0.96
+note = "E4"
+len = 2.54
+velocity = 0.8

@@ -1,0 +1,48 @@
+# Vesper (5-string), a line on the low B string, then a held low B.
+instrument = "../../instruments/vesper.toml"
+duration_s = 5.0
+[[events]]
+t = 0.0
+note = "B0"
+len = 0.27
+velocity = 0.85
+[[events]]
+t = 0.3
+note = "B0"
+len = 0.27
+velocity = 0.85
+[[events]]
+t = 0.6
+note = "D1"
+len = 0.27
+velocity = 0.85
+[[events]]
+t = 0.9
+note = "E1"
+len = 0.27
+velocity = 0.85
+[[events]]
+t = 1.2
+note = "B0"
+len = 0.27
+velocity = 0.85
+[[events]]
+t = 1.5
+note = "F#1"
+len = 0.27
+velocity = 0.85
+[[events]]
+t = 1.8
+note = "A1"
+len = 0.27
+velocity = 0.85
+[[events]]
+t = 2.1
+note = "B1"
+len = 0.27
+velocity = 0.85
+[[events]]
+t = 2.4
+note = "B0"
+len = 2.0
+velocity = 0.9

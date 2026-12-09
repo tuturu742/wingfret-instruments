@@ -1,0 +1,119 @@
+# Noctule: 9-string guitar, broad bat-wing body, headless, multiscale.
+# Fanned frets from 25.5" (high E) to 28" (low C#), perpendicular at the 7th fret.
+# C#1 F#1 B1 E2 A2 D3 G3 B3 E4. Angled humbuckers.
+schema_version = 1
+name = "Noctule"
+kind = "guitar"
+body = "noctule"
+fret_count = 24
+neutral_fret = 7.0
+action_mm = 2.0
+
+[[strings]]
+note = 64
+scale_length_m = 0.6480
+gauge_in = 0.01
+tension_n = 72
+inharmonicity = 4.0e-05
+t60_low_s = 5
+t60_high_s = 1.0
+
+[[strings]]
+note = 59
+scale_length_m = 0.6559
+gauge_in = 0.013
+tension_n = 68
+inharmonicity = 6.0e-05
+t60_low_s = 6
+t60_high_s = 1.1
+
+[[strings]]
+note = 55
+scale_length_m = 0.6638
+gauge_in = 0.017
+tension_n = 74
+inharmonicity = 1.2e-04
+t60_low_s = 7
+t60_high_s = 1.2
+
+[[strings]]
+note = 50
+scale_length_m = 0.6716
+gauge_in = 0.026
+tension_n = 84
+wound = true
+inharmonicity = 4.0e-05
+t60_low_s = 8
+t60_high_s = 1.2
+
+[[strings]]
+note = 45
+scale_length_m = 0.6795
+gauge_in = 0.036
+tension_n = 92
+wound = true
+inharmonicity = 5.0e-05
+t60_low_s = 9
+t60_high_s = 1.3
+
+[[strings]]
+note = 40
+scale_length_m = 0.6874
+gauge_in = 0.046
+tension_n = 88
+wound = true
+inharmonicity = 6.0e-05
+t60_low_s = 10
+t60_high_s = 1.4
+
+[[strings]]
+note = 35
+scale_length_m = 0.6952
+gauge_in = 0.062
+tension_n = 86
+wound = true
+inharmonicity = 8.0e-05
+t60_low_s = 11
+t60_high_s = 1.4
+
+[[strings]]
+note = 30
+scale_length_m = 0.7031
+gauge_in = 0.08
+tension_n = 84
+wound = true
+inharmonicity = 1.1e-04
+t60_low_s = 12
+t60_high_s = 1.4
+
+[[strings]]
+note = 25
+scale_length_m = 0.7110
+gauge_in = 0.105
+tension_n = 80
+wound = true
+inharmonicity = 1.6e-04
+t60_low_s = 13
+t60_high_s = 1.3
+
+[[pickups]]
+name = "Bridge"
+kind = "humbucker"
+treble_m = 0.04
+bass_m = 0.058
+coil_spacing_m = 0.018
+aperture_m = 0.01
+resonance_hz = 2900
+resonance_q = 1.5
+output = 1.0
+
+[[pickups]]
+name = "Neck"
+kind = "humbucker"
+treble_m = 0.16
+bass_m = 0.178
+coil_spacing_m = 0.018
+aperture_m = 0.01
+resonance_hz = 3500
+resonance_q = 1.6
+output = 1.2

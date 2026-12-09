@@ -1,0 +1,64 @@
+# Kestrel (7-string): palm-muted low B chugs, then an open B power chord.
+instrument = "../../instruments/kestrel.toml"
+duration_s = 4.0
+[[events]]
+t = 0.0
+keyswitch = "palm_mute"
+[[events]]
+t = 0.0
+note = "B1"
+len = 0.15
+velocity = 0.9
+[[events]]
+t = 0.2
+note = "B1"
+len = 0.15
+velocity = 0.9
+[[events]]
+t = 0.4
+note = "B1"
+len = 0.15
+velocity = 0.9
+[[events]]
+t = 0.6
+note = "B1"
+len = 0.15
+velocity = 0.9
+[[events]]
+t = 0.8
+note = "B1"
+len = 0.15
+velocity = 0.9
+[[events]]
+t = 1.0
+note = "B1"
+len = 0.15
+velocity = 0.9
+[[events]]
+t = 1.2
+note = "B1"
+len = 0.15
+velocity = 0.9
+[[events]]
+t = 1.4
+note = "B1"
+len = 0.15
+velocity = 0.9
+[[events]]
+t = 1.6
+keyswitch = "normal"
+[[events]]
+t = 1.62
+note = "B1"
+len = 1.5
+velocity = 0.9
+[[events]]
+t = 1.62
+note = "F#2"
+len = 1.5
+velocity = 0.9
+[[events]]
+t = 1.62
+note = "B2"
+len = 1.5
+velocity = 0.9
