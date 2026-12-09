@@ -40,6 +40,17 @@ glibc 2.35 or newer).
 - The instrument drawn to scale (wing bodies, feather headstocks), showing what is played where;
   left-handed view; every parameter in tabs.
 
+### Known issues
+- **Waveguide attack burst on stiff strings** (basses most, natural harmonics too): every pass of the
+  pluck past the pickup carries a short 3 kHz burst, so notes peak 6 to 11 dB higher than in the
+  Modal model at the same loudness (crest about 18 to 25 dB instead of 13 to 16). Two causes, both
+  measured: the dispersion allpass (8 first-order stages, at most 10% of the loop, fitted up to the
+  20th partial) bunches the upper partials instead of spreading them as a stiff string does; and a
+  pluck leaves the loop filters empty, so the first pass also enters them as a step. It is part of
+  why the Waveguide sounds brighter than the Modal model on basses. Use the Modal model, or a
+  limiter, where the peaks matter. Planned: a better dispersion design and filter states loaded with
+  the pluck.
+
 ### Fixed before release (from the code audit and the genre demos)
 - The Tawny played 3.8 dB under the other instruments.
 - Hammer-ons, pull-offs and replayed strings clicked through the piezo (waveguide).
