@@ -183,3 +183,121 @@ fn lookahead_centres_strums_and_gathers_late_chord_notes() {
         assert!(w[1].1 < w[0].1, "{log:?}");
     }
 }
+
+fn off(key: u8) -> InputEvent {
+    InputEvent::NoteOff { channel: 0, key, voice_id: None }
+}
+
+const G_MAJOR: [u8; 3] = [55, 59, 62];
+
+/// Strings of the plucks from clock `from` on.
+fn strings_from(e: &Engine, from: u64) -> Vec<u8> {
+    e.pluck_log().filter(|p| p.0 >= from).map(|p| p.1).collect()
+}
+
+/// Strum mode with lookahead: a chord change (old notes off, new on, same sample) strums the
+/// new chord alone. Strums start early to be centred on the note; the note-offs must move with
+/// them, or the old notes are still held when the new chord is strummed.
+#[test]
+fn lookahead_chord_changes_strum_only_the_new_chord() {
+    let mut e = engine(|s| {
+        s.lookahead_ms = 30.0;
+        s.performer.strum.time_ms = 20.0;
+    });
+    for k in C_MAJOR {
+        e.queue(0, on(k, 0.8));
+    }
+    render_in_blocks(&mut e, 24_000, 256);
+    let change = e.clock();
+    for k in C_MAJOR {
+        e.queue(100, off(k));
+    }
+    for k in G_MAJOR {
+        e.queue(100, on(k, 0.8));
+    }
+    render_in_blocks(&mut e, 24_000, 256);
+    let after = strings_from(&e, change);
+    assert_eq!(after.len(), G_MAJOR.len(), "strummed {after:?}");
+}
+
+/// Pattern mode, host playing in 512-sample blocks: a chord pressed in the middle of a block,
+/// on a step, is strummed on that step (not from the next block on), and a chord change
+/// strums the new chord on its own step, with and without lookahead.
+#[test]
+fn pattern_strums_chords_on_the_step_they_are_pressed() {
+    for lookahead_ms in [0.0, 30.0] {
+        let mut e = engine(|s| {
+            s.performer.strum.mode = StrumMode::Pattern;
+            s.performer.strum.pattern = 0; // down eighths
+            s.performer.strum.time_ms = 10.0;
+            s.lookahead_ms = lookahead_ms;
+        });
+        let spb = FS as f64 * 60.0 / 120.0; // 24000 samples per beat
+        let block = 512usize;
+        let mut out = vec![0.0f32; block];
+        let step_at = |beat: f64| (beat * spb).round() as u64;
+        // Beat 1 (sample 24000) is inside the block that starts at 23552.
+        let (press, change) = (1.0, 3.0);
+        let mut beat = 0.0;
+        while beat < 5.0 {
+            let start = e.clock();
+            e.set_transport(Some((beat, spb)));
+            for (b, keys_off, keys_on) in
+                [(press, &[][..], &C_MAJOR[..]), (change, &C_MAJOR[..], &G_MAJOR[..])]
+            {
+                let t = step_at(b);
+                if t >= start && t < start + block as u64 {
+                    for &k in keys_off {
+                        e.queue((t - start) as u32, off(k));
+                    }
+                    for &k in keys_on {
+                        e.queue((t - start) as u32, on(k, 0.8));
+                    }
+                }
+            }
+            e.render(&mut out);
+            beat += block as f64 / spb;
+        }
+        let late = e.latency_samples() as u64;
+        let early = (10.0 * 0.5 * 0.001 * FS) as u64;
+        let delay = if late > 0 { late - early } else { 0 };
+        let log: Vec<_> = e.pluck_log().collect();
+        // The first stroke starts on beat 1 (plus the engine's delay).
+        let first = log.first().expect("no strokes").0;
+        let want = step_at(press) + delay;
+        assert!(
+            first.abs_diff(want) <= 1,
+            "lookahead {lookahead_ms}: first stroke {first}, step {want}"
+        );
+        // From the change on, only the G chord's strings are struck, from its first stroke.
+        let at_change = step_at(change) + delay;
+        let g: Vec<_> = log.iter().filter(|p| p.0 >= at_change - 1).collect();
+        assert!(!g.is_empty());
+        assert!(g[0].0.abs_diff(at_change) <= 1, "lookahead {lookahead_ms}: {:?}", &g[..3]);
+        let per_stroke = g.iter().filter(|p| p.0 < at_change + 6_000).count();
+        assert_eq!(per_stroke, G_MAJOR.len(), "lookahead {lookahead_ms}: {g:?}");
+    }
+}
+
+/// With the humaniser and lookahead, a note can be moved earlier or later; its note-off moves
+/// with it, so a short note never ends before it starts (and never hangs).
+#[test]
+fn humanised_short_notes_end() {
+    let mut e = engine(|s| {
+        s.performer.strum.mode = StrumMode::Off;
+        s.lookahead_ms = 30.0;
+        s.humanize = 1.0;
+    });
+    let gap = 6_000u32;
+    for i in 0..24u32 {
+        let key = 60 + (i % 5) as u8;
+        e.queue(i * gap, on(key, 0.8));
+        e.queue(i * gap + 96, off(key));
+    }
+    let x = render_in_blocks(&mut e, 24 * gap as usize + 96_000, 256);
+    let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+    let playing = rms(&x[..24 * gap as usize]);
+    let tail = rms(&x[x.len() - 24_000..]);
+    let db = 20.0 * (tail / playing).log10();
+    assert!(db < -60.0, "notes still sound 1.5 s after the last note-off ({db:.1} dB)");
+}
