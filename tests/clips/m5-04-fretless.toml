@@ -1,0 +1,38 @@
+# Tawny fretless: legato slides glide between notes; soft fingertip tone.
+instrument = "../../instruments/tawny.toml"
+duration_s = 5.0
+[settings]
+fretless = true
+[[events]]
+t = 0.0
+keyswitch = "slide"
+[[events]]
+t = 0.02
+note = "A1"
+len = 0.65
+velocity = 0.8
+[[events]]
+t = 0.62
+note = "C2"
+len = 0.65
+velocity = 0.8
+[[events]]
+t = 1.22
+note = "D2"
+len = 0.9500000000000001
+velocity = 0.8
+[[events]]
+t = 2.12
+note = "E2"
+len = 0.65
+velocity = 0.8
+[[events]]
+t = 2.72
+note = "D2"
+len = 0.65
+velocity = 0.8
+[[events]]
+t = 3.32
+note = "A1"
+len = 1.45
+velocity = 0.8

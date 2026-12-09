@@ -360,6 +360,36 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
 - Muted strings and chucks: picked, then damped at once with the fretting hand modelled as a
   damper in the middle of the string.
 
+### M5
+- **Two plugins, one library:** `Wingfret<E: Entry>` with `Guitars` and `Bass` entries; both exported by
+  the same CLAP and VST3 bundles. The guitar entry keeps the M1 IDs; the bass entry is
+  `io.github.wingfret.bass` / `WingfretBass0001`. Per entry: instrument list, keyswitch base (Bass 0:
+  Vesper's low B is MIDI 23), plucking, pick position, pickup selector, window width.
+- **Instrument switching** without allocating on the audio thread: process() asks a builder thread (one
+  per plugin instance) for the new engine with an atomic store, takes it from a lock-free queue
+  (`crossbeam-queue`, MIT/Apache) and hands the old one back to be dropped there. nice-plug's own task
+  queue was tried first: its worker thread is shared by all instances and quits when a task arrives for an
+  instance just destroyed, so destroying the next instance aborted (seen once in clap-validator on CI). The project state embeds the selected instrument's file, so a
+  saved project keeps playing the instrument it was made with.
+- **Multiscale:** data only in the engine (each string has its scale length). The view aligns the strings
+  at the neutral fret: slanted nut and bridge, fanned frets, angled pickups and pick position per string.
+- **Pitch on every instrument** is within 0.001 cent with the body still. With the moving body, notes that
+  land on a body mode are pulled up to 5 cents (wolf notes; E4 on the 330 Hz mode is the worst); the
+  test allows that only within a quarter tone of a mode.
+- **Slap and pop:** a strike (initial velocity, not displacement: harmonics fall at 6 dB/octave instead of
+  12) over the end of the neck, then for 40 ms the string bounces off the frets at the strike point (a
+  mirrored, passive contact). A plain clamp only damped the string; a contact for the whole note made hard
+  pops lose 10 dB of fundamental. Result: at a similar fundamental, 10 to 18 dB more 1.2 to 3 kHz than a
+  finger pluck.
+- **Fretless:** fingertip termination adds a little low loss and more high loss (highs 8 dB down after
+  0.5 s, fundamental 2 dB). The M0 values (+0.5 / +6 per second) killed the note.
+- **Release clicks:** a release mute switched the loss filter at once; its phase delay (up to 999 samples
+  at a bass fundamental) moved the read point and clicked, louder than the note on the basses. Damping now
+  ramps over 15 ms, counted from the change (so renders are the same however the host splits blocks), and
+  the loss pole is capped at 0.9 (phase delay up to about 9 samples).
+- **Bass level:** a medium finger note on Tawny or Vesper peaks near -16 to -20 dBFS, like the guitars;
+  85 % of the energy is below 250 Hz and nothing below the fundamental (sub content 98 dB down).
+
 ### Build: glibc floor
 - Spinus runs as a Flatpak (runtime org.freedesktop.Platform 25.08, glibc 2.42) and could not load bundles
   built on the development machine (glibc 2.43): `atan2f@GLIBC_2.43` from egui's math crate, plus

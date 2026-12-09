@@ -12,7 +12,7 @@ use wingfret_core::output::{OutputSettings, OutputStage};
 use wingfret_core::pickup::{PICKUP_BLOCK, PickupSettings, PickupStage, Selector};
 use wingfret_core::{
     BankOutput, Capacity, Damping, Excitation, ExcitationKind, Glide, NoiseBurst, Stop, StringBank,
-    Taps, WaveguideBank,
+    Taps, Termination, WaveguideBank,
 };
 use wingfret_instrument::{InstrumentDef, MAX_PICKUPS, MAX_STRINGS};
 
@@ -40,6 +40,19 @@ const TAP_NOISE_MM: f32 = 0.03;
 const HUMAN_LATE_MS: f32 = 12.0;
 const HUMAN_VELOCITY: f32 = 0.25;
 const HUMAN_PICK_M: f32 = 0.008;
+/// What plucks normal notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Plucking {
+    #[default]
+    Pick,
+    /// Finger plucks: a wider, softer contact, little pick noise.
+    Fingers,
+}
+
+/// Slap and pop level relative to a pluck of the same velocity.
+const SLAP_LEVEL: f32 = 1.0;
+const POP_LEVEL: f32 = 1.0;
+
 /// Timed string events (strums) waiting to happen.
 const STROKE_QUEUE: usize = 512;
 /// Tempo for patterns while the host transport is stopped, if it never reported one.
@@ -129,6 +142,10 @@ pub struct EngineSettings {
     pub humanize: f32,
     /// Humaniser seed: the same seed plays the same variations at the same song positions.
     pub humanize_seed: u32,
+    /// Fingers instead of a pick for normal notes.
+    pub plucking: Plucking,
+    /// Fretless neck: the fingertip stops the string anywhere and slides glide.
+    pub fretless: bool,
     /// Lookahead for DAW playback (0 = live): notes are delayed by this much, so strums can be
     /// centred on the beat, humanising can move notes earlier and chords played slightly apart
     /// are gathered. The plugin reports it to the host as latency.
@@ -158,6 +175,8 @@ impl Default for EngineSettings {
             humanize: 0.0,
             humanize_seed: 1,
             lookahead_ms: 0.0,
+            plucking: Plucking::Pick,
+            fretless: false,
         }
     }
 }
@@ -601,7 +620,7 @@ impl Engine {
                     self.fret[s] = position;
                     match kind {
                         LegatoKind::Hammer => {
-                            self.bank.set_stop(s, Stop::fret(position), Glide::INSTANT);
+                            self.bank.set_stop(s, self.stop(position), Glide::INSTANT);
                             // The finger strikes the string right behind the fret.
                             let len = self.bank.vibrating_length_m(s);
                             let e = Excitation {
@@ -614,19 +633,16 @@ impl Engine {
                             self.pickups.string_excited(s);
                         }
                         LegatoKind::Pull => {
-                            self.bank.set_stop(s, Stop::fret(position), Glide::INSTANT);
+                            self.bank.set_stop(s, self.stop(position), Glide::INSTANT);
                             // An instant length change remaps the waves under the pickup.
                             self.pickups.string_excited(s);
                         }
                         LegatoKind::Slide => {
                             // Fret by fret on a fretted neck; a smooth glide when fretless.
                             let ms = slide_ms(position - from);
-                            let glide = if self.inst.fret_count == 0 {
-                                Glide::ms(ms)
-                            } else {
-                                Glide::stepped(ms)
-                            };
-                            self.bank.set_stop(s, Stop::fret(position), glide);
+                            let glide =
+                                if self.fretless() { Glide::ms(ms) } else { Glide::stepped(ms) };
+                            self.bank.set_stop(s, self.stop(position), glide);
                             if self.inst.strings[s].wound {
                                 // The finger rubs over the windings: a click at every winding,
                                 // much faster than the frets go by.
@@ -680,6 +696,19 @@ impl Engine {
         self.clock
     }
 
+    fn fretless(&self) -> bool {
+        self.settings.fretless || self.inst.fret_count == 0
+    }
+
+    /// The stop for a fret position: a fret, or the fingertip on a fretless neck.
+    fn stop(&self, position: f32) -> Stop {
+        if self.fretless() && position > 0.0 {
+            Stop { position_frets: position, termination: Termination::Finger }
+        } else {
+            Stop::fret(position)
+        }
+    }
+
     fn pluck(&mut self, s: usize, position: f32, velocity: f32, kind: PluckKind) {
         self.pluck_log[self.pluck_count % PLUCK_LOG] =
             (self.clock, s as u8, kind == PluckKind::Muted);
@@ -687,7 +716,7 @@ impl Engine {
         // A sounding string is stopped by the pick first: its old note fades on its own.
         self.bank.retake(s, RETAKE_FADE_MS);
         self.fret[s] = position;
-        self.bank.set_stop(s, Stop::fret(position), Glide::INSTANT);
+        self.bank.set_stop(s, self.stop(position), Glide::INSTANT);
         self.bend[s] = 0.0;
         self.apply_tension(s, Glide::INSTANT);
         self.bank.set_idle_damping(s, false);
@@ -708,7 +737,29 @@ impl Engine {
             let pos = self.settings.performer.palm_position_m;
             self.bank.set_palm_mute(s, self.performer.palm(), pos);
         }
+        // Slaps and pops happen over the end of the fingerboard.
+        let scale = self.inst.strings[s].scale_length_m;
+        let neck_end_m = scale * (-(self.inst.fret_count.max(20) as f32) / 12.0).exp2() + 0.01;
+        let fingers = self.settings.plucking == Plucking::Fingers;
         let e = match kind {
+            PluckKind::Slap => Excitation {
+                position_m: neck_end_m,
+                velocity: velocity * SLAP_LEVEL,
+                kind: ExcitationKind::Thumb,
+                contact_ms: 0.5,
+            },
+            PluckKind::Pop => Excitation {
+                position_m: neck_end_m,
+                velocity: velocity * POP_LEVEL,
+                kind: ExcitationKind::Pop,
+                contact_ms: 0.5,
+            },
+            _ if fingers => Excitation {
+                position_m: pick_m,
+                velocity,
+                kind: ExcitationKind::Finger,
+                contact_ms: 2.0,
+            },
             PluckKind::Tap => Excitation {
                 // The fingertip hits right behind the fret.
                 position_m: len * 0.95,
@@ -743,6 +794,20 @@ impl Engine {
         // The pick scraping over the string (wound strings are rougher), or the fingertip.
         let wound = self.inst.strings[s].wound;
         let b = match kind {
+            PluckKind::Slap | PluckKind::Pop => NoiseBurst::band(
+                (neck_end_m / len).clamp(0.02, 0.9),
+                self.noise_mm(TAP_NOISE_MM) * velocity,
+                1.5,
+                200.0,
+                5000.0,
+            ),
+            _ if fingers => NoiseBurst::band(
+                (pick_m / len).clamp(0.02, 0.9),
+                self.noise_mm(PICK_NOISE_MM) * velocity * 0.3,
+                2.0,
+                300.0,
+                3000.0,
+            ),
             PluckKind::Tap => {
                 NoiseBurst::band(0.95, self.noise_mm(TAP_NOISE_MM) * velocity, 1.5, 100.0, 3000.0)
             }

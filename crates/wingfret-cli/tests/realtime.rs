@@ -77,7 +77,7 @@ fn engine_does_not_allocate_on_the_audio_path() {
             e.queue(round * 7 + i as u32 * 300, on(k));
         }
         // Every articulation keyswitch (normal .. tap).
-        e.queue(10, on(24 + (round % 8) as u8));
+        e.queue(10, on(24 + (round % 10) as u8));
         e.queue(20, InputEvent::Cc { channel: 0, cc: 1, value: (round % 3) as f32 * 0.5 });
         e.queue(30, InputEvent::Cc { channel: 0, cc: 4, value: (round % 2) as f32 });
         e.render(&mut buf);
@@ -113,7 +113,7 @@ fn engine_does_not_allocate_on_the_audio_path() {
         for k in [root, root + 4, root + 7] {
             e.queue(0, on(k));
         }
-        e.queue(500, on(32 + (round % 4) as u8));
+        e.queue(500, on(34 + (round % 4) as u8));
         for b in 0..40 {
             if round % 2 == 0 {
                 e.set_transport(Some((b as f64 * 0.02, 24_000.0)));
@@ -125,6 +125,25 @@ fn engine_does_not_allocate_on_the_audio_path() {
         for k in [root, root + 4, root + 7] {
             e.queue(0, off(k));
         }
+        e.render(&mut buf);
+    }
+    // M5 paths: finger plucking, fretless stops and glides, slap and pop with fret collision.
+    for round in 0..8u32 {
+        let st = EngineSettings {
+            plucking: wingfret_perform::Plucking::Fingers,
+            fretless: round % 2 == 0,
+            ..Default::default()
+        };
+        e.set_settings(&st);
+        e.queue(0, on(32 + (round % 2) as u8));
+        e.queue(10, on(40 + round as u8));
+        e.queue(4000, on(45 + round as u8));
+        for _ in 0..20 {
+            e.render(&mut buf);
+        }
+        e.queue(0, off(40 + round as u8));
+        e.queue(0, off(45 + round as u8));
+        e.queue(0, on(24));
         e.render(&mut buf);
     }
     e.handle(InputEvent::AllNotesOff);

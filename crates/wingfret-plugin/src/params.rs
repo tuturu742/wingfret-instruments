@@ -9,7 +9,7 @@ use wingfret_instrument::MAX_STRINGS;
 use wingfret_perform::strum::{StrumDirection, StrumMode, VoicingMode};
 use wingfret_perform::{
     Articulation, EngineSettings, InputMode, LegatoMode, NotePriority, OutOfRange, PickupRoles,
-    WheelMode,
+    Plucking, WheelMode,
 };
 
 /// Lookahead used when "Lookahead (DAW playback)" is on.
@@ -130,6 +130,48 @@ pub enum ArticulationParam {
     #[id = "tap"]
     #[name = "Tapping"]
     Tap,
+    #[id = "slap"]
+    #[name = "Slap (thumb low, pop high)"]
+    Slap,
+    #[id = "pop"]
+    Pop,
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluckingParam {
+    #[id = "pick"]
+    Pick,
+    #[id = "fingers"]
+    Fingers,
+}
+
+/// What differs between the plugin entries: the instruments offered and some defaults.
+#[derive(Debug, Clone, Copy)]
+pub struct EntryDefaults {
+    /// Instrument names in selector order.
+    pub instruments: &'static [&'static str],
+    pub keyswitch_base: i32,
+    pub plucking: PluckingParam,
+    pub pick_position_mm: f32,
+    pub pickup: SelectorParam,
+}
+
+impl EntryDefaults {
+    pub const GUITARS: EntryDefaults = EntryDefaults {
+        instruments: &["Wren", "Kestrel", "Noctule"],
+        keyswitch_base: 24,
+        plucking: PluckingParam::Pick,
+        pick_position_mm: 110.0,
+        pickup: SelectorParam::Bridge,
+    };
+    /// Basses reach down to B0 (MIDI 23): keyswitches go below that.
+    pub const BASS: EntryDefaults = EntryDefaults {
+        instruments: &["Tawny", "Vesper"],
+        keyswitch_base: 0,
+        plucking: PluckingParam::Fingers,
+        pick_position_mm: 140.0,
+        pickup: SelectorParam::Middle,
+    };
 }
 
 impl ArticulationParam {
@@ -143,6 +185,8 @@ impl ArticulationParam {
             Self::Harmonic => Articulation::Harmonic,
             Self::Pinch => Articulation::Pinch,
             Self::Tap => Articulation::Tap,
+            Self::Slap => Articulation::Slap,
+            Self::Pop => Articulation::Pop,
         }
     }
 
@@ -156,6 +200,8 @@ impl ArticulationParam {
             Articulation::Harmonic => Self::Harmonic,
             Articulation::Pinch => Self::Pinch,
             Articulation::Tap => Self::Tap,
+            Articulation::Slap => Self::Slap,
+            Articulation::Pop => Self::Pop,
         }
     }
 }
@@ -252,8 +298,13 @@ fn db(name: &str, default: f32, min: f32, max: f32) -> FloatParam {
 
 #[derive(Params)]
 pub struct WingfretParams {
-    // The "instrument" parameter (non-automatable enum) arrives in M5 with the second instrument;
-    // a one-choice enum has an empty range, which hosts reject.
+    /// Index into the entry's instrument list (not automatable: switching builds a new engine).
+    #[id = "instrument"]
+    pub instrument: IntParam,
+    #[id = "plucking"]
+    pub plucking: EnumParam<PluckingParam>,
+    #[id = "fretless"]
+    pub fretless: BoolParam,
     #[id = "input_mode"]
     pub input_mode: EnumParam<InputModeParam>,
     #[id = "guitar_channel"]
@@ -383,7 +434,29 @@ pub struct WingfretParams {
 
 impl Default for WingfretParams {
     fn default() -> Self {
+        Self::new(&EntryDefaults::GUITARS)
+    }
+}
+
+impl WingfretParams {
+    pub fn new(d: &EntryDefaults) -> Self {
+        let names = d.instruments;
         Self {
+            instrument: IntParam::new(
+                "Instrument",
+                0,
+                IntRange::Linear { min: 0, max: names.len() as i32 - 1 },
+            )
+            .non_automatable()
+            .with_value_to_string(std::sync::Arc::new(move |v| {
+                names.get(v.max(0) as usize).copied().unwrap_or("?").to_string()
+            }))
+            .with_string_to_value(std::sync::Arc::new(move |t| {
+                let t = t.trim();
+                names.iter().position(|n| n.eq_ignore_ascii_case(t)).map(|i| i as i32)
+            })),
+            plucking: EnumParam::new("Plucking", d.plucking),
+            fretless: BoolParam::new("Fretless", false).non_automatable(),
             input_mode: EnumParam::new("Input Mode", InputModeParam::Keyboard).non_automatable(),
             guitar_channel: IntParam::new(
                 "Guitar Mode String 1 Channel",
@@ -414,7 +487,7 @@ impl Default for WingfretParams {
             .with_unit(" Hz")
             .with_step_size(0.1),
             capo: IntParam::new("Capo", 0, IntRange::Linear { min: 0, max: 12 }).with_unit(" fret"),
-            pickup: EnumParam::new("Pickup Selector", SelectorParam::Bridge),
+            pickup: EnumParam::new("Pickup Selector", d.pickup),
             pu_bridge_level: percent("Bridge Pickup Level", 1.0),
             pu_middle_level: percent("Middle Pickup Level", 1.0),
             pu_neck_level: percent("Neck Pickup Level", 1.0),
@@ -422,7 +495,7 @@ impl Default for WingfretParams {
             pu_middle_shift: mm("Middle Pickup Shift", 0.0, -20.0, 20.0),
             pu_neck_shift: mm("Neck Pickup Shift", 0.0, -20.0, 20.0),
             coil_split: BoolParam::new("Coil Split", false),
-            pick_position: mm("Pick Position (from bridge)", 110.0, 20.0, 300.0),
+            pick_position: mm("Pick Position (from bridge)", d.pick_position_mm, 20.0, 300.0),
             pick_hardness: percent("Pick Hardness", 0.7),
             release_mute: percent("Release Mute", 0.85),
             idle_mute: BoolParam::new("Mute Unplayed Strings", true),
@@ -463,7 +536,7 @@ impl Default for WingfretParams {
             keyswitches: BoolParam::new("Keyswitches", true).non_automatable(),
             keyswitch_base: IntParam::new(
                 "Keyswitch Base Key",
-                24,
+                d.keyswitch_base,
                 IntRange::Linear { min: 0, max: 123 },
             )
             .non_automatable(),
@@ -626,6 +699,11 @@ impl WingfretParams {
         st.pattern = self.strum_pattern.value() as u8;
         st.swing = self.strum_swing.value();
         s.lookahead_ms = if self.lookahead.value() { LOOKAHEAD_MS } else { 0.0 };
+        s.plucking = match self.plucking.value() {
+            PluckingParam::Pick => Plucking::Pick,
+            PluckingParam::Fingers => Plucking::Fingers,
+        };
+        s.fretless = self.fretless.value();
         s.noise = self.noise.value();
         s.fret_buzz = self.fret_buzz.value();
         s.performer.ghost_velocity = self.ghost_velocity.value();

@@ -23,6 +23,9 @@ pub struct LossCoefs {
     pub a: f64,
 }
 
+/// Largest loss-filter pole (phase delay at low frequencies up to about 9 samples).
+pub const LOSS_POLE_MAX: f64 = 0.9;
+
 impl LossCoefs {
     /// Loss per loop pass so that low partials decay in `t60_low_s` and partials at
     /// [`LOSS_REF_HIGH_HZ`] in `t60_high_s`, for a loop at `f1_hz`.
@@ -38,7 +41,10 @@ impl LossCoefs {
             let r2 = r * r;
             let p = 1.0 - r2 * w.cos();
             let q = 1.0 - r2;
-            ((p - (p * p - q * q).max(0.0).sqrt()) / q).clamp(0.0, 0.999)
+            // Capped: the filter's phase delay at low frequencies is about a / (1 - a) samples,
+            // and the loop is shortened by it to stay in tune. A heavy mute would otherwise
+            // move the read point by hundreds of samples within a few milliseconds (a click).
+            ((p - (p * p - q * q).max(0.0).sqrt()) / q).clamp(0.0, LOSS_POLE_MAX)
         };
         Self { g, a }
     }

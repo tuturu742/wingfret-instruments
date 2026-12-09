@@ -75,6 +75,10 @@ pub enum PluckKind {
     Ghost,
     /// Struck while fully muted (muted strings in a voicing, chucks): a percussive click.
     Muted,
+    /// Struck by the thumb over the end of the neck; the string hits the frets.
+    Slap,
+    /// Pulled away from the board and released; it snaps against the frets.
+    Pop,
 }
 
 /// What happens to a string when its note ends.
@@ -117,11 +121,15 @@ pub enum Articulation {
     Pinch,
     /// Tapping: the picking hand hammers the note onto the fret, no pick.
     Tap,
+    /// Slap bass: the thumb strikes the lower strings, the fingers pop the upper ones.
+    Slap,
+    /// Pop: the finger pulls the string away from the board and lets it snap back.
+    Pop,
 }
 
 impl Articulation {
     /// Keyswitch order, from the keyswitch base key upward.
-    pub const KEYSWITCHES: [Articulation; 8] = [
+    pub const KEYSWITCHES: [Articulation; 10] = [
         Articulation::Normal,
         Articulation::PalmMute,
         Articulation::Legato,
@@ -130,6 +138,8 @@ impl Articulation {
         Articulation::Harmonic,
         Articulation::Pinch,
         Articulation::Tap,
+        Articulation::Slap,
+        Articulation::Pop,
     ];
 
     pub fn index(self) -> u8 {

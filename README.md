@@ -3,8 +3,14 @@
 Physically modelled guitar and bass instrument plugin. No samples: every string is simulated.
 Built in Rust, exported as CLAP and VST3, Linux first. Licence: GPL-3.0-or-later.
 
-Instruments: **Wren** (6-string), **Kestrel** (7), **Noctule** (9, multiscale), **Tawny** (4-string bass),
-**Vesper** (5-string bass).
+Two plugins from one library, sharing one engine and the same parameters:
+
+| Plugin | Instruments | Defaults |
+|---|---|---|
+| **Wingfret Guitars** | **Wren** (6-string), **Kestrel** (7), **Noctule** (9, multiscale) | pick, bridge pickup, keyswitches from 24 |
+| **Wingfret Bass** | **Tawny** (4-string bass), **Vesper** (5-string, low B) | fingers, both pickups, keyswitches from 0 |
+
+The "Instrument" parameter switches instrument within a plugin without losing settings.
 
 Main use: a clean instrument-level DI signal for an amp or capture plugin (Neural Amp Modeler,
 TONE3000 captures).
@@ -28,6 +34,7 @@ TONE3000 captures).
 ```sh
 cargo test --workspace
 cargo xtask bundle wingfret-plugin --release   # -> target/bundled/Wingfret Guitars.{clap,vst3}
+                                               #    (both plugins are in these two bundles)
 cargo run --release -p wingfret-cli -- --help  # offline renders, pitch analysis, CPU benchmark
 ```
 
@@ -45,8 +52,13 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
 - **Keyboard mode** (default): play notes; Wingfret picks strings and frets like a guitarist. Notes struck
   together are fingered as a chord. A note played while the previous one is still held becomes a hammer-on
   or pull-off on the same string.
-- **Keyswitches** (from MIDI 24 upward, configurable; C1 when C4 = 60, C0 in hosts where C5 = 60):
-  normal, palm mute, legato, slide, dead notes, harmonics, pinch harmonics, tapping (24 to 31).
+- **Keyswitches** from "Keyswitch Base Key" upward (Guitars: 24, C1 when C4 = 60, C0 in hosts where
+  C5 = 60; Bass: 0, below the low B): normal, palm mute, legato, slide, dead notes, harmonics, pinch
+  harmonics, tapping, slap, pop (base + 0 to 9). On Noctule, whose low C#1 is MIDI 25, set the base to 0.
+- **Bass techniques:** "Plucking" chooses pick or fingers. *Slap* plays the lower half of the strings with
+  the thumb and pops the upper half; *Pop* pops every note. Both strike the string over the end of the neck
+  and let it bounce off the frets. "Fretless" (or an instrument with no frets) stops the string with the
+  fingertip: softer highs, and slides glide instead of stepping.
 - **Harmonics:** play the pitch you want to hear. Natural harmonics (12th, 7th, 5th fret...) when an open
   string has one, otherwise an artificial harmonic: fretted an octave lower, touched 12 frets higher.
 - **Ghost notes:** notes softer than "Ghost Notes Below Velocity" (8 %) are picked and muted at once.
@@ -61,7 +73,7 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
     with the transport stopped it runs at the last tempo.
   - *Strum Voicing*: "Notes as Played", or "Guitar Chord Shapes": hold any chord (three notes are enough)
     and it is played as a guitarist would, with muted strings.
-  - Stroke keys right after the articulation keyswitches (32 to 35): down stroke, up stroke, chuck
+  - Stroke keys right after the articulation keyswitches (base + 10 to 13, 34 to 37 on Guitars): down stroke, up stroke, chuck
     (muted strings), mute.
   - "Lookahead (DAW playback)" adds 30 ms latency (reported to the host) so strums are centred on the
     beat, chords played slightly apart are gathered and humanising can move notes earlier.

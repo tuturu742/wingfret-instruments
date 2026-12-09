@@ -74,8 +74,9 @@ fn retaken_string_has_no_click() {
 fn humaniser_is_the_same_from_any_start_point() {
     let spb = 24_000.0; // 120 bpm
     let human = |s: &mut EngineSettings| s.humanize = 1.0;
-    // The same note every 4 beats, short, so the string is silent again before the next one.
-    let beats: Vec<usize> = (0..8).map(|i| i * 4).collect();
+    // The same note every 8 beats, short, so the instrument (sympathetic strings included) is
+    // silent again before the next one.
+    let beats: Vec<usize> = (0..4).map(|i| i * 8).collect();
     let run = |start_beat: usize| {
         let mut e = engine(human);
         e.set_transport(Some((start_beat as f64, spb)));

@@ -2872,6 +2872,7 @@ dependencies = [
 name = "wingfret-plugin"
 version = "0.0.1"
 dependencies = [
+ "crossbeam-queue",
  "egui",
  "nice-plug",
  "nice-plug-egui",

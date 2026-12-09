@@ -6,6 +6,10 @@
 //! duration_s = 4.0
 //! [settings]                 # optional engine settings
 //! pickup = "neck"            # bridge | bridge_middle | middle | middle_neck | neck
+//! plucking = "fingers"       # pick | fingers
+//! fretless = true
+//! # Basses start from the Bass entry's defaults: fingers at 140 mm, both pickups, keyswitch
+//! # base 0 (below the lowest string).
 //! [[events]]
 //! t = 0.0
 //! note = "A3"                # or key = 57; MIDI note names with C4 = 60
@@ -14,6 +18,7 @@
 //! [[events]]
 //! t = 0.5
 //! keyswitch = "palm_mute"    # normal | palm_mute | legato | slide | dead | harmonic | pinch | tap
+//!                            # | slap | pop
 //! [[events]]
 //! t = 1.0
 //! cc = 1                     # controller number with value 0..1
@@ -28,7 +33,7 @@ use std::path::{Path, PathBuf};
 use wingfret_core::pickup::Selector;
 use wingfret_instrument::InstrumentDef;
 use wingfret_perform::strum::{PATTERNS, StrumDirection, StrumMode, VoicingMode};
-use wingfret_perform::{Articulation, Engine, EngineSettings, InputEvent};
+use wingfret_perform::{Articulation, Engine, EngineSettings, InputEvent, Plucking};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PlayError {
@@ -67,6 +72,9 @@ struct RawSettings {
     fret_buzz: Option<f32>,
     humanize: Option<f32>,
     idle_mute: Option<bool>,
+    plucking: Option<String>,
+    fretless: Option<bool>,
+    keyswitch_base: Option<u8>,
     /// off | strum | pattern
     strum: Option<String>,
     /// as_played | guitar
@@ -166,6 +174,8 @@ fn articulation(name: &str) -> Option<Articulation> {
         "harmonic" => Articulation::Harmonic,
         "pinch" => Articulation::Pinch,
         "tap" => Articulation::Tap,
+        "slap" => Articulation::Slap,
+        "pop" => Articulation::Pop,
         _ => return None,
     })
 }
@@ -175,6 +185,26 @@ pub fn load(path: &Path) -> Result<PlayScript, PlayError> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let inst = wingfret_instrument::load(&dir.join(&raw.instrument))?.def;
     let mut settings = EngineSettings::default();
+    if inst.kind == wingfret_instrument::Kind::Bass {
+        // The Bass entry's defaults.
+        settings.plucking = Plucking::Fingers;
+        settings.pick_position_m = 0.14;
+        settings.pickups.selector = Selector::Middle;
+        settings.performer.keyswitch_base = 0;
+    }
+    if let Some(p) = &raw.settings.plucking {
+        settings.plucking = match p.as_str() {
+            "pick" => Plucking::Pick,
+            "fingers" => Plucking::Fingers,
+            o => return Err(PlayError::Event { index: 0, msg: format!("unknown plucking {o}") }),
+        };
+    }
+    if let Some(f) = raw.settings.fretless {
+        settings.fretless = f;
+    }
+    if let Some(k) = raw.settings.keyswitch_base {
+        settings.performer.keyswitch_base = k.min(123);
+    }
     if let Some(p) = &raw.settings.pickup {
         settings.pickups.selector = match p.as_str() {
             "bridge" => Selector::Bridge,
