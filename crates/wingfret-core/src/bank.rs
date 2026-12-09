@@ -37,12 +37,17 @@ impl Stop {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Glide {
     pub ms: f32,
+    /// Move in whole-fret steps (a slide on a fretted neck); only meaningful for stops.
+    pub stepped: bool,
 }
 
 impl Glide {
-    pub const INSTANT: Glide = Glide { ms: 0.0 };
+    pub const INSTANT: Glide = Glide { ms: 0.0, stepped: false };
     pub fn ms(ms: f32) -> Self {
-        Self { ms }
+        Self { ms, stepped: false }
+    }
+    pub fn stepped(ms: f32) -> Self {
+        Self { ms, stepped: true }
     }
 }
 
@@ -190,6 +195,10 @@ pub trait StringBank {
     fn damp(&mut self, s: usize, d: &Damping);
     /// Unplayed string free to ring (false) or lightly hand-muted (true).
     fn set_idle_damping(&mut self, s: usize, muted: bool);
+    /// Palm mute: the side of the picking hand resting on the string `position_m` from the
+    /// bridge. `amount` 0 = off, 1 = heavily muted. A localized loss at that point plus a little
+    /// extra high-frequency loss.
+    fn set_palm_mute(&mut self, s: usize, amount: f32, position_m: f32);
     /// Constant damping on a string (user setting, 0..1), combined with the other damping.
     fn set_base_damping(&mut self, s: usize, amount: f32);
     /// Current transverse wave speed of string `s` (m/s): twice the vibrating length times the

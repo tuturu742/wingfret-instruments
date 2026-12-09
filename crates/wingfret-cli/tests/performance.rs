@@ -1,0 +1,177 @@
+//! M2 checks on the full engine: legato, palm mute, slides, vibrato, scheduling, chords.
+
+use wingfret_cli::analysis::{Spectrum, cents, fit_pitch, rms, t60};
+use wingfret_instrument::InstrumentDef;
+use wingfret_perform::{Engine, InputEvent};
+
+const FS: f32 = 48_000.0;
+
+fn wren() -> InstrumentDef {
+    wingfret_instrument::parse(include_str!("../../../instruments/wren.toml")).unwrap().def
+}
+
+fn on(key: u8, velocity: f32) -> InputEvent {
+    InputEvent::NoteOn { channel: 0, key, velocity, voice_id: None }
+}
+
+fn off(key: u8) -> InputEvent {
+    InputEvent::NoteOff { channel: 0, key, voice_id: None }
+}
+
+fn cc(cc: u8, value: f32) -> InputEvent {
+    InputEvent::Cc { channel: 0, cc, value }
+}
+
+fn hz(key: f64) -> f64 {
+    440.0 * ((key - 69.0) / 12.0).exp2()
+}
+
+fn render(e: &mut Engine, seconds: f32) -> Vec<f32> {
+    let mut buf = vec![0.0f32; (seconds * FS) as usize];
+    e.render(&mut buf);
+    buf
+}
+
+/// Pitch of partial 1 in `x[start..start+len]`.
+fn pitch(x: &[f32], start: usize, len: usize, guess_hz: f64) -> f64 {
+    let spec = Spectrum::new(x, FS as f64, start, len, 8);
+    fit_pitch(&spec, guess_hz, 1e-4, 3000.0, -40.0).expect("pitch").f1_fit
+}
+
+fn ms(t: f32) -> usize {
+    (t * FS / 1000.0) as usize
+}
+
+#[test]
+fn hammer_and_pull_off_change_pitch_without_a_new_pick() {
+    let mut e = Engine::new(wren(), FS);
+    e.handle(on(57, 0.8)); // A3
+    let a = render(&mut e, 0.3);
+    e.handle(on(59, 0.8)); // B3 while A3 is held: hammer-on
+    let b = render(&mut e, 0.4);
+    e.handle(off(59)); // pull off back to A3
+    let c = render(&mut e, 0.4);
+
+    // One pick only: the strings carry one pluck event and the legato changes.
+    let attack = rms(&a[..ms(30.0)]);
+    let before_hammer = rms(&a[a.len() - ms(30.0)..]);
+    let after_hammer = rms(&b[..ms(30.0)]);
+    let before_pull = rms(&b[b.len() - ms(30.0)..]);
+    let after_pull = rms(&c[..ms(30.0)]);
+    eprintln!(
+        "attack {attack:.4}, hammer {before_hammer:.4} -> {after_hammer:.4}, pull {before_pull:.4} -> {after_pull:.4}"
+    );
+    assert!(after_hammer < attack * 0.8, "hammer must be softer than a pick");
+    // A pull-off adds no energy (allow 1 dB for the change of pickup comb with length).
+    assert!(after_pull < before_pull * 1.12, "pull-off re-excited the string");
+
+    let pb = pitch(&b, ms(100.0), ms(250.0), hz(59.0));
+    let pc = pitch(&c, ms(100.0), ms(250.0), hz(57.0));
+    eprintln!(
+        "hammer pitch {:+.2} cents, pull pitch {:+.2} cents",
+        cents(pb, hz(59.0)),
+        cents(pc, hz(57.0))
+    );
+    assert!(cents(pb, hz(59.0)).abs() < 3.0);
+    assert!(cents(pc, hz(57.0)).abs() < 3.0);
+}
+
+#[test]
+fn palm_mute_shortens_decay_and_darkens_the_tone() {
+    let measure = |palm: f32| {
+        let mut e = Engine::new(wren(), FS);
+        e.handle(cc(4, palm));
+        e.handle(on(52, 0.8)); // E3
+        let x = render(&mut e, 2.0);
+        let decay = t60(&x, FS as f64, 0.05, if palm > 0.0 { 0.4 } else { 1.5 }).unwrap();
+        let spec = Spectrum::new(&x, FS as f64, ms(20.0), ms(150.0), 2);
+        let mut lo = 0.0;
+        let mut hi = 0.0;
+        for (k, m) in spec.mag.iter().enumerate() {
+            let f = k as f64 * spec.bin_hz;
+            if f < 1000.0 {
+                lo += m * m;
+            } else if f < 8000.0 {
+                hi += m * m;
+            }
+        }
+        let p = pitch(&x, ms(50.0), ms(200.0), hz(52.0));
+        (decay, 10.0 * (hi / lo).log10(), cents(p, hz(52.0)))
+    };
+    let (t_open, tilt_open, c_open) = measure(0.0);
+    let (t_pm, tilt_pm, c_pm) = measure(1.0);
+    eprintln!(
+        "t60 {t_open:.2}s -> {t_pm:.2}s, highs/lows {tilt_open:.1} dB -> {tilt_pm:.1} dB, pitch {c_open:+.1} -> {c_pm:+.1} cents"
+    );
+    assert!(t_pm < t_open * 0.25, "palm mute must shorten the decay a lot");
+    assert!(tilt_pm < tilt_open - 3.0, "palm mute must darken the tone");
+    assert!(c_pm.abs() < 8.0, "palm mute must not detune much");
+}
+
+#[test]
+fn slide_arrives_at_the_target_pitch() {
+    let mut e = Engine::new(wren(), FS);
+    e.handle(on(27, 0.8)); // slide keyswitch
+    e.handle(on(57, 0.8));
+    render(&mut e, 0.2);
+    e.handle(on(62, 0.8)); // overlapping: slide A3 -> D4 on one string
+    let x = render(&mut e, 0.6);
+    let p = pitch(&x, ms(250.0), ms(300.0), hz(62.0));
+    eprintln!("after slide {:+.2} cents", cents(p, hz(62.0)));
+    assert!(cents(p, hz(62.0)).abs() < 3.0);
+}
+
+#[test]
+fn vibrato_raises_the_average_pitch_by_half_its_depth() {
+    let mut e = Engine::new(wren(), FS);
+    e.handle(on(57, 0.8));
+    e.handle(cc(1, 1.0)); // full mod wheel: 0.4 semitone one-sided vibrato
+    let x = render(&mut e, 1.5);
+    // Short windows at different LFO phases spread over about the full depth.
+    let track: Vec<f64> = (0..12)
+        .map(|i| cents(pitch(&x, ms(300.0) + i * ms(30.0), ms(60.0), hz(57.0)), hz(57.0)))
+        .collect();
+    let lo = track.iter().cloned().fold(f64::MAX, f64::min);
+    let hi = track.iter().cloned().fold(f64::MIN, f64::max);
+    eprintln!("vibrato track {track:.1?}");
+    assert!(hi - lo > 20.0 && hi - lo < 60.0, "spread {:.1} cents", hi - lo);
+    assert!(lo > -10.0, "vibrato must not go flat");
+}
+
+#[test]
+fn queued_events_are_sample_accurate() {
+    let mut e = Engine::new(wren(), FS);
+    assert!(e.queue(1000, on(64, 0.8)));
+    let x = render(&mut e, 0.1);
+    let first = x.iter().position(|&v| v != 0.0).unwrap();
+    assert!((1000..1010).contains(&first), "first sound at {first}");
+}
+
+#[test]
+fn queued_chord_is_fingered_together() {
+    let mut e = Engine::new(wren(), FS);
+    // C major at one instant, in scrambled order.
+    for k in [64, 48, 55, 60, 52] {
+        e.queue(10, on(k, 0.7));
+    }
+    render(&mut e, 0.05);
+    let v = e.view();
+    let chart: String = (0..6)
+        .rev()
+        .map(|s| v.frets[s].map_or("x".to_string(), |f| format!("{}", f as i32)))
+        .collect();
+    assert_eq!(chart, "x32010");
+}
+
+#[test]
+fn transport_jump_drops_future_notes_but_keeps_note_offs() {
+    let mut e = Engine::new(wren(), FS);
+    e.queue(0, on(52, 0.8));
+    e.queue(20_000, off(52));
+    e.queue(30_000, on(55, 0.8));
+    render(&mut e, 0.1);
+    e.transport_jump();
+    render(&mut e, 1.0);
+    let v = e.view();
+    assert!(v.frets.iter().all(|f| f.is_none()), "{:?}", v.frets);
+}

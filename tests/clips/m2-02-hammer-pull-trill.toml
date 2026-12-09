@@ -1,0 +1,23 @@
+# Hold A3 and trill B3 over it with overlapping notes: hammer-ons and pull-offs, one pick.
+instrument = "../../instruments/wren.toml"
+duration_s = 3.0
+[[events]]
+t = 0.0
+note = "A3"
+len = 2.0
+[[events]]
+t = 0.3
+note = "B3"
+len = 0.15
+[[events]]
+t = 0.6
+note = "B3"
+len = 0.15
+[[events]]
+t = 0.9
+note = "B3"
+len = 0.15
+[[events]]
+t = 1.2
+note = "C4"
+len = 0.4

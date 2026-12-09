@@ -96,6 +96,8 @@ pub struct PickupStage {
     prev: [[f32; MAX_TAPS]; MAX_STRINGS],
     /// Tap moved or was reassigned: take its next sample as the new reference (no jump).
     fresh: [bool; MAX_TAPS],
+    /// String was just excited: same, for every tap of that string.
+    fresh_string: [bool; MAX_STRINGS],
     aperture: [[OnePole; MAX_PICKUPS]; MAX_STRINGS],
     coil: [[Biquad; MAX_PICKUPS]; MAX_STRINGS],
     /// Magnetic sensitivity of each string: thicker strings carry more steel through the field.
@@ -120,11 +122,21 @@ impl PickupStage {
             n_slots: 0,
             prev: [[0.0; MAX_TAPS]; MAX_STRINGS],
             fresh: [true; MAX_TAPS],
+            fresh_string: [false; MAX_STRINGS],
             aperture: [[OnePole::default(); MAX_PICKUPS]; MAX_STRINGS],
             coil: [[Biquad::default(); MAX_PICKUPS]; MAX_STRINGS],
             sensitivity: [1.0; MAX_STRINGS],
             order: [0; MAX_PICKUPS],
             n_magnetic: 0,
+        }
+    }
+
+    /// The string was just plucked or struck. An excitation sets the displaced shape at once, but
+    /// a real pick or finger pulls the string slowly before letting go: the pickup must not see
+    /// that step as a velocity impulse. The next sample becomes the reference instead.
+    pub fn string_excited(&mut self, s: usize) {
+        if s < MAX_STRINGS {
+            self.fresh_string[s] = true;
         }
     }
 
@@ -245,6 +257,14 @@ impl PickupStage {
                         self.prev[s][t] = bank.tap(s, t).first().copied().unwrap_or(0.0);
                     }
                     self.fresh[t] = false;
+                }
+            }
+            for s in 0..self.n_strings {
+                if self.fresh_string[s] {
+                    for t in 0..MAX_TAPS {
+                        self.prev[s][t] = bank.tap(s, t).first().copied().unwrap_or(0.0);
+                    }
+                    self.fresh_string[s] = false;
                 }
             }
         }

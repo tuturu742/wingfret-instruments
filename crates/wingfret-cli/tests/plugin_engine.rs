@@ -62,3 +62,38 @@ fn full_strum_does_not_clip() {
     eprintln!("full strum peak {p:.1} dBFS");
     assert!(p < -2.0, "strum peak {p:.1} dBFS");
 }
+
+/// A pluck sets the string's shape at once; the pickup must not turn that step into a click.
+/// The level of a note must not depend on whether the engine has run before (in a host it always
+/// has) or what was played before.
+#[test]
+fn note_level_does_not_depend_on_history() {
+    let on = |k| InputEvent::NoteOn { channel: 0, key: k, velocity: 0.8, voice_id: None };
+    let off = |k| InputEvent::NoteOff { channel: 0, key: k, voice_id: None };
+    let chord = [48u8, 52, 55, 60, 64];
+    let measure = |history: u8| {
+        let mut e = Engine::new(wren(), 48_000.0);
+        let mut buf = vec![0.0f32; 24_000];
+        match history {
+            1 => e.render(&mut buf),
+            2 => {
+                e.handle(on(57));
+                e.render(&mut buf);
+                e.handle(off(57));
+                e.render(&mut buf);
+            }
+            _ => {}
+        }
+        e.handle_batch(&chord.map(on));
+        e.render(&mut buf);
+        20.0 * peak(&buf).log10()
+    };
+    let fresh = measure(0);
+    let after_silence = measure(1);
+    let after_note = measure(2);
+    eprintln!(
+        "chord peak: fresh {fresh:.1}, after silence {after_silence:.1}, after a note {after_note:.1} dBFS"
+    );
+    assert!((after_silence - fresh).abs() < 0.5);
+    assert!((after_note - fresh).abs() < 1.0);
+}

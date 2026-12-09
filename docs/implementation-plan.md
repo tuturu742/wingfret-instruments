@@ -240,3 +240,55 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
   release); pluginval strictness 8 passes on VST3. An allocation-counting test covers the engine.
 - **CPU:** 6 strings through the full engine at 48 kHz use ~1.1% of one core (90x real time).
 - **Spinus:** Spinus has no command-line plugin rescan, so loading in Spinus needs one rescan in its window.
+
+### M2
+- **Fingering solver** (`wingfret-perform::fingering`): note solver (causal, tracks the hand) and chord
+  solver (joint assignment, depth-first with branch-and-bound, 50k-node budget, no allocation). Costs come
+  from a `[fingering]` table in the instrument file (all fields optional, clamped on load): comfortable span in
+  millimetres along the neck (105 mm, about four frets at the nut on 25.5"), hand move per fret, height on
+  the neck, open-string bonus, cutting a ringing string, stealing a held one, muted inner strings, legato
+  same-string bonus. Stretches beyond 1.3x the span are rejected as unplayable; the chord then falls back
+  to placing what fits (the rest is dropped and counted).
+- **Chords vs single notes:** notes that arrive at the same sample are one chord (keyswitches and CCs in
+  the same batch are applied first, whatever order the host sent them in). Live keyboard chords are
+  placed note by note against the held strings.
+- **Scheduler** (`wingfret-perform::scheduler`): fixed capacity (1024), sorted by sample, stable for equal
+  times, events can be queued into later blocks. Transport stop/jump/loop drops future note-ons and
+  delivers future note-offs and controllers at once; panic clears everything. The plugin queues every host
+  event and the engine dispatches them at their sample, so the shell no longer splits blocks itself.
+- **Articulations:** latched state from keyswitches (base key 24 = C1 in C4=60 naming: Normal, Palm Mute,
+  Legato, Slide, Dead) or the Articulation parameter. Palm mute amount = max(keyswitch depth, palm CC
+  (default CC 4), Palm Mute parameter). Vibrato depth from CC 1 (mod wheel).
+- **Legato inference (keyboard):** a note played while exactly one other key is held, at least 40 ms after
+  it and within the hammer-on range (default 5 semitones), continues on the same string: hammer-on upward,
+  pull-off downward; releasing the upper note pulls back to the held one (trills). Faster overlaps are
+  rolled chords and are picked. MIDI guitar mode: a new note on a held string is legato (per string).
+  MPE: only with the Legato/Slide articulation.
+- **Legato in the engine:** hammer = instant stop change plus a small excitation (35% of velocity) right
+  behind the fret; pull-off = instant stop change, no excitation; slide = stop glide, fret by fret on a fretted
+  neck (18 ms per fret, 30-250 ms), smooth when fretless.
+- **Palm mute:** a scattering junction of a resistive damper at the palm (default 12 mm from the bridge),
+  plus a mild loop-loss increase. A stiff damper reflects and shortens the string (it went +65 cents sharp
+  and brighter); a weak one mostly absorbs, and because high modes move more near the bridge it darkens
+  the tone by itself. Full palm mute: t60 5.9 s -> 0.47 s, highs above 1 kHz down ~34 dB, pitch +1 cent.
+- **Vibrato:** control-rate LFO on tension, one-sided (pitch only rises, like pushing the string across the
+  fret), on fretted sounding strings. Rate parameter (default 5.5 Hz), depth parameter at full controller.
+- **Pickup click fix (affects M1 levels):** a pluck sets the string shape at once; in steady running the
+  velocity pickup turned that step into an impulse, about 10 dB above the calibrated level (strums clipped).
+  The M1 level tests all started from a fresh engine, whose first block happens to hide it. The pickup now
+  re-references a string's taps after every excitation or instant length change; the calibration was right
+  for the fixed behaviour. Regression test: `note_level_does_not_depend_on_history`.
+- **MIDI rules:** out-of-range notes ignored (default) or folded by octaves; when strings run out, keep the
+  newest (steal) or oldest note; pitch wheel bends the last note, all notes, or nothing.
+- **Fretboard view** (nice-plug-egui 0.6.0, egui 0.37, OpenGL): drawn from the instrument file at one
+  pixels-per-millimetre scale: tapered neck, frets at their true positions, inlays, angled pickups, bridge,
+  pick position, palm shading, the hand band and live fingering (filled = held, ring = open or ringing).
+  Click a fret to lock the hand there (the Fret Hand Position parameter, saved and automatable); click the
+  nut or right-click for automatic fingering. Audio thread to GUI through plain atomics. Body is a plain
+  silhouette until the M6 vector bodies. Headless preview for screenshots:
+  `cargo run -p wingfret-plugin --example fretboard_preview -- out.ppm 2`.
+- **Licence note for release review:** egui's default fonts are OFL-1.1 / Ubuntu Font Licence. Using such
+  fonts in a GPL program is generally accepted, but confirm before distribution or switch to a font under a
+  GPL-compatible licence.
+- **Performance scripts:** `wingfret play script.toml -o out.wav` plays notes, keyswitches, CCs and bends
+  through the full engine (`tests/clips/m2-*.toml`).

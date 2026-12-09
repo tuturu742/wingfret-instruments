@@ -1,0 +1,120 @@
+//! Lock-free state the audio thread publishes for the fretboard view.
+//!
+//! Plain atomics, written once per block by the audio thread and read by the GUI. Values may be
+//! from different blocks for a moment; the view is redrawn on the next change.
+
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use wingfret_instrument::MAX_STRINGS;
+use wingfret_perform::{Articulation, FingeringView};
+
+const SILENT: u32 = u32::MAX;
+
+#[derive(Debug)]
+pub struct Shared {
+    frets: [AtomicU32; MAX_STRINGS],
+    held: AtomicU32,
+    hand: AtomicU32,
+    hand_locked: AtomicBool,
+    articulation: AtomicU8,
+    palm: AtomicU32,
+    dropped: AtomicU32,
+    out_of_range: AtomicU32,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            frets: std::array::from_fn(|_| AtomicU32::new(SILENT)),
+            held: AtomicU32::new(0),
+            hand: AtomicU32::new(1.0f32.to_bits()),
+            hand_locked: AtomicBool::new(false),
+            articulation: AtomicU8::new(0),
+            palm: AtomicU32::new(0),
+            dropped: AtomicU32::new(0),
+            out_of_range: AtomicU32::new(0),
+        }
+    }
+}
+
+/// What the GUI reads.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Snapshot {
+    pub frets: [Option<f32>; MAX_STRINGS],
+    pub held: [bool; MAX_STRINGS],
+    pub hand: f32,
+    pub hand_locked: bool,
+    pub articulation: Articulation,
+    pub palm: f32,
+    pub dropped: u32,
+    pub out_of_range: u32,
+}
+
+impl Shared {
+    /// Audio thread: publish the current fingering. Real-time safe.
+    pub fn publish(&self, v: &FingeringView, dropped: u32, out_of_range: u32) {
+        let mut held = 0u32;
+        for s in 0..MAX_STRINGS {
+            let bits = v.frets[s].map_or(SILENT, f32::to_bits);
+            self.frets[s].store(bits, Ordering::Relaxed);
+            if v.held[s] {
+                held |= 1 << s;
+            }
+        }
+        self.held.store(held, Ordering::Relaxed);
+        self.hand.store(v.hand.to_bits(), Ordering::Relaxed);
+        self.hand_locked.store(v.hand_lock.is_some(), Ordering::Relaxed);
+        self.articulation.store(v.articulation.index(), Ordering::Relaxed);
+        self.palm.store(v.palm.to_bits(), Ordering::Relaxed);
+        self.dropped.store(dropped, Ordering::Relaxed);
+        self.out_of_range.store(out_of_range, Ordering::Relaxed);
+    }
+
+    /// GUI thread: read the latest state.
+    pub fn snapshot(&self) -> Snapshot {
+        let held = self.held.load(Ordering::Relaxed);
+        Snapshot {
+            frets: std::array::from_fn(|s| {
+                let b = self.frets[s].load(Ordering::Relaxed);
+                (b != SILENT).then(|| f32::from_bits(b))
+            }),
+            held: std::array::from_fn(|s| held & (1 << s) != 0),
+            hand: f32::from_bits(self.hand.load(Ordering::Relaxed)),
+            hand_locked: self.hand_locked.load(Ordering::Relaxed),
+            articulation: Articulation::from_index(self.articulation.load(Ordering::Relaxed)),
+            palm: f32::from_bits(self.palm.load(Ordering::Relaxed)),
+            dropped: self.dropped.load(Ordering::Relaxed),
+            out_of_range: self.out_of_range.load(Ordering::Relaxed),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_round_trips_the_view() {
+        let sh = Shared::default();
+        let mut v = FingeringView {
+            frets: [None; MAX_STRINGS],
+            held: [false; MAX_STRINGS],
+            hand: 5.0,
+            hand_lock: Some(5.0),
+            articulation: Articulation::Slide,
+            palm: 0.25,
+        };
+        v.frets[0] = Some(0.0);
+        v.frets[3] = Some(7.0);
+        v.held[3] = true;
+        sh.publish(&v, 2, 1);
+        let s = sh.snapshot();
+        assert_eq!(s.frets[0], Some(0.0));
+        assert_eq!(s.frets[3], Some(7.0));
+        assert_eq!(s.frets[1], None);
+        assert!(s.held[3] && !s.held[0]);
+        assert_eq!(s.hand, 5.0);
+        assert!(s.hand_locked);
+        assert_eq!(s.articulation, Articulation::Slide);
+        assert_eq!((s.dropped, s.out_of_range), (2, 1));
+    }
+}

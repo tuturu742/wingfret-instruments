@@ -229,6 +229,16 @@ fn reference_clips_render() {
     for e in std::fs::read_dir(&dir).unwrap() {
         let p = e.unwrap().path();
         if p.extension().is_some_and(|x| x == "toml") {
+            if wingfret_cli::perform_script::is_perform_script(&p) {
+                let s = wingfret_cli::perform_script::load(&p)
+                    .unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+                let x = wingfret_cli::perform_script::render(&s);
+                assert!(x.iter().all(|v| v.is_finite()), "{}", p.display());
+                let pk = wingfret_cli::analysis::peak(&x);
+                assert!(pk > 0.0 && pk < 0.7, "{}: peak {pk}", p.display());
+                n += 1;
+                continue;
+            }
             let s =
                 wingfret_cli::script::load(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
             let x = render(&s.instrument, &s.events, &s.spec);
@@ -237,5 +247,5 @@ fn reference_clips_render() {
             n += 1;
         }
     }
-    assert!(n >= 8);
+    assert!(n >= 12);
 }

@@ -6,7 +6,10 @@
 use nice_plug::prelude::*;
 use wingfret_core::pickup::Selector;
 use wingfret_instrument::MAX_STRINGS;
-use wingfret_perform::{EngineSettings, InputMode, PickupRoles};
+use wingfret_perform::{
+    Articulation, EngineSettings, InputMode, LegatoMode, NotePriority, OutOfRange, PickupRoles,
+    WheelMode,
+};
 
 #[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputModeParam {
@@ -35,6 +38,75 @@ pub enum SelectorParam {
     MiddleNeck,
     #[id = "neck"]
     Neck,
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArticulationParam {
+    #[id = "normal"]
+    Normal,
+    #[id = "palm_mute"]
+    #[name = "Palm Mute"]
+    PalmMute,
+    #[id = "legato"]
+    Legato,
+    #[id = "slide"]
+    Slide,
+    #[id = "dead"]
+    #[name = "Dead Notes"]
+    Dead,
+}
+
+impl ArticulationParam {
+    pub fn to_engine(self) -> Articulation {
+        match self {
+            Self::Normal => Articulation::Normal,
+            Self::PalmMute => Articulation::PalmMute,
+            Self::Legato => Articulation::Legato,
+            Self::Slide => Articulation::Slide,
+            Self::Dead => Articulation::Dead,
+        }
+    }
+
+    pub fn from_engine(a: Articulation) -> Self {
+        match a {
+            Articulation::Normal => Self::Normal,
+            Articulation::PalmMute => Self::PalmMute,
+            Articulation::Legato => Self::Legato,
+            Articulation::Slide => Self::Slide,
+            Articulation::Dead => Self::Dead,
+        }
+    }
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WheelModeParam {
+    #[id = "last"]
+    #[name = "Last Note"]
+    LastNote,
+    #[id = "all"]
+    #[name = "All Notes"]
+    AllNotes,
+    #[id = "off"]
+    Off,
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutOfRangeParam {
+    #[id = "ignore"]
+    Ignore,
+    #[id = "fold"]
+    #[name = "Fold by Octaves"]
+    Fold,
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriorityParam {
+    #[id = "newest"]
+    #[name = "Newest Note"]
+    Newest,
+    #[id = "oldest"]
+    #[name = "Oldest Note"]
+    Oldest,
 }
 
 #[derive(Params)]
@@ -144,6 +216,40 @@ pub struct WingfretParams {
     #[id = "damping"]
     pub damping: FloatParam,
 
+    // Performance (M2).
+    #[id = "articulation"]
+    pub articulation: EnumParam<ArticulationParam>,
+    #[id = "palm_mute"]
+    pub palm_mute: FloatParam,
+    #[id = "palm_depth"]
+    pub palm_depth: FloatParam,
+    #[id = "palm_position"]
+    pub palm_position: FloatParam,
+    #[id = "auto_legato"]
+    pub auto_legato: BoolParam,
+    #[id = "legato_range"]
+    pub legato_range: IntParam,
+    #[id = "vibrato_depth"]
+    pub vibrato_depth: FloatParam,
+    #[id = "vibrato_rate"]
+    pub vibrato_rate: FloatParam,
+    #[id = "hand_position"]
+    pub hand_position: IntParam,
+    #[id = "keyswitches"]
+    pub keyswitches: BoolParam,
+    #[id = "keyswitch_base"]
+    pub keyswitch_base: IntParam,
+    #[id = "palm_cc"]
+    pub palm_cc: IntParam,
+    #[id = "vibrato_cc"]
+    pub vibrato_cc: IntParam,
+    #[id = "wheel_mode"]
+    pub wheel_mode: EnumParam<WheelModeParam>,
+    #[id = "out_of_range"]
+    pub out_of_range: EnumParam<OutOfRangeParam>,
+    #[id = "priority"]
+    pub priority: EnumParam<PriorityParam>,
+
     #[id = "output_trim"]
     pub output_trim: FloatParam,
     #[id = "di_tilt"]
@@ -201,6 +307,56 @@ impl Default for WingfretParams {
             release_mute: percent("Release Mute", 0.85),
             idle_mute: BoolParam::new("Mute Unplayed Strings", true),
             damping: percent("String Damping", 0.0),
+            articulation: EnumParam::new("Articulation", ArticulationParam::Normal),
+            palm_mute: percent("Palm Mute", 0.0),
+            palm_depth: percent("Palm Mute Depth (keyswitch)", 0.6),
+            palm_position: mm("Palm Position (from bridge)", 12.0, 3.0, 60.0),
+            auto_legato: BoolParam::new("Auto Legato (overlapping notes)", true),
+            legato_range: IntParam::new("Hammer-on Range", 5, IntRange::Linear { min: 1, max: 12 })
+                .with_unit(" st"),
+            vibrato_depth: FloatParam::new(
+                "Vibrato Depth",
+                0.4,
+                FloatRange::Linear { min: 0.0, max: 2.0 },
+            )
+            .with_unit(" st")
+            .with_step_size(0.01),
+            vibrato_rate: FloatParam::new(
+                "Vibrato Rate",
+                5.5,
+                FloatRange::Linear { min: 2.0, max: 10.0 },
+            )
+            .with_unit(" Hz")
+            .with_step_size(0.1),
+            hand_position: IntParam::new(
+                "Fret Hand Position",
+                0,
+                IntRange::Linear { min: 0, max: 24 },
+            )
+            .with_value_to_string(std::sync::Arc::new(|v| {
+                if v == 0 { "Auto".to_string() } else { format!("Fret {v}") }
+            }))
+            .with_string_to_value(std::sync::Arc::new(|s| {
+                let t = s.trim().trim_start_matches("Fret").trim();
+                if t.eq_ignore_ascii_case("auto") { Some(0) } else { t.parse().ok() }
+            })),
+            keyswitches: BoolParam::new("Keyswitches", true).non_automatable(),
+            keyswitch_base: IntParam::new(
+                "Keyswitch Base Key",
+                24,
+                IntRange::Linear { min: 0, max: 123 },
+            )
+            .non_automatable(),
+            palm_cc: IntParam::new("Palm Mute CC", 4, IntRange::Linear { min: 0, max: 119 })
+                .non_automatable(),
+            vibrato_cc: IntParam::new("Vibrato CC", 1, IntRange::Linear { min: 0, max: 119 })
+                .non_automatable(),
+            wheel_mode: EnumParam::new("Pitch Wheel Bends", WheelModeParam::LastNote)
+                .non_automatable(),
+            out_of_range: EnumParam::new("Out-of-Range Notes", OutOfRangeParam::Ignore)
+                .non_automatable(),
+            priority: EnumParam::new("When Strings Run Out, Keep", PriorityParam::Newest)
+                .non_automatable(),
             output_trim: db("Output Trim", 0.0, -24.0, 12.0),
             di_tilt: db("DI Tilt", 0.0, -6.0, 6.0),
             di_resonance: FloatParam::new(
@@ -228,6 +384,34 @@ impl WingfretParams {
         s.performer.bend_range = self.bend_range.value();
         s.performer.mpe_bend_range = self.mpe_bend_range.value();
         s.performer.bend_open_strings = self.bend_open.value();
+        s.performer.articulation = self.articulation.value().to_engine();
+        s.performer.palm = self.palm_mute.value();
+        s.performer.palm_depth = self.palm_depth.value();
+        s.performer.palm_position_m = self.palm_position.value() * 1e-3;
+        s.performer.legato =
+            if self.auto_legato.value() { LegatoMode::Overlap } else { LegatoMode::Off };
+        s.performer.legato_max = self.legato_range.value() as f32;
+        s.performer.vibrato_depth = self.vibrato_depth.value();
+        s.vibrato_rate_hz = self.vibrato_rate.value();
+        let hand = self.hand_position.value();
+        s.hand_lock = (hand > 0).then_some(hand as f32);
+        s.performer.keyswitches = self.keyswitches.value();
+        s.performer.keyswitch_base = self.keyswitch_base.value().clamp(0, 123) as u8;
+        s.performer.palm_cc = self.palm_cc.value().clamp(0, 119) as u8;
+        s.performer.vibrato_cc = self.vibrato_cc.value().clamp(0, 119) as u8;
+        s.performer.wheel_mode = match self.wheel_mode.value() {
+            WheelModeParam::LastNote => WheelMode::LastNote,
+            WheelModeParam::AllNotes => WheelMode::AllNotes,
+            WheelModeParam::Off => WheelMode::Off,
+        };
+        s.performer.out_of_range = match self.out_of_range.value() {
+            OutOfRangeParam::Ignore => OutOfRange::Ignore,
+            OutOfRangeParam::Fold => OutOfRange::Fold,
+        };
+        s.performer.priority = match self.priority.value() {
+            PriorityParam::Newest => NotePriority::Newest,
+            PriorityParam::Oldest => NotePriority::Oldest,
+        };
         s.reference_hz = self.reference.value();
         s.capo = self.capo.value() as f32;
         s.pickups = PickupRoles {

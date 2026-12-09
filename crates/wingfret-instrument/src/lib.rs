@@ -105,6 +105,45 @@ pub struct PickupDef {
     pub output: f32,
 }
 
+/// Weights for the fingering solver. Every field has a default; an instrument file may override
+/// any of them in a `[fingering]` table. Costs are unitless; lower total cost wins.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct FingeringWeights {
+    /// Longest comfortable stretch of the fretting hand, millimetres along the neck (between the
+    /// lowest and highest fretted fret wires). About four frets at the nut on a 25.5" scale.
+    pub max_span_mm: f32,
+    /// Cost per fret of moving the hand away from its current position.
+    pub move_per_fret: f32,
+    /// Cost per fret of playing higher up the neck.
+    pub height_per_fret: f32,
+    /// Bonus (negative cost) for an open string.
+    pub open_string: f32,
+    /// Cost of cutting off a string that is still ringing after its key was released.
+    pub cut_ringing: f32,
+    /// Cost of taking a string whose key is still held (the old note stops).
+    pub steal_held: f32,
+    /// Cost per unplayed string between played strings of a chord (it must be muted).
+    pub inner_gap: f32,
+    /// Bonus for staying on the same string for a legato transition.
+    pub legato_same_string: f32,
+}
+
+impl Default for FingeringWeights {
+    fn default() -> Self {
+        Self {
+            max_span_mm: 105.0,
+            move_per_fret: 1.0,
+            height_per_fret: 0.15,
+            open_string: 1.5,
+            cut_ringing: 3.0,
+            steal_held: 40.0,
+            inner_gap: 2.0,
+            legato_same_string: 12.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MidiConventions {
@@ -140,6 +179,8 @@ pub struct InstrumentDef {
     pub pickups: Vec<PickupDef>,
     #[serde(default)]
     pub midi: MidiConventions,
+    #[serde(default)]
+    pub fingering: FingeringWeights,
 }
 
 fn d_gauge() -> f32 {
@@ -294,6 +335,19 @@ pub fn validate(mut def: InstrumentDef) -> Result<Loaded, Error> {
         c.f(&format!("{name} resonance_hz"), &mut p.resonance_hz, 1000.0, 12000.0);
         c.f(&format!("{name} resonance_q"), &mut p.resonance_q, 0.3, 6.0);
         c.f(&format!("{name} output"), &mut p.output, 0.0, 4.0);
+    }
+    let f = &mut def.fingering;
+    c.f("fingering max_span_mm", &mut f.max_span_mm, 40.0, 250.0);
+    for (name, v) in [
+        ("move_per_fret", &mut f.move_per_fret),
+        ("height_per_fret", &mut f.height_per_fret),
+        ("open_string", &mut f.open_string),
+        ("cut_ringing", &mut f.cut_ringing),
+        ("steal_held", &mut f.steal_held),
+        ("inner_gap", &mut f.inner_gap),
+        ("legato_same_string", &mut f.legato_same_string),
+    ] {
+        c.f(&format!("fingering {name}"), v, 0.0, 1000.0);
     }
     Ok(Loaded { def, warnings })
 }

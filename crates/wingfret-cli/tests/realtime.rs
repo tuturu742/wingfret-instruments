@@ -64,6 +64,35 @@ fn engine_does_not_allocate_on_the_audio_path() {
         e.handle(InputEvent::NoteOff { channel: 1 + round % 4, key, voice_id: None });
         e.render(&mut buf);
     }
+    // M2 paths: queued chords across blocks, keyswitches, legato, slides, palm mute, vibrato,
+    // transport jumps, hand lock.
+    e.set_settings(&EngineSettings::default());
+    let on = |key| InputEvent::NoteOn { channel: 0, key, velocity: 0.8, voice_id: None };
+    let off = |key| InputEvent::NoteOff { channel: 0, key, voice_id: None };
+    for round in 0..20u32 {
+        for (i, k) in [48u8, 52, 55, 60, 64].into_iter().enumerate() {
+            e.queue(round * 7 + i as u32 * 300, on(k));
+        }
+        e.queue(10, on(24 + (round % 5) as u8));
+        e.queue(20, InputEvent::Cc { channel: 0, cc: 1, value: (round % 3) as f32 * 0.5 });
+        e.queue(30, InputEvent::Cc { channel: 0, cc: 4, value: (round % 2) as f32 });
+        e.render(&mut buf);
+        e.render(&mut buf);
+        for k in [48u8, 52, 55, 60, 64] {
+            e.queue(0, off(k));
+        }
+        e.queue(5, on(57));
+        e.queue(4000, on(59));
+        e.queue(8000, off(59));
+        e.queue(9000, off(57));
+        for _ in 0..25 {
+            e.render(&mut buf);
+        }
+        e.set_hand_lock(if round % 2 == 0 { Some(7.0) } else { None });
+        e.queue(50_000, on(62));
+        e.transport_jump();
+        let _ = e.view();
+    }
     e.handle(InputEvent::AllNotesOff);
     e.reset();
     e.render(&mut buf);
