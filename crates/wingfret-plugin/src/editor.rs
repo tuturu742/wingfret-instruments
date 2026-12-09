@@ -38,24 +38,7 @@ const PAD_PX: f32 = 10.0;
 
 const INLAYS: [u32; 10] = [3, 5, 7, 9, 12, 15, 17, 19, 21, 24];
 
-/// Colours: slate from the concept silhouettes, with one warm accent.
-mod col {
-    use egui::Color32;
-    pub const BG: Color32 = Color32::from_rgb(0x1b, 0x20, 0x29);
-    pub const PANEL: Color32 = Color32::from_rgb(0x25, 0x2d, 0x3a);
-    pub const BODY: Color32 = Color32::from_rgb(0x2f, 0x39, 0x49);
-    pub const BODY_EDGE: Color32 = Color32::from_rgb(0x4a, 0x56, 0x6a);
-    pub const BOARD: Color32 = Color32::from_rgb(0x3a, 0x2f, 0x2b);
-    pub const FRET: Color32 = Color32::from_rgb(0xb8, 0xbd, 0xc6);
-    pub const NUT: Color32 = Color32::from_rgb(0xe6, 0xe1, 0xd3);
-    pub const INLAY: Color32 = Color32::from_rgb(0x8e, 0x95, 0xa3);
-    pub const STRING: Color32 = Color32::from_rgb(0xd5, 0xd8, 0xde);
-    pub const WOUND: Color32 = Color32::from_rgb(0xc9, 0xb3, 0x8a);
-    pub const PICKUP: Color32 = Color32::from_rgb(0x12, 0x15, 0x1b);
-    pub const TEXT: Color32 = Color32::from_rgb(0xc4, 0xcb, 0xd6);
-    pub const DIM: Color32 = Color32::from_rgb(0x7d, 0x87, 0x97);
-    pub const ACCENT: Color32 = Color32::from_rgb(0xe8, 0xa3, 0x3c);
-}
+use crate::palette as col;
 
 pub struct Editor {
     params: Arc<WingfretParams>,
@@ -69,6 +52,15 @@ pub struct Editor {
     instruments: &'static [&'static str],
     /// Last preset chosen in this window (presets are not stored: the parameters are).
     preset: Option<usize>,
+    logo: Option<egui::TextureHandle>,
+}
+
+/// The logo for the header, drawn by `design/tools/make_logo.py` (RGBA, 2x for HiDPI).
+const LOGO_RGBA: &[u8] = include_bytes!("../assets/logo-header.rgba");
+const LOGO_PX: [usize; 2] = [39, 64];
+
+fn logo_image() -> egui::ColorImage {
+    egui::ColorImage::from_rgba_unmultiplied(LOGO_PX, LOGO_RGBA)
 }
 
 impl Editor {
@@ -90,6 +82,7 @@ impl Editor {
             presets,
             instruments,
             preset: None,
+            logo: None,
         }
     }
 }
@@ -102,11 +95,9 @@ impl NiceEguiApp for Editor {
         _frame: &mut nice_plug_egui::Frame,
     ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
         let mut style = (*egui_ctx.global_style()).clone();
-        style.visuals = egui::Visuals::dark();
-        style.visuals.panel_fill = col::BG;
-        style.visuals.window_fill = col::BG;
-        style.visuals.selection.bg_fill = col::ACCENT.gamma_multiply(0.6);
+        style.visuals = col::visuals();
         egui_ctx.set_global_style(style);
+        self.logo = Some(egui_ctx.load_texture("logo", logo_image(), egui::TextureOptions::LINEAR));
         self.gui = Some(nice_gui_ctx);
         Ok(())
     }
@@ -127,6 +118,11 @@ impl NiceEguiApp for Editor {
 
         egui::Frame::new().fill(col::BG).inner_margin(10.0).show(ui, |ui| {
             ui.horizontal(|ui| {
+                if let Some(logo) = &self.logo {
+                    let h = 32.0;
+                    let w = h * LOGO_PX[0] as f32 / LOGO_PX[1] as f32;
+                    ui.add(egui::Image::new((logo.id(), egui::vec2(w, h))));
+                }
                 ui.label(egui::RichText::new("WINGFRET").color(col::ACCENT).strong().size(16.0));
                 ui.add(widgets::ParamSlider::for_param(&p.instrument, &setter).with_width(110.0));
                 let shown = self
@@ -654,5 +650,14 @@ fn mirror(shape: &mut Shape, axis2: f32) {
         }
         Shape::Text(t) => t.pos.x = axis2 - t.pos.x - t.galley.size().x,
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod logo_tests {
+    #[test]
+    fn logo_bitmap_matches_its_size() {
+        assert_eq!(super::LOGO_RGBA.len(), super::LOGO_PX[0] * super::LOGO_PX[1] * 4);
+        let _ = super::logo_image();
     }
 }

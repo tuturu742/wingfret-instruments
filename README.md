@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/logo/wingfret-logo.svg">
+    <img src="design/logo/wingfret-logo-ink.svg" alt="Wingfret logo: a guitar whose body turns into a wing, with a feather headstock" height="200">
+  </picture>
+</p>
+
 # Wingfret Guitars
 
 Physically modelled guitar and bass instrument plugin. No samples: every string is simulated.
@@ -101,3 +108,11 @@ Offline: `cargo run --release -p wingfret-cli -- play tests/clips/m2-01-palm-mut
 ## Licence
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+## Logo
+
+`design/logo/`: the logo for dark backgrounds (`wingfret-logo.svg`), for light ones
+(`wingfret-logo-ink.svg`) and a simplified icon for 16 to 64 px (`wingfret-icon.svg`, with PNGs).
+Colours follow `docs/palette.md`. They are built by `design/tools/make_logo.py` from the owner's concept (`concept.jpg`, the wing),
+the Wren body outline and a feather headstock.
+
