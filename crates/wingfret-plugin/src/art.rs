@@ -93,13 +93,13 @@ fn flatten(d: &str) -> Option<Vec<Vec2>> {
     let emit = |cmd: char, nums: &[f32], cur: &mut Vec2, out: &mut Vec<Vec2>| -> Option<()> {
         match cmd {
             'M' | 'L' => {
-                for p in nums.chunks_exact(2) {
+                for p in nums.as_chunks::<2>().0 {
                     *cur = vec2(p[0], p[1]);
                     out.push(*cur);
                 }
             }
             'C' => {
-                for c in nums.chunks_exact(6) {
+                for c in nums.as_chunks::<6>().0 {
                     let (p0, p1, p2, p3) =
                         (*cur, vec2(c[0], c[1]), vec2(c[2], c[3]), vec2(c[4], c[5]));
                     let len = (p1 - p0).length() + (p2 - p1).length() + (p3 - p2).length();
@@ -233,7 +233,9 @@ mod tests {
             assert!(o.points.len() > 30, "{name}: {} points", o.points.len());
             let tri: f32 = o
                 .triangles
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .map(|t| {
                     let [a, b, c] = [0, 1, 2].map(|i| o.points[t[i] as usize]);
                     0.5 * cross(a, b, c).abs()
