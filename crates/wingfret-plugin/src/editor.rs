@@ -3,11 +3,14 @@
 //!
 //! The neck, frets, strings, pickups and bridge are drawn from the instrument file in real-world
 //! units: one pixels-per-millimetre scale for the whole instrument (architecture section 15).
-//! Body and headstock vector assets arrive in M6; until then the body is a plain silhouette.
+//! The body and headstock are vector assets in millimetres (see [`crate::art`]) placed at the bridge
+//! and the nut. The left-handed view mirrors the whole drawing.
 
+use crate::art::{self, Outline};
 use crate::params::WingfretParams;
 use crate::shared::{Shared, Snapshot};
-use egui::{Align2, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
+use egui::epaint::{Mesh, Vertex, WHITE_UV};
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 use nice_plug::context::gui::GuiContext;
 use nice_plug_egui::{NiceEguiApp, widgets};
 use std::sync::Arc;
@@ -16,17 +19,21 @@ use wingfret_perform::Articulation;
 
 /// Window sizes: the bass entry is wider for the longer neck.
 pub const WINDOW_W: f32 = 1100.0;
-pub const WINDOW_H: f32 = 380.0;
+pub const WINDOW_H: f32 = 600.0;
 pub const BASS_WINDOW_W: f32 = 1300.0;
+/// Tallest the instrument drawing may be; a wider body makes the whole drawing smaller.
+const MAX_DRAWING_H_PX: f32 = 420.0;
 
 /// Neck dimensions not (yet) in the instrument file, millimetres.
 const NUT_SPREAD_MM: f32 = 35.0;
 const BRIDGE_SPREAD_MM: f32 = 52.0;
 const BOARD_MARGIN_MM: f32 = 3.5;
-/// How far the body silhouette extends past the bridge.
+/// Without a body asset: how far a plain body extends past the bridge.
 const BODY_TAIL_MM: f32 = 60.0;
-/// Room left of the nut for string names.
-const LEFT_PAD_PX: f32 = 34.0;
+/// Headless instruments: the string anchor block left of the nut.
+const HEADLESS_BLOCK_MM: f32 = 22.0;
+/// Room around the drawing.
+const PAD_PX: f32 = 10.0;
 
 const INLAYS: [u32; 10] = [3, 5, 7, 9, 12, 15, 17, 19, 21, 24];
 
@@ -36,6 +43,7 @@ mod col {
     pub const BG: Color32 = Color32::from_rgb(0x1b, 0x20, 0x29);
     pub const PANEL: Color32 = Color32::from_rgb(0x25, 0x2d, 0x3a);
     pub const BODY: Color32 = Color32::from_rgb(0x2f, 0x39, 0x49);
+    pub const BODY_EDGE: Color32 = Color32::from_rgb(0x4a, 0x56, 0x6a);
     pub const BOARD: Color32 = Color32::from_rgb(0x3a, 0x2f, 0x2b);
     pub const FRET: Color32 = Color32::from_rgb(0xb8, 0xbd, 0xc6);
     pub const NUT: Color32 = Color32::from_rgb(0xe6, 0xe1, 0xd3);
@@ -104,6 +112,7 @@ impl NiceEguiApp for Editor {
                 ui.add(widgets::ParamSlider::for_param(&p.palm_mute, &setter).with_width(90.0));
                 ui.label("Hand");
                 ui.add(widgets::ParamSlider::for_param(&p.hand_position, &setter).with_width(80.0));
+                ui.add(widgets::ParamSlider::for_param(&p.left_handed, &setter).with_width(90.0));
                 if snap.dropped > 0 || snap.out_of_range > 0 {
                     ui.add_space(12.0);
                     ui.label(
@@ -117,7 +126,7 @@ impl NiceEguiApp for Editor {
             });
             ui.add_space(8.0);
 
-            let clicked = draw_fretboard(ui, &self.inst, p, &snap);
+            let clicked = draw_fretboard(ui, &self.inst, p, &snap, p.left_handed.value());
             if let Some(fret) = clicked {
                 setter.begin_set_parameter(&p.hand_position);
                 setter.set_parameter(&p.hand_position, fret);
@@ -263,40 +272,78 @@ pub fn draw_fretboard(
     inst: &InstrumentDef,
     p: &WingfretParams,
     snap: &Snapshot,
+    left_handed: bool,
 ) -> Option<i32> {
     let n = inst.strings.len().min(MAX_STRINGS);
     let last = n.saturating_sub(1);
     let frets = if inst.fret_count == 0 { 24.0 } else { inst.fret_count as f32 };
     let fretless = inst.fret_count == 0 || p.fretless.value();
+    let body = art::body(&inst.body);
+    let head = inst.headstock.as_deref().and_then(art::headstock);
     let width = ui.available_width();
     let length_mm = Geo::length_for(inst);
-    let px_per_mm = (width - LEFT_PAD_PX - 8.0) / (length_mm + BODY_TAIL_MM);
-    let height = (BRIDGE_SPREAD_MM + 2.0 * BOARD_MARGIN_MM + 24.0) * px_per_mm + 30.0;
+    // Extent of the drawing around the nut-to-bridge span, millimetres.
+    let head_mm = head.map_or(HEADLESS_BLOCK_MM, |h| -h.min.x) + 8.0;
+    let tail_mm = body.map_or(BODY_TAIL_MM, |b| b.max.x);
+    let board_mm = 0.5 * BRIDGE_SPREAD_MM + BOARD_MARGIN_MM + 8.0;
+    let up_mm = [body.map(|b| -b.min.y), head.map(|h| -h.min.y)]
+        .into_iter()
+        .flatten()
+        .fold(board_mm, f32::max);
+    let down_mm = [body.map(|b| b.max.y), head.map(|h| h.max.y)]
+        .into_iter()
+        .flatten()
+        .fold(board_mm, f32::max);
+    let px_per_mm = ((width - 2.0 * PAD_PX) / (head_mm + length_mm + tail_mm))
+        .min(MAX_DRAWING_H_PX / (up_mm + down_mm));
+    let height = (up_mm + down_mm) * px_per_mm + 2.0 * PAD_PX;
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    let g =
-        Geo::new(inst, px_per_mm, rect.left() + LEFT_PAD_PX, rect.top() + 0.5 * (height - 18.0));
+    // Centred horizontally when the height limits the scale.
+    let spare = width - 2.0 * PAD_PX - (head_mm + length_mm + tail_mm) * px_per_mm;
+    let g = Geo::new(
+        inst,
+        px_per_mm,
+        rect.left() + PAD_PX + 0.5 * spare + head_mm * px_per_mm,
+        rect.top() + PAD_PX + up_mm * px_per_mm,
+    );
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 6.0, col::PANEL);
+    let mut sh: Vec<Shape> = Vec::with_capacity(256);
+    sh.push(Shape::rect_filled(rect, 6.0, col::PANEL));
     let m = BOARD_MARGIN_MM * px_per_mm;
-
-    // Body silhouette from the end of the fretboard past the bridge (vector body in M6).
     let end = frets + 0.3;
-    let board_end_x = g.fret_x(0, end).min(g.fret_x(last, end));
-    let far_bridge = (0..n).map(|s| g.bridge_x(s)).fold(0.0, f32::max);
-    let body = Rect::from_min_max(
-        pos2(board_end_x - 20.0 * px_per_mm, g.mid_y - g.spread(far_bridge) - 40.0 * px_per_mm),
-        pos2(
-            far_bridge + BODY_TAIL_MM * px_per_mm,
-            g.mid_y + g.spread(far_bridge) + 40.0 * px_per_mm,
-        ),
-    )
-    .intersect(rect.shrink(2.0));
-    painter.rect_filled(body, 18.0, col::BODY);
+
+    // Body at the bridge (the middle of a slanted bridge), headstock at the nut.
+    let bridge = pos2(0.5 * (g.bridge_x(0) + g.bridge_x(last)), g.mid_y);
+    let nut = pos2(0.5 * (g.fret_x(0, 0.0) + g.fret_x(last, 0.0)), g.mid_y);
+    match body {
+        Some(b) => outline_shapes(&mut sh, b, bridge, px_per_mm),
+        None => {
+            let board_end_x = g.fret_x(0, end).min(g.fret_x(last, end));
+            let r = Rect::from_min_max(
+                pos2(board_end_x, g.mid_y - 2.0 * g.spread(bridge.x)),
+                pos2(bridge.x + BODY_TAIL_MM * px_per_mm, g.mid_y + 2.0 * g.spread(bridge.x)),
+            );
+            sh.push(Shape::rect_filled(r, 18.0, col::BODY));
+        }
+    }
+    match head {
+        Some(h) => outline_shapes(&mut sh, h, nut, px_per_mm),
+        None => {
+            // Headless: the block that holds the string ends.
+            let [a, b] = g.across(Some(0.0), m + 2.0 * px_per_mm);
+            let back = vec2(-HEADLESS_BLOCK_MM * px_per_mm, 0.0);
+            sh.push(Shape::convex_polygon(
+                vec![a + back, a, b, b + back],
+                col::BODY,
+                Stroke::new(1.0, col::BODY_EDGE),
+            ));
+        }
+    }
 
     // Fretboard: from the (slanted) nut to the (slanted) end of the board.
     let [nut_a, nut_b] = g.across(Some(0.0), m);
     let [end_a, end_b] = g.across(Some(end), m);
-    painter.add(egui::Shape::convex_polygon(
+    sh.push(egui::Shape::convex_polygon(
         vec![nut_a, end_a, end_b, nut_b],
         col::BOARD,
         Stroke::NONE,
@@ -307,21 +354,20 @@ pub fn draw_fretboard(
         let x = 0.5 * (g.wire_x(f as f32 - 1.0) + g.wire_x(f as f32));
         let r = 2.2 * px_per_mm;
         if fretless {
-            painter.circle_filled(pos2(x, g.mid_y - g.spread(x) - 0.6 * m), 0.5 * r, col::INLAY);
+            sh.push(Shape::circle_filled(
+                pos2(x, g.mid_y - g.spread(x) - 0.6 * m),
+                0.5 * r,
+                col::INLAY,
+            ));
         } else if f % 12 == 0 {
             let dy = 0.45 * g.spread(x);
-            painter.circle_filled(pos2(x, g.mid_y - dy), r, col::INLAY);
-            painter.circle_filled(pos2(x, g.mid_y + dy), r, col::INLAY);
+            sh.push(Shape::circle_filled(pos2(x, g.mid_y - dy), r, col::INLAY));
+            sh.push(Shape::circle_filled(pos2(x, g.mid_y + dy), r, col::INLAY));
         } else {
-            painter.circle_filled(pos2(x, g.mid_y), r, col::INLAY);
+            sh.push(Shape::circle_filled(pos2(x, g.mid_y), r, col::INLAY));
         }
-        painter.text(
-            pos2(x, rect.bottom() - 9.0),
-            Align2::CENTER_CENTER,
-            f.to_string(),
-            FontId::proportional(11.0),
-            col::DIM,
-        );
+        let y = g.mid_y + g.spread(x) + m + 8.0;
+        sh.push(text(&painter, pos2(x, y), Align2::CENTER_CENTER, f.to_string(), 11.0, col::DIM));
     }
 
     // Hand position band (follows the fan).
@@ -330,7 +376,7 @@ pub fn draw_fretboard(
     let bot = (hand + 3.0).min(frets);
     let [ta, tb] = g.across(Some(top), m);
     let [ba, bb] = g.across(Some(bot), m);
-    painter.add(egui::Shape::convex_polygon(
+    sh.push(egui::Shape::convex_polygon(
         vec![ta, ba, bb, tb],
         col::ACCENT.gamma_multiply(0.10),
         if snap.hand_locked { Stroke::new(1.5, col::ACCENT) } else { Stroke::NONE },
@@ -344,9 +390,9 @@ pub fn draw_fretboard(
         } else {
             Stroke::new(1.6, col::FRET)
         };
-        painter.line_segment(line, stroke);
+        sh.push(Shape::line_segment(line, stroke));
     }
-    painter.line_segment([nut_a, nut_b], Stroke::new(3.0 * px_per_mm.max(1.0), col::NUT));
+    sh.push(Shape::line_segment([nut_a, nut_b], Stroke::new(3.0 * px_per_mm.max(1.0), col::NUT)));
 
     // Pickups (angled: treble and bass ends at their own distances from the bridge).
     for pu in &inst.pickups {
@@ -368,7 +414,7 @@ pub fn draw_fretboard(
                 pos2(bot.x + half_w, bot.y),
                 pos2(bot.x - half_w, bot.y),
             ];
-            painter.add(egui::Shape::convex_polygon(quad, col::PICKUP, Stroke::new(1.0, col::DIM)));
+            sh.push(egui::Shape::convex_polygon(quad, col::PICKUP, Stroke::new(1.0, col::DIM)));
         }
     }
 
@@ -381,7 +427,7 @@ pub fn draw_fretboard(
             g.string_y(last, g.bridge_x(last)) + m,
         );
         let shade = vec![pa, pos2(g.bridge_x(0), pa.y), pos2(g.bridge_x(last), pb.y), pb];
-        painter.add(egui::Shape::convex_polygon(
+        sh.push(egui::Shape::convex_polygon(
             shade,
             col::ACCENT.gamma_multiply(0.15 + 0.35 * snap.palm),
             Stroke::NONE,
@@ -389,14 +435,14 @@ pub fn draw_fretboard(
     }
     let pick_x = g.bridge_dist_x(0, p.pick_position.value() * 1e-3);
     let ty = g.string_y(0, pick_x) - m - 2.0;
-    painter.add(egui::Shape::convex_polygon(
+    sh.push(egui::Shape::convex_polygon(
         vec![pos2(pick_x - 5.0, ty - 8.0), pos2(pick_x + 5.0, ty - 8.0), pos2(pick_x, ty)],
         col::ACCENT,
         Stroke::NONE,
     ));
 
     // Bridge (slanted on a multiscale instrument).
-    painter.line_segment(g.across(None, 2.0 * px_per_mm), Stroke::new(4.0, col::FRET));
+    sh.push(Shape::line_segment(g.across(None, 2.0 * px_per_mm), Stroke::new(4.0, col::FRET)));
 
     // Strings, names and live fingering. Labels and dots are sized from the local string spacing.
     let gap_at = |x: f32| 2.0 * g.spread(x) / (n.max(2) - 1) as f32;
@@ -407,14 +453,15 @@ pub fn draw_fretboard(
         let b = pos2(g.bridge_x(s), g.string_y(s, g.bridge_x(s)));
         let w = (def.gauge_in * 25.4 * px_per_mm).clamp(0.8, 3.0);
         let c = if def.wound { col::WOUND } else { col::STRING };
-        painter.line_segment([a, b], Stroke::new(w, c));
-        painter.text(
-            pos2(rect.left() + LEFT_PAD_PX * 0.45, a.y),
-            Align2::CENTER_CENTER,
+        sh.push(Shape::line_segment([a, b], Stroke::new(w, c)));
+        sh.push(text(
+            &painter,
+            pos2(nut_x - gap_at(nut_x) - 6.0, a.y),
+            Align2::RIGHT_CENTER,
             note_name(def.note),
-            FontId::monospace(label_px),
+            label_px,
             col::TEXT,
-        );
+        ));
         if let Some(f) = snap.frets[s] {
             let held = snap.held[s];
             let x = if f <= 0.0 {
@@ -429,23 +476,32 @@ pub fn draw_fretboard(
             let r = (0.42 * gap_at(x)).clamp(2.5, 8.0);
             let pos = pos2(x, g.string_y(s, x));
             if f <= 0.0 || !held {
-                painter.circle_stroke(pos, r - 0.75, Stroke::new(1.5, col::ACCENT));
+                sh.push(Shape::circle_stroke(pos, r - 0.75, Stroke::new(1.5, col::ACCENT)));
             } else {
-                painter.circle_filled(pos, r, col::ACCENT);
+                sh.push(Shape::circle_filled(pos, r, col::ACCENT));
             }
             if snap.articulation == Articulation::PalmMute || snap.palm > 0.0 {
-                painter.circle_stroke(pos, r + 1.5, Stroke::new(1.0, col::DIM));
+                sh.push(Shape::circle_stroke(pos, r + 1.5, Stroke::new(1.0, col::DIM)));
             }
         }
     }
+
+    let axis2 = rect.left() + rect.right();
+    if left_handed {
+        sh.iter_mut().for_each(|s| mirror(s, axis2));
+    }
+    painter.extend(sh);
 
     // Manual override: click a fret to lock the hand there; nut or right-click returns to auto.
     if resp.secondary_clicked() {
         return Some(0);
     }
     if resp.clicked()
-        && let Some(pos) = resp.interact_pointer_pos()
+        && let Some(mut pos) = resp.interact_pointer_pos()
     {
+        if left_handed {
+            pos.x = axis2 - pos.x;
+        }
         return Some(fret_at(&g, pos, frets));
     }
     None
@@ -462,4 +518,52 @@ fn fret_at(g: &Geo, pos: Pos2, frets: f32) -> i32 {
         }
     }
     frets as i32
+}
+
+/// A laid-out text shape (so the drawing can be mirrored before it is painted).
+fn text(
+    painter: &Painter,
+    pos: Pos2,
+    align: Align2,
+    s: impl ToString,
+    size: f32,
+    color: Color32,
+) -> Shape {
+    let galley = painter.layout_no_wrap(s.to_string(), FontId::monospace(size), color);
+    let r = align.anchor_size(pos, galley.size());
+    Shape::galley(r.min, galley, color)
+}
+
+/// A vector outline (millimetres) filled and edged, with its origin at `at`.
+fn outline_shapes(sh: &mut Vec<Shape>, o: &Outline, at: Pos2, px_per_mm: f32) {
+    let pts: Vec<Pos2> = o.points.iter().map(|p| at + *p * px_per_mm).collect();
+    let mesh = Mesh {
+        vertices: pts.iter().map(|&pos| Vertex { pos, uv: WHITE_UV, color: col::BODY }).collect(),
+        indices: o.triangles.clone(),
+        ..Default::default()
+    };
+    sh.push(Shape::mesh(mesh));
+    sh.push(Shape::closed_line(pts, Stroke::new(1.2, col::BODY_EDGE)));
+}
+
+/// Mirrors a shape about the vertical line `x = axis2 / 2`.
+fn mirror(shape: &mut Shape, axis2: f32) {
+    let fx = |p: &mut Pos2| p.x = axis2 - p.x;
+    match shape {
+        Shape::Vec(v) => v.iter_mut().for_each(|s| mirror(s, axis2)),
+        Shape::Circle(c) => fx(&mut c.center),
+        Shape::LineSegment { points, .. } => points.iter_mut().for_each(fx),
+        Shape::Path(p) => p.points.iter_mut().for_each(fx),
+        Shape::Mesh(m) => {
+            std::sync::Arc::make_mut(m).vertices.iter_mut().for_each(|v| fx(&mut v.pos))
+        }
+        Shape::Rect(r) => {
+            r.rect = Rect::from_min_max(
+                pos2(axis2 - r.rect.max.x, r.rect.min.y),
+                pos2(axis2 - r.rect.min.x, r.rect.max.y),
+            )
+        }
+        Shape::Text(t) => t.pos.x = axis2 - t.pos.x - t.galley.size().x,
+        _ => {}
+    }
 }

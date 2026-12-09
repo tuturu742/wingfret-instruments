@@ -305,6 +305,9 @@ pub struct WingfretParams {
     pub plucking: EnumParam<PluckingParam>,
     #[id = "fretless"]
     pub fretless: BoolParam,
+    /// Mirrors the instrument drawing (display only).
+    #[id = "left_handed"]
+    pub left_handed: BoolParam,
     #[id = "input_mode"]
     pub input_mode: EnumParam<InputModeParam>,
     #[id = "guitar_channel"]
@@ -457,6 +460,7 @@ impl WingfretParams {
             })),
             plucking: EnumParam::new("Plucking", d.plucking),
             fretless: BoolParam::new("Fretless", false).non_automatable(),
+            left_handed: BoolParam::new("Left-Handed View", false).non_automatable(),
             input_mode: EnumParam::new("Input Mode", InputModeParam::Keyboard).non_automatable(),
             guitar_channel: IntParam::new(
                 "Guitar Mode String 1 Channel",
