@@ -6,7 +6,7 @@
 
 use crate::event::{
     Articulation, EventBuf, InputEvent, InputMode, LegatoKind, NotePriority, OutOfRange,
-    PerformanceEvent, ReleaseMode, WheelMode,
+    PerformanceEvent, PluckKind, ReleaseMode, WheelMode,
 };
 use crate::fingering::{BoardState, Fretboard, MAX_CHORD, Occupancy, Placement};
 use wingfret_instrument::{InstrumentDef, MAX_STRINGS};
@@ -25,6 +25,8 @@ const SLIDE_MS_MIN: f32 = 30.0;
 const SLIDE_MS_MAX: f32 = 250.0;
 /// Most notes in one batch handled as a chord.
 const MAX_BATCH: usize = 32;
+/// Natural harmonics tried, strongest first (harmonic number).
+const HARMONICS: [f32; 7] = [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
 
 /// How overlapping notes are interpreted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -72,6 +74,8 @@ pub struct PerformerSettings {
     pub vibrato_depth: f32,
     /// Continuous palm mute from the UI / automation (0..1); combined with the CC and keyswitch.
     pub palm: f32,
+    /// Notes softer than this are ghost notes: picked and muted at once (0 = off).
+    pub ghost_velocity: f32,
 }
 
 impl Default for PerformerSettings {
@@ -96,6 +100,7 @@ impl Default for PerformerSettings {
             vibrato_cc: 1,
             vibrato_depth: 0.4,
             palm: 0.0,
+            ghost_velocity: 0.08,
         }
     }
 }
@@ -316,6 +321,11 @@ impl Performer {
         }
     }
 
+    /// True if `key` is an articulation keyswitch with the current settings.
+    pub fn is_keyswitch(&self, key: u8) -> bool {
+        self.keyswitch(key).is_some()
+    }
+
     fn keyswitch(&self, key: u8) -> Option<Articulation> {
         if !self.set.keyswitches || self.set.mode == InputMode::Guitar {
             return None;
@@ -496,6 +506,16 @@ impl Performer {
         voice_id: Option<i32>,
         out: &mut EventBuf,
     ) {
+        if self.artic == Articulation::Harmonic && self.set.mode != InputMode::Guitar {
+            let note = Note { channel, key, voice_id };
+            match self.harmonic_place(self.pitch(key)) {
+                Some((p, node)) => {
+                    self.pluck_kind(p, note, velocity, PluckKind::Harmonic { node }, out)
+                }
+                None => self.out_of_range += 1,
+            }
+            return;
+        }
         let Some(pitch) = self.playable_pitch(key) else {
             self.out_of_range += 1;
             return;
@@ -535,6 +555,13 @@ impl Performer {
 
     /// Simultaneous note-ons: one chord placement.
     fn flush_chord(&mut self, notes: &[(u8, u8, f32, Option<i32>)], out: &mut EventBuf) {
+        if self.artic == Articulation::Harmonic {
+            // Each harmonic finds its own string and node.
+            for &(c, k, v, id) in notes {
+                self.note_on(c, k, v, id, out);
+            }
+            return;
+        }
         match notes.len() {
             0 => {}
             1 => {
@@ -582,14 +609,58 @@ impl Performer {
         }
     }
 
+    /// Where to play `pitch` as a harmonic: a natural harmonic on an open string (strongest
+    /// first), otherwise fretted an octave below with the touch over the 12th fret above it.
+    fn harmonic_place(&self, pitch: f32) -> Option<(Placement, f32)> {
+        let st = self.board_state();
+        let free = |s: usize| st.occ[s] != Occupancy::Held;
+        for &h in HARMONICS.iter() {
+            let interval = 12.0 * h.log2();
+            let mut best: Option<usize> = None;
+            for s in 0..self.n {
+                if (pitch - self.open[s] - interval).abs() < 0.5
+                    && best.is_none_or(|b| free(s) && !free(b))
+                {
+                    best = Some(s);
+                }
+            }
+            if let Some(s) = best {
+                // The touch over the fret nearest the nut for this harmonic.
+                return Some((Placement { string: s, fret: 0.0 }, 1.0 - 1.0 / h));
+            }
+        }
+        let p = self.board.solve_note(&st, pitch - 12.0, None)?;
+        Some((p, 0.5))
+    }
+
     fn pluck(&mut self, p: Placement, note: Note, velocity: f32, out: &mut EventBuf) {
+        let ghost = velocity < self.set.ghost_velocity
+            && matches!(self.artic, Articulation::Normal | Articulation::PalmMute);
+        let kind = match self.artic {
+            _ if ghost => PluckKind::Ghost,
+            Articulation::Pinch => PluckKind::Pinch,
+            Articulation::Tap => PluckKind::Tap,
+            _ => PluckKind::Pick,
+        };
+        self.pluck_kind(p, note, velocity, kind, out);
+    }
+
+    fn pluck_kind(
+        &mut self,
+        p: Placement,
+        note: Note,
+        velocity: f32,
+        kind: PluckKind,
+        out: &mut EventBuf,
+    ) {
         let s = p.string;
         self.clock += 1;
         let dead = self.artic == Articulation::Dead;
+        let ghost = kind == PluckKind::Ghost;
         self.strings[s] = StringState {
             note: Some(note),
             held: true,
-            ringing: !dead,
+            ringing: !dead && !ghost,
             fret: p.fret,
             age: self.clock,
             ..Default::default()
@@ -597,9 +668,13 @@ impl Performer {
         self.track_hand(p.fret);
         self.last_string = Some(s);
         self.last_note_ms = self.now_ms;
-        out.push(PerformanceEvent::Pluck { string: s as u8, position: p.fret, velocity });
+        out.push(PerformanceEvent::Pluck { string: s as u8, position: p.fret, velocity, kind });
         if dead {
             out.push(PerformanceEvent::Release { string: s as u8, mode: ReleaseMode::Choke });
+            return;
+        }
+        if ghost {
+            out.push(PerformanceEvent::Release { string: s as u8, mode: ReleaseMode::Mute });
             return;
         }
         // Per-channel bend that arrived before the note (MPE, guitar mode).

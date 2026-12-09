@@ -13,6 +13,8 @@ use std::path::Path;
 pub const MAX_STRINGS: usize = 12;
 /// Maximum number of pickups on one instrument.
 pub const MAX_PICKUPS: usize = 4;
+/// Most body modes in a bridge definition.
+pub const MAX_BRIDGE_MODES: usize = 6;
 /// Current instrument file schema version.
 pub const SCHEMA_VERSION: u32 = 1;
 /// Lowest open-string frequency an instrument file may ask for. Capacity is sized from this.
@@ -144,6 +146,51 @@ impl Default for FingeringWeights {
     }
 }
 
+/// One resonant mode of the body as seen from the bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeMode {
+    pub hz: f32,
+    pub q: f32,
+    /// Peak admittance of this mode relative to the others.
+    #[serde(default = "d_one")]
+    pub weight: f32,
+}
+
+/// How much the bridge moves: couples the strings (sympathetic ringing) and lets the body take
+/// energy from them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeDef {
+    /// Peak admittance relative to the mean string impedance (0 = rigid bridge). Solid bodies are
+    /// small (around 0.005); acoustic bodies are much larger.
+    #[serde(default = "d_admittance")]
+    pub admittance: f32,
+    #[serde(default = "d_modes")]
+    pub modes: Vec<BridgeMode>,
+}
+
+impl Default for BridgeDef {
+    fn default() -> Self {
+        Self { admittance: d_admittance(), modes: d_modes() }
+    }
+}
+
+fn d_admittance() -> f32 {
+    0.005
+}
+
+/// Modes of a typical solid body: neck and body bending, then plate-like modes.
+fn d_modes() -> Vec<BridgeMode> {
+    vec![
+        BridgeMode { hz: 95.0, q: 25.0, weight: 0.8 },
+        BridgeMode { hz: 180.0, q: 30.0, weight: 1.0 },
+        BridgeMode { hz: 330.0, q: 35.0, weight: 0.7 },
+        BridgeMode { hz: 620.0, q: 30.0, weight: 0.5 },
+        BridgeMode { hz: 1150.0, q: 25.0, weight: 0.35 },
+    ]
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MidiConventions {
@@ -181,6 +228,8 @@ pub struct InstrumentDef {
     pub midi: MidiConventions,
     #[serde(default)]
     pub fingering: FingeringWeights,
+    #[serde(default)]
+    pub bridge: BridgeDef,
 }
 
 fn d_gauge() -> f32 {
@@ -335,6 +384,21 @@ pub fn validate(mut def: InstrumentDef) -> Result<Loaded, Error> {
         c.f(&format!("{name} resonance_hz"), &mut p.resonance_hz, 1000.0, 12000.0);
         c.f(&format!("{name} resonance_q"), &mut p.resonance_q, 0.3, 6.0);
         c.f(&format!("{name} output"), &mut p.output, 0.0, 4.0);
+    }
+    let b = &mut def.bridge;
+    c.f("bridge admittance", &mut b.admittance, 0.0, 0.2);
+    if b.modes.len() > MAX_BRIDGE_MODES {
+        c.warnings.push(format!(
+            "{} bridge modes given, only the first {MAX_BRIDGE_MODES} are used",
+            b.modes.len()
+        ));
+        b.modes.truncate(MAX_BRIDGE_MODES);
+    }
+    for (i, m) in b.modes.iter_mut().enumerate() {
+        let n = i + 1;
+        c.f(&format!("bridge mode {n} hz"), &mut m.hz, 30.0, 5000.0);
+        c.f(&format!("bridge mode {n} q"), &mut m.q, 1.0, 200.0);
+        c.f(&format!("bridge mode {n} weight"), &mut m.weight, 0.0, 1.0);
     }
     let f = &mut def.fingering;
     c.f("fingering max_span_mm", &mut f.max_span_mm, 40.0, 250.0);

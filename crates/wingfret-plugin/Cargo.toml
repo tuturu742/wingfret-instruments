@@ -17,6 +17,10 @@ wingfret-perform.workspace = true
 nice-plug = { version = "0.4.2", features = ["assert_process_allocs"] }
 nice-plug-egui = "0.6.0"
 egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
+serde.workspace = true
+
+[dev-dependencies]
+serde_json = "1"
 
 [lints]
 workspace = true

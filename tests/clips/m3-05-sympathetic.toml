@@ -1,0 +1,24 @@
+# Unmuted open strings ring in sympathy through the moving bridge (sustain pedal down).
+instrument = "../../instruments/wren.toml"
+duration_s = 4.0
+[settings]
+idle_mute = false
+[[events]]
+t = 0.0
+cc = 64
+value = 1.0
+[[events]]
+t = 0.01
+note = "B3"
+len = 0.2
+velocity = 0.9
+[[events]]
+t = 0.6
+note = "E4"
+len = 0.2
+velocity = 0.9
+[[events]]
+t = 1.2
+note = "A4"
+len = 0.2
+velocity = 0.9

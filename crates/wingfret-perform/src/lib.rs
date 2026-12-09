@@ -13,6 +13,6 @@ pub mod scheduler;
 pub use engine::{Engine, EngineSettings, PickupRoles};
 pub use event::{
     Articulation, EventBuf, InputEvent, InputMode, LegatoKind, NotePriority, OutOfRange,
-    PerformanceEvent, ReleaseMode, WheelMode,
+    PerformanceEvent, PluckKind, ReleaseMode, WheelMode,
 };
 pub use performer::{FingeringView, LegatoMode, Performer, PerformerSettings};

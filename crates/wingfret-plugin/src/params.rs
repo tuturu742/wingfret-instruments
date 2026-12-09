@@ -54,6 +54,15 @@ pub enum ArticulationParam {
     #[id = "dead"]
     #[name = "Dead Notes"]
     Dead,
+    #[id = "harmonic"]
+    #[name = "Harmonics"]
+    Harmonic,
+    #[id = "pinch"]
+    #[name = "Pinch Harmonics"]
+    Pinch,
+    #[id = "tap"]
+    #[name = "Tapping"]
+    Tap,
 }
 
 impl ArticulationParam {
@@ -64,6 +73,9 @@ impl ArticulationParam {
             Self::Legato => Articulation::Legato,
             Self::Slide => Articulation::Slide,
             Self::Dead => Articulation::Dead,
+            Self::Harmonic => Articulation::Harmonic,
+            Self::Pinch => Articulation::Pinch,
+            Self::Tap => Articulation::Tap,
         }
     }
 
@@ -74,6 +86,9 @@ impl ArticulationParam {
             Articulation::Legato => Self::Legato,
             Articulation::Slide => Self::Slide,
             Articulation::Dead => Self::Dead,
+            Articulation::Harmonic => Self::Harmonic,
+            Articulation::Pinch => Self::Pinch,
+            Articulation::Tap => Self::Tap,
         }
     }
 }
@@ -250,6 +265,18 @@ pub struct WingfretParams {
     #[id = "priority"]
     pub priority: EnumParam<PriorityParam>,
 
+    // Realism (M3).
+    #[id = "noise"]
+    pub noise: FloatParam,
+    #[id = "fret_buzz"]
+    pub fret_buzz: FloatParam,
+    #[id = "ghost_velocity"]
+    pub ghost_velocity: FloatParam,
+    #[id = "humanize"]
+    pub humanize: FloatParam,
+    #[id = "humanize_seed"]
+    pub humanize_seed: IntParam,
+
     #[id = "output_trim"]
     pub output_trim: FloatParam,
     #[id = "di_tilt"]
@@ -259,6 +286,10 @@ pub struct WingfretParams {
 
     #[nested(array, group = "Strings")]
     pub strings: [StringParams; MAX_STRINGS],
+
+    /// Versioned state saved with the project (instrument copy).
+    #[persist = "wingfret_state"]
+    pub state: std::sync::Arc<std::sync::RwLock<crate::state::SavedState>>,
 }
 
 impl Default for WingfretParams {
@@ -357,6 +388,24 @@ impl Default for WingfretParams {
                 .non_automatable(),
             priority: EnumParam::new("When Strings Run Out, Keep", PriorityParam::Newest)
                 .non_automatable(),
+            noise: percent("String Noise", 0.5),
+            fret_buzz: percent("Fret Buzz", 0.0),
+            ghost_velocity: FloatParam::new(
+                "Ghost Notes Below Velocity",
+                0.08,
+                FloatRange::Linear { min: 0.0, max: 0.3 },
+            )
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage())
+            .with_unit(" %")
+            .non_automatable(),
+            humanize: percent("Humanize", 0.0),
+            humanize_seed: IntParam::new(
+                "Humanize Seed",
+                1,
+                IntRange::Linear { min: 1, max: 9999 },
+            )
+            .non_automatable(),
             output_trim: db("Output Trim", 0.0, -24.0, 12.0),
             di_tilt: db("DI Tilt", 0.0, -6.0, 6.0),
             di_resonance: FloatParam::new(
@@ -367,6 +416,7 @@ impl Default for WingfretParams {
             .with_unit(" x")
             .with_step_size(0.01),
             strings: std::array::from_fn(StringParams::new),
+            state: std::sync::Arc::new(std::sync::RwLock::new(crate::state::SavedState::default())),
         }
     }
 }
@@ -440,6 +490,11 @@ impl WingfretParams {
         s.release_mute = self.release_mute.value();
         s.idle_mute = self.idle_mute.value();
         s.damping = self.damping.value();
+        s.noise = self.noise.value();
+        s.fret_buzz = self.fret_buzz.value();
+        s.performer.ghost_velocity = self.ghost_velocity.value();
+        s.humanize = self.humanize.value();
+        s.humanize_seed = self.humanize_seed.value().max(1) as u32;
         s.output.trim_db = self.output_trim.value();
         s.output.tilt_db = self.di_tilt.value();
         for (i, p) in self.strings.iter().enumerate() {

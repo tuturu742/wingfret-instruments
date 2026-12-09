@@ -307,6 +307,38 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
 - **Performance scripts:** `wingfret play script.toml -o out.wav` plays notes, keyswitches, CCs and bends
   through the full engine (`tests/clips/m2-*.toml`).
 
+### M3
+- **Bridge:** body modes as positive-real resonators (bilinear bandpass), solved with the strings in
+  closed form each sample. String impedance is `T / c`. Defaults: five solid-body modes, peak
+  admittance 0.005 of the mean string impedance. A unison open string picks up about -14 dB of a
+  played note when idle strings are unmuted, about -28 dB with the default hand muting. The loop
+  subtracts the bridge's phase delay at each note's frequency, so pitch stays within 1 cent; only
+  exact unisons pull each other (as on a real guitar). The test instrument (`test6.toml`) has a
+  rigid bridge so the bank tests measure the waveguide alone.
+  - A first version reflected `2 y_b - y_in`; the string end's displacement is the sum of its two
+    waves, so the correct reflection is `y_b - y_in`. The error made a free bridge reflect three
+    times the wave and the coupling unstable above admittance 0.1. The energy test runs at 0.2,
+    the most a file may set.
+- **Retake:** picking a sounding string swaps its loop into a tail voice (old filters and tap
+  positions), which fades over 8 ms while the string restarts from rest. Swapping buffers costs
+  nothing; the cleared line is one memset. High-frequency energy at a retake is within 1 dB of a
+  pick on a silent string.
+- **Harmonics and pinch harmonics:** a second point damper (like the palm) at a node, held for 70 ms
+  (harmonics) or 18 ms (pinch, at the node nearest the thumb). Natural harmonic: fundamental 60 dB
+  down.
+- **Noises** are filtered noise bursts driven into the string at a point, so the string and pickups
+  shape them: pick scrape (-28 to -33 dB of the note), release (-40 dB), squeak on wound strings
+  during slides (pulsed, -35 dB), tap thump.
+- **Fret buzz** is a one-sided collision with the next fret toward the bridge. A released pluck
+  reaches about 0.8 mm there at full velocity, so the default clearance (4.5 times the static
+  action there) only buzzes beyond that; the control brings it down to 1.5 times.
+- **Humaniser:** each note's variation comes from a hash of the seed and its song position
+  (1/960 beat), so it is the same from any start point; notes at one position share a delay
+  (chords stay chords). Pick position varies by a hash of string and velocity.
+- **Ghost notes:** velocity under the threshold: picked, then released with the normal release mute.
+- **State:** `wingfret_state` saved with the project: version, instrument name, the instrument file.
+  Version 0 (M1, M2 projects) migrates to Wren. A newer state's unknown fields are ignored.
+
 ### Build: glibc floor
 - Spinus runs as a Flatpak (runtime org.freedesktop.Platform 25.08, glibc 2.42) and could not load bundles
   built on the development machine (glibc 2.43): `atan2f@GLIBC_2.43` from egui's math crate, plus

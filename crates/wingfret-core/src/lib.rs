@@ -8,13 +8,15 @@ pub mod bridge;
 pub mod capacity;
 pub mod delay;
 pub mod filters;
+pub mod noise;
 pub mod output;
 pub mod pickup;
 pub mod pitch;
 pub mod waveguide;
 
 pub use bank::{
-    BankOutput, Damping, Excitation, ExcitationKind, Glide, Stop, StringBank, Taps, Termination,
+    BankOutput, Damping, Excitation, ExcitationKind, Glide, NoiseBurst, Stop, StringBank, Taps,
+    Termination,
 };
 pub use capacity::Capacity;
 pub use waveguide::WaveguideBank;

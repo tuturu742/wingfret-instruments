@@ -1,0 +1,83 @@
+# Palm-muted chug with pinch harmonics and vibrato.
+instrument = "../../instruments/wren.toml"
+duration_s = 5.0
+[[events]]
+t = 0.0
+keyswitch = "palm_mute"
+[[events]]
+t = 0.02
+note = "E2"
+len = 0.12
+velocity = 0.9
+[[events]]
+t = 0.16999999999999998
+note = "E2"
+len = 0.12
+velocity = 0.9
+[[events]]
+t = 0.32
+note = "E2"
+len = 0.12
+velocity = 0.9
+[[events]]
+t = 0.47
+note = "E2"
+len = 0.12
+velocity = 0.9
+[[events]]
+t = 0.62
+note = "E2"
+len = 0.12
+velocity = 0.9
+[[events]]
+t = 0.77
+note = "E2"
+len = 0.12
+velocity = 0.9
+[[events]]
+t = 0.95
+keyswitch = "pinch"
+[[events]]
+t = 1.0
+note = "A3"
+len = 1.6
+velocity = 0.95
+[[events]]
+t = 1.3
+cc = 1
+value = 1.0
+[[events]]
+t = 2.6
+cc = 1
+value = 0.0
+[[events]]
+t = 2.65
+keyswitch = "palm_mute"
+[[events]]
+t = 2.7
+note = "E2"
+len = 0.12
+velocity = 0.9
+[[events]]
+t = 2.85
+note = "E2"
+len = 0.12
+velocity = 0.9
+[[events]]
+t = 3.0
+note = "E2"
+len = 0.12
+velocity = 0.9
+[[events]]
+t = 3.1500000000000004
+note = "E2"
+len = 0.12
+velocity = 0.9
+[[events]]
+t = 3.3
+keyswitch = "pinch"
+[[events]]
+t = 3.35
+note = "G3"
+len = 1.2
+velocity = 0.95

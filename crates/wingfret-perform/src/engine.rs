@@ -3,14 +3,15 @@
 //!
 //! Construction allocates; everything else is real-time safe.
 
-use crate::event::{EventBuf, InputEvent, LegatoKind, PerformanceEvent, ReleaseMode};
+use crate::event::{EventBuf, InputEvent, LegatoKind, PerformanceEvent, PluckKind, ReleaseMode};
 use crate::performer::{FingeringView, Performer, PerformerSettings, slide_ms};
 use crate::scheduler::{Flush, Scheduler};
+use wingfret_core::noise::hash;
 use wingfret_core::output::{OutputSettings, OutputStage};
 use wingfret_core::pickup::{PICKUP_BLOCK, PickupSettings, PickupStage, Selector};
 use wingfret_core::{
-    BankOutput, Capacity, Damping, Excitation, ExcitationKind, Glide, Stop, StringBank, Taps,
-    WaveguideBank,
+    BankOutput, Capacity, Damping, Excitation, ExcitationKind, Glide, NoiseBurst, Stop, StringBank,
+    Taps, WaveguideBank,
 };
 use wingfret_instrument::{InstrumentDef, MAX_PICKUPS, MAX_STRINGS};
 
@@ -20,6 +21,26 @@ const DETUNE_GLIDE_MS: f32 = 20.0;
 const HAMMER_LEVEL: f32 = 0.35;
 /// Events handled per batch (events due at the same sample).
 const BATCH: usize = 64;
+/// Fade of the previous note when a sounding string is picked again.
+const RETAKE_FADE_MS: f32 = 8.0;
+/// Tapped note strength relative to the note velocity.
+const TAP_LEVEL: f32 = 0.3;
+/// How long the finger stays on a natural or artificial harmonic node.
+const HARMONIC_TOUCH_MS: f32 = 70.0;
+/// How long the thumb grazes the string in a pinch harmonic, and where (past the pick).
+const PINCH_TOUCH_MS: f32 = 18.0;
+const PINCH_THUMB_M: f32 = 0.012;
+/// Noise levels at the default noise setting (0.5), millimetres per sample.
+const PICK_NOISE_MM: f32 = 0.05;
+const RELEASE_NOISE_MM: f32 = 0.024;
+const SQUEAK_NOISE_MM: f32 = 0.02;
+const TAP_NOISE_MM: f32 = 0.03;
+/// Humaniser ranges at amount 1: timing (late only), velocity, pick position.
+const HUMAN_LATE_MS: f32 = 12.0;
+const HUMAN_VELOCITY: f32 = 0.25;
+const HUMAN_PICK_M: f32 = 0.008;
+/// Humaniser time grid (ticks per beat) used to seed each note.
+const HUMAN_TICKS_PER_BEAT: f64 = 960.0;
 
 /// Pickup settings addressed by role (bridge, middle, neck) rather than by index, so the same
 /// parameters work for instruments with one, two or three pickups.
@@ -95,6 +116,14 @@ pub struct EngineSettings {
     pub vibrato_rate_hz: f32,
     /// Manual hand position (fret), or `None` to let the solver move the hand.
     pub hand_lock: Option<f32>,
+    /// Pick, finger and fret noises (0 = none, 0.5 = natural, 1 = exaggerated).
+    pub noise: f32,
+    /// How easily strings buzz against the next fret (0..1).
+    pub fret_buzz: f32,
+    /// Humaniser amount (0 = off): late timing, velocity and pick position variation.
+    pub humanize: f32,
+    /// Humaniser seed: the same seed plays the same variations at the same song positions.
+    pub humanize_seed: u32,
 }
 
 impl Default for EngineSettings {
@@ -115,6 +144,10 @@ impl Default for EngineSettings {
             string_detune_cents: [0.0; MAX_STRINGS],
             vibrato_rate_hz: 5.5,
             hand_lock: None,
+            noise: 0.5,
+            fret_buzz: 0.0,
+            humanize: 0.0,
+            humanize_seed: 1,
         }
     }
 }
@@ -147,6 +180,8 @@ pub struct Engine {
     pickups_dirty: bool,
     /// Bank silent and every filter flushed: render zeros without processing.
     quiet: bool,
+    /// Host song position (beats) at the next rendered frame, and samples per beat.
+    transport: Option<(f64, f64)>,
 }
 
 impl Engine {
@@ -181,6 +216,7 @@ impl Engine {
             last_frames: 0,
             pickups_dirty: true,
             quiet: false,
+            transport: None,
         };
         e.apply_all_settings();
         e
@@ -232,6 +268,7 @@ impl Engine {
         self.apply_events();
         self.performer.set_hand_lock(s.hand_lock);
         self.output.configure(&s.output);
+        self.bank.set_fret_buzz(s.fret_buzz);
         for i in 0..self.n {
             self.bank.set_base_damping(i, (s.damping + s.string_damping[i]).min(1.0));
             self.bank.set_idle_damping(i, s.idle_mute && self.performer.sounding(i).is_none());
@@ -271,6 +308,9 @@ impl Engine {
         if new.pickups != old.pickups {
             self.pickups_dirty = true;
         }
+        if new.fret_buzz != old.fret_buzz {
+            self.bank.set_fret_buzz(new.fret_buzz);
+        }
         for i in 0..self.n {
             if new.damping != old.damping || new.string_damping[i] != old.string_damping[i] {
                 self.bank.set_base_damping(i, (new.damping + new.string_damping[i]).min(1.0));
@@ -308,7 +348,42 @@ impl Engine {
         if matches!(ev, InputEvent::AllNotesOff) {
             self.scheduler.flush(self.clock, Flush::All);
         }
-        self.scheduler.push(self.clock + offset as u64, ev)
+        let (delay, ev) = self.humanize(offset, ev);
+        self.scheduler.push(self.clock + offset as u64 + delay as u64, ev)
+    }
+
+    /// Tell the engine where the host song is: `beats` at the next rendered frame and the
+    /// samples per beat (`None` when the transport is stopped). Seeds the humaniser, so the same
+    /// note at the same song position always gets the same variation.
+    pub fn set_transport(&mut self, pos: Option<(f64, f64)>) {
+        self.transport = pos;
+    }
+
+    /// Humaniser for a queued event: extra delay in samples (notes only, late only) and the
+    /// event with its velocity varied. Notes at the same song position share one delay, so
+    /// chords stay chords.
+    fn humanize(&self, offset: u32, ev: InputEvent) -> (u32, InputEvent) {
+        let amount = self.settings.humanize.clamp(0.0, 1.0);
+        let InputEvent::NoteOn { channel, key, velocity, voice_id } = ev else {
+            return (0, ev);
+        };
+        if amount <= 0.0 || velocity <= 0.0 || self.performer.is_keyswitch(key) {
+            return (0, ev);
+        }
+        let tick = match self.transport {
+            Some((beats, spb)) if spb > 0.0 => {
+                ((beats + offset as f64 / spb) * HUMAN_TICKS_PER_BEAT).round() as i64
+            }
+            _ => (self.clock + offset as u64) as i64,
+        };
+        let seed = self.settings.humanize_seed;
+        let unit = |h: u32| (h >> 8) as f32 / 16_777_216.0;
+        let t = unit(hash(&[seed, tick as u32, (tick >> 32) as u32, 0x7417]));
+        let v = unit(hash(&[seed, tick as u32, (tick >> 32) as u32, key as u32]));
+        let delay = (t * amount * HUMAN_LATE_MS * 0.001 * self.fs) as u32;
+        let velocity =
+            (velocity * (1.0 + (v - 0.5) * 2.0 * HUMAN_VELOCITY * amount)).clamp(0.01, 1.0);
+        (delay, InputEvent::NoteOn { channel, key, velocity, voice_id })
     }
 
     /// The host transport jumped, looped or stopped: drop queued future notes (note-offs still
@@ -336,21 +411,8 @@ impl Engine {
         for i in 0..self.events.len() {
             let ev = self.events.as_slice()[i];
             match ev {
-                PerformanceEvent::Pluck { string, position, velocity } => {
-                    let s = string as usize;
-                    self.fret[s] = position;
-                    self.bank.set_stop(s, Stop::fret(position), Glide::INSTANT);
-                    self.bend[s] = 0.0;
-                    self.apply_tension(s, Glide::INSTANT);
-                    self.bank.set_idle_damping(s, false);
-                    let e = Excitation {
-                        position_m: self.settings.pick_position_m,
-                        velocity,
-                        kind: ExcitationKind::Pick { stiffness: self.settings.pick_hardness },
-                        contact_ms: 1.0,
-                    };
-                    self.bank.excite(s, &e);
-                    self.pickups.string_excited(s);
+                PerformanceEvent::Pluck { string, position, velocity, kind } => {
+                    self.pluck(string as usize, position, velocity, kind);
                 }
                 PerformanceEvent::Release { string, mode } => {
                     let s = string as usize;
@@ -359,6 +421,12 @@ impl Engine {
                         ReleaseMode::Choke => 1.0,
                     };
                     self.bank.damp(s, &Damping { amount });
+                    if self.fret[s] > 0.0 && mode == ReleaseMode::Mute {
+                        // The fretting finger lifts off the fret.
+                        let level = self.noise_mm(RELEASE_NOISE_MM);
+                        let b = NoiseBurst::band(0.96, level, 3.0, 60.0, 1500.0);
+                        self.bank.inject(s, &b);
+                    }
                     if self.settings.idle_mute {
                         self.bank.set_idle_damping(s, true);
                     }
@@ -400,6 +468,22 @@ impl Engine {
                                 Glide::stepped(ms)
                             };
                             self.bank.set_stop(s, Stop::fret(position), glide);
+                            if self.inst.strings[s].wound {
+                                // The finger rubs over the windings: a click at every winding,
+                                // much faster than the frets go by.
+                                let speed = (position - from).abs() / (ms * 0.001);
+                                let b = NoiseBurst {
+                                    fraction: 0.96,
+                                    level_mm: self.noise_mm(SQUEAK_NOISE_MM),
+                                    attack_ms: ms * 0.2,
+                                    decay_ms: ms,
+                                    length_ms: ms,
+                                    highpass_hz: 1500.0,
+                                    lowpass_hz: 7000.0,
+                                    pulse_hz: (speed * 40.0).clamp(80.0, 1200.0),
+                                };
+                                self.bank.inject(s, &b);
+                            }
                         }
                     }
                     self.bank.set_idle_damping(s, false);
@@ -420,6 +504,74 @@ impl Engine {
             }
         }
         self.events.clear();
+    }
+
+    fn noise_mm(&self, base: f32) -> f32 {
+        // 0.5 is the natural level; 1 doubles it.
+        base * 2.0 * self.settings.noise.clamp(0.0, 1.0)
+    }
+
+    fn pluck(&mut self, s: usize, position: f32, velocity: f32, kind: PluckKind) {
+        // A sounding string is stopped by the pick first: its old note fades on its own.
+        self.bank.retake(s, RETAKE_FADE_MS);
+        self.fret[s] = position;
+        self.bank.set_stop(s, Stop::fret(position), Glide::INSTANT);
+        self.bend[s] = 0.0;
+        self.apply_tension(s, Glide::INSTANT);
+        self.bank.set_idle_damping(s, false);
+        let len = self.bank.vibrating_length_m(s);
+        let mut pick_m = self.settings.pick_position_m;
+        let human = self.settings.humanize.clamp(0.0, 1.0);
+        if human > 0.0 {
+            let h = hash(&[self.settings.humanize_seed, s as u32, velocity.to_bits(), 0x91c]);
+            let u = (h >> 8) as f32 / 16_777_216.0 - 0.5;
+            pick_m += 2.0 * u * HUMAN_PICK_M * human;
+        }
+        let hard = self.settings.pick_hardness;
+        let e = match kind {
+            PluckKind::Tap => Excitation {
+                // The fingertip hits right behind the fret.
+                position_m: len * 0.95,
+                velocity: velocity * TAP_LEVEL,
+                kind: ExcitationKind::Tap,
+                contact_ms: 1.0,
+            },
+            _ => Excitation {
+                position_m: pick_m,
+                velocity,
+                kind: ExcitationKind::Pick { stiffness: hard },
+                contact_ms: 1.0,
+            },
+        };
+        self.bank.excite(s, &e);
+        self.pickups.string_excited(s);
+        match kind {
+            PluckKind::Harmonic { node } => {
+                self.bank.touch(s, node, 1.0, HARMONIC_TOUCH_MS);
+            }
+            PluckKind::Pinch => {
+                // The harmonic whose first node from the bridge is nearest the thumb.
+                let thumb = (pick_m + PINCH_THUMB_M) / len;
+                let n = (1.0 / thumb.max(0.05)).round().clamp(3.0, 9.0);
+                self.bank.touch(s, 1.0 / n, 1.0, PINCH_TOUCH_MS);
+            }
+            _ => {}
+        }
+        // The pick scraping over the string (wound strings are rougher), or the fingertip.
+        let wound = self.inst.strings[s].wound;
+        let b = match kind {
+            PluckKind::Tap => {
+                NoiseBurst::band(0.95, self.noise_mm(TAP_NOISE_MM) * velocity, 1.5, 100.0, 3000.0)
+            }
+            _ => {
+                let level = self.noise_mm(PICK_NOISE_MM)
+                    * velocity
+                    * (0.4 + 0.6 * hard)
+                    * if wound { 1.6 } else { 1.0 };
+                NoiseBurst::band((pick_m / len).clamp(0.02, 0.9), level, 1.0, 1500.0, 9000.0)
+            }
+        };
+        self.bank.inject(s, &b);
     }
 
     /// Render up to [`PICKUP_BLOCK`] frames of the main (mono) output into `main`. Returns the
