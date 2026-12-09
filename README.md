@@ -22,7 +22,7 @@ The "Instrument" parameter switches instrument within a plugin without losing se
 Main use: a clean instrument-level DI signal for an amp or capture plugin (Neural Amp Modeler,
 TONE3000 captures).
 
-> Status: 1.0. Every milestone of [docs/implementation-plan.md](docs/implementation-plan.md) is done; see [CHANGELOG.md](CHANGELOG.md).
+> Status: preview, working towards 0.1.0. The milestones of [docs/implementation-plan.md](docs/implementation-plan.md) are built; the sound and playing are being tuned against real instruments. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Layout
 
