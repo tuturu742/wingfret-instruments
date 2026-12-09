@@ -1,0 +1,10 @@
+# Open low E, plucked mid-string, left to ring.
+instrument = "../../instruments/test6.toml"
+tap_m = 0.1
+duration_s = 5.0
+[[events]]
+t = 0.1
+kind = "pluck"
+string = 6
+fret = 0
+velocity = 0.8

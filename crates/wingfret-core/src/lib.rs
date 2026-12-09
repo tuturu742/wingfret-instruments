@@ -1,1 +1,22 @@
 //! DSP primitives, string banks, bridge coupling, pickups and safety.
+//!
+//! Nothing in this crate allocates after `prepare()`. Positions are metres from the bridge.
+//! Internally, string displacement is stored in millimetres.
+
+pub mod bank;
+pub mod bridge;
+pub mod capacity;
+pub mod delay;
+pub mod filters;
+pub mod pitch;
+pub mod waveguide;
+
+pub use bank::{
+    BankOutput, Damping, Excitation, ExcitationKind, Glide, Stop, StringBank, Taps, Termination,
+};
+pub use capacity::Capacity;
+pub use waveguide::WaveguideBank;
+pub use wingfret_instrument::{InstrumentDef, MAX_STRINGS};
+
+/// Maximum number of tap positions per string (pickups x coils).
+pub const MAX_TAPS: usize = 8;

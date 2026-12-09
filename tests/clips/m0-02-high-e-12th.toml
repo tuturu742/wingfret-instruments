@@ -1,0 +1,9 @@
+# High E at the 12th fret.
+instrument = "../../instruments/test6.toml"
+tap_m = 0.1
+duration_s = 3.0
+[[events]]
+t = 0.1
+kind = "pluck"
+string = 1
+fret = 12

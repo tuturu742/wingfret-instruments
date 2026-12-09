@@ -1,0 +1,25 @@
+# G string: pluck at 5, then fret 7 and 9 without picking (length changes only), then slide back.
+instrument = "../../instruments/test6.toml"
+tap_m = 0.1
+duration_s = 3.0
+[[events]]
+t = 0.1
+kind = "pluck"
+string = 3
+fret = 5
+[[events]]
+t = 0.45
+kind = "stop"
+string = 3
+fret = 7
+[[events]]
+t = 0.8
+kind = "stop"
+string = 3
+fret = 9
+[[events]]
+t = 1.3
+kind = "stop"
+string = 3
+fret = 5
+glide_ms = 250

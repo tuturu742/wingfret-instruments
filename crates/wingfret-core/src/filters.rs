@@ -1,0 +1,270 @@
+//! Loop filters: frequency-dependent loss and stiffness dispersion.
+//!
+//! Design functions run per control chunk (not per sample) and use f64.
+
+use std::f64::consts::PI;
+
+/// Frequency at which the "high" decay time of a string is specified.
+pub const LOSS_REF_HIGH_HZ: f64 = 2000.0;
+
+/// One-pole lowpass with DC gain `g`: `H(z) = g(1-a) / (1 - a z^-1)`, `0 <= a < 1`, `0 <= g <= 1`.
+/// Gain never exceeds `g`, so the loop stays passive.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LossFilter {
+    b0: f32,
+    a1: f32,
+    y1: f32,
+}
+
+/// Coefficients for a [`LossFilter`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LossCoefs {
+    pub g: f64,
+    pub a: f64,
+}
+
+impl LossCoefs {
+    /// Loss per loop pass so that low partials decay in `t60_low_s` and partials at
+    /// [`LOSS_REF_HIGH_HZ`] in `t60_high_s`, for a loop at `f1_hz`.
+    pub fn design(t60_low_s: f64, t60_high_s: f64, f1_hz: f64, fs: f64) -> Self {
+        let g = 10f64.powf(-3.0 / (t60_low_s * f1_hz)).min(1.0);
+        let gh = 10f64.powf(-3.0 / (t60_high_s.min(t60_low_s) * f1_hz)).min(g);
+        let r = (gh / g).clamp(1e-6, 1.0);
+        let w = 2.0 * PI * LOSS_REF_HIGH_HZ.min(0.45 * fs) / fs;
+        let a = if r >= 1.0 - 1e-9 {
+            0.0
+        } else {
+            // Solve |1-a|^2 = r^2 (1 - 2a cos w + a^2) for the root in [0, 1).
+            let r2 = r * r;
+            let p = 1.0 - r2 * w.cos();
+            let q = 1.0 - r2;
+            ((p - (p * p - q * q).max(0.0).sqrt()) / q).clamp(0.0, 0.999)
+        };
+        Self { g, a }
+    }
+
+    /// Phase delay in samples at normalised frequency `w` (radians/sample).
+    pub fn phase_delay(&self, w: f64) -> f64 {
+        (self.a * w.sin()).atan2(1.0 - self.a * w.cos()) / w
+    }
+
+    /// Magnitude at `w`.
+    pub fn magnitude(&self, w: f64) -> f64 {
+        let re = 1.0 - self.a * w.cos();
+        let im = self.a * w.sin();
+        self.g * (1.0 - self.a) / (re * re + im * im).sqrt()
+    }
+}
+
+impl LossFilter {
+    pub fn set(&mut self, c: LossCoefs) {
+        self.b0 = (c.g * (1.0 - c.a)) as f32;
+        self.a1 = c.a as f32;
+    }
+
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.a1 * self.y1;
+        self.y1 = y;
+        y
+    }
+
+    pub fn reset(&mut self) {
+        self.y1 = 0.0;
+    }
+}
+
+/// Maximum first-order allpass stages in a dispersion filter.
+pub const MAX_ALLPASS: usize = 8;
+
+/// Cascade of identical first-order allpass sections `A(z) = (a + z^-1) / (1 + a z^-1)`.
+/// With `a < 0`, high frequencies are delayed less than low ones, which makes the upper partials
+/// sharp, as in a stiff string.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Dispersion {
+    a: f32,
+    a_target: f32,
+    a_step: f32,
+    a_left: u32,
+    stages: usize,
+    x1: [f32; MAX_ALLPASS],
+    y1: [f32; MAX_ALLPASS],
+}
+
+impl Dispersion {
+    /// Change the coefficient, ramping linearly over `samples` (0 = instant). A sudden jump in
+    /// the coefficient of a running allpass clicks.
+    pub fn set(&mut self, a: f64, stages: usize, samples: u32) {
+        let stages = stages.min(MAX_ALLPASS);
+        if samples == 0 || stages != self.stages {
+            self.a = a as f32;
+            self.a_left = 0;
+        } else {
+            self.a_target = a as f32;
+            self.a_step = (self.a_target - self.a) / samples as f32;
+            self.a_left = samples;
+        }
+        if stages > self.stages {
+            for i in self.stages..stages {
+                self.x1[i] = 0.0;
+                self.y1[i] = 0.0;
+            }
+        }
+        self.stages = stages;
+    }
+
+    #[inline]
+    pub fn process(&mut self, mut x: f32) -> f32 {
+        if self.a_left > 0 {
+            self.a_left -= 1;
+            self.a = if self.a_left == 0 { self.a_target } else { self.a + self.a_step };
+        }
+        let a = self.a;
+        for i in 0..self.stages {
+            let y = a * x + self.x1[i] - a * self.y1[i];
+            self.x1[i] = x;
+            self.y1[i] = y;
+            x = y;
+        }
+        x
+    }
+
+    pub fn reset(&mut self) {
+        self.x1 = [0.0; MAX_ALLPASS];
+        self.y1 = [0.0; MAX_ALLPASS];
+    }
+}
+
+/// Phase delay (samples) of one first-order allpass section at `w`.
+pub fn allpass_phase_delay(a: f64, w: f64) -> f64 {
+    let phase = (-w.sin()).atan2(a + w.cos()) - (-a * w.sin()).atan2(1.0 + a * w.cos());
+    -phase / w
+}
+
+/// Result of [`design_dispersion`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DispersionDesign {
+    pub a: f64,
+    pub stages: usize,
+}
+
+impl DispersionDesign {
+    pub const NONE: Self = Self { a: 0.0, stages: 0 };
+
+    /// Phase delay of the whole cascade at `w`, samples.
+    pub fn phase_delay(&self, w: f64) -> f64 {
+        if self.stages == 0 { 0.0 } else { self.stages as f64 * allpass_phase_delay(self.a, w) }
+    }
+}
+
+/// Largest share of the loop the dispersion cascade may delay at low frequencies. All loop
+/// filters sit at the bridge end, so their delay shifts where positions fall in the loop for each
+/// partial; a small budget keeps pick and pickup positions accurate.
+pub const DISPERSION_BUDGET: f64 = 0.1;
+
+/// Highest partial the dispersion fit considers.
+const MAX_FIT_PARTIAL: usize = 20;
+
+/// Choose the allpass coefficient so the partials of a loop tuned to `f1_hz` follow a stiff
+/// string with inharmonicity `b` (`f_n = n f0 sqrt(1 + B n^2)`), by least squares over partials
+/// 2..=20 below ~4 kHz. `n_total` is the whole loop delay at `f1_hz`; the cascade may use at most
+/// [`DISPERSION_BUDGET`] of it.
+pub fn design_dispersion(
+    b: f64,
+    f1_hz: f64,
+    fs: f64,
+    max_stages: usize,
+    n_total: f64,
+) -> DispersionDesign {
+    let n_max = ((4000f64.min(0.4 * fs) / f1_hz).floor() as usize).min(MAX_FIT_PARTIAL);
+    if b <= 0.0 || n_max < 2 || max_stages == 0 {
+        return DispersionDesign::NONE;
+    }
+    let budget = DISPERSION_BUDGET * n_total;
+    let stages = max_stages.min(budget.floor() as usize).min(MAX_ALLPASS);
+    if stages == 0 {
+        return DispersionDesign::NONE;
+    }
+    let k = stages as f64;
+    let f0 = f1_hz / (1.0 + b).sqrt();
+    let d_req = |n: f64| fs / (f0 * (1.0 + b * n * n).sqrt());
+    let w1 = 2.0 * PI * f1_hz / fs;
+    // Relative delay error at a spread of partials, squared and summed.
+    const FIT_PARTIALS: [usize; 7] = [2, 3, 5, 8, 12, 16, 20];
+    let cost = |a: f64| {
+        let p1 = allpass_phase_delay(a, w1);
+        let mut e = 0.0;
+        for &n in FIT_PARTIALS.iter().filter(|&&n| n <= n_max) {
+            let nf = n as f64;
+            let wn = 2.0 * PI * nf * f0 * (1.0 + b * nf * nf).sqrt() / fs;
+            let spread = k * (p1 - allpass_phase_delay(a, wn));
+            let required = d_req(1.0) - d_req(nf);
+            let rel = (spread - required) / d_req(nf);
+            e += rel * rel;
+        }
+        e
+    };
+    // Lowest a allowed by the delay budget: k (1-a)/(1+a) <= budget.
+    let c = (budget / k).max(1.0 + 1e-9);
+    let a_floor = ((1.0 - c) / (1.0 + c)).max(-0.95);
+    // Coarse grid, then golden-section refinement around the best grid point.
+    const GRID: usize = 12;
+    let step = -a_floor / GRID as f64;
+    let mut best = (0.0, cost(0.0));
+    for i in 1..=GRID {
+        let a = -(i as f64) * step;
+        let c = cost(a);
+        if c < best.1 {
+            best = (a, c);
+        }
+    }
+    let (mut lo, mut hi) = ((best.0 - step).max(a_floor), (best.0 + step).min(0.0));
+    let g = 0.618_033_988_75;
+    for _ in 0..16 {
+        let m1 = hi - g * (hi - lo);
+        let m2 = lo + g * (hi - lo);
+        if cost(m1) < cost(m2) {
+            hi = m2;
+        } else {
+            lo = m1;
+        }
+    }
+    DispersionDesign { a: 0.5 * (lo + hi), stages }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loss_filter_is_passive_and_hits_targets() {
+        let fs = 48000.0;
+        let c = LossCoefs::design(8.0, 1.0, 110.0, fs);
+        for i in 1..500 {
+            let w = PI * i as f64 / 500.0;
+            assert!(c.magnitude(w) <= c.g + 1e-12);
+        }
+        let wh = 2.0 * PI * LOSS_REF_HIGH_HZ / fs;
+        let gh = 10f64.powf(-3.0 / (1.0 * 110.0));
+        assert!((c.magnitude(wh) - gh).abs() < 1e-6, "{} vs {gh}", c.magnitude(wh));
+    }
+
+    #[test]
+    fn allpass_delay_at_dc() {
+        let a = -0.5;
+        let d = allpass_phase_delay(a, 1e-4);
+        assert!((d - (1.0 - a) / (1.0 + a)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn dispersion_reaches_required_spread() {
+        let fs = 48000.0;
+        let f1 = 82.4;
+        let b = 6e-5;
+        let n_total = fs / f1;
+        let d = design_dispersion(b, f1, fs, 4, n_total);
+        assert!(d.a < 0.0 && d.stages == 4);
+        let w1 = 2.0 * PI * f1 / fs;
+        assert!(d.phase_delay(w1) < n_total * 0.25);
+    }
+}

@@ -1,0 +1,16 @@
+# Open A, dived one octave over a second (tension only).
+instrument = "../../instruments/test6.toml"
+tap_m = 0.1
+duration_s = 3.5
+[[events]]
+t = 0.1
+kind = "pluck"
+string = 5
+fret = 0
+velocity = 1.0
+[[events]]
+t = 0.6
+kind = "bend"
+string = 5
+semitones = -12.0
+glide_ms = 1000
