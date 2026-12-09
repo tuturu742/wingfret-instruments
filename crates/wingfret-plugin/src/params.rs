@@ -305,6 +305,9 @@ pub struct WingfretParams {
     pub plucking: EnumParam<PluckingParam>,
     #[id = "fretless"]
     pub fretless: BoolParam,
+    /// Piezo pickup share of the main output.
+    #[id = "piezo_mix"]
+    pub piezo_mix: FloatParam,
     /// Mirrors the instrument drawing (display only).
     #[id = "left_handed"]
     pub left_handed: BoolParam,
@@ -460,6 +463,7 @@ impl WingfretParams {
             })),
             plucking: EnumParam::new("Plucking", d.plucking),
             fretless: BoolParam::new("Fretless", false).non_automatable(),
+            piezo_mix: percent("Piezo Mix", 0.0),
             left_handed: BoolParam::new("Left-Handed View", false).non_automatable(),
             input_mode: EnumParam::new("Input Mode", InputModeParam::Keyboard).non_automatable(),
             guitar_channel: IntParam::new(
@@ -708,6 +712,7 @@ impl WingfretParams {
             PluckingParam::Fingers => Plucking::Fingers,
         };
         s.fretless = self.fretless.value();
+        s.piezo_mix = self.piezo_mix.value();
         s.noise = self.noise.value();
         s.fret_buzz = self.fret_buzz.value();
         s.performer.ghost_velocity = self.ghost_velocity.value();

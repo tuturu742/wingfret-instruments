@@ -10,6 +10,7 @@ use crate::strum::{PATTERNS, StepClock, StrumMode};
 use wingfret_core::noise::hash;
 use wingfret_core::output::{OutputSettings, OutputStage};
 use wingfret_core::pickup::{PICKUP_BLOCK, PickupSettings, PickupStage, Selector};
+use wingfret_core::piezo::Piezo;
 use wingfret_core::{
     BankOutput, Capacity, Damping, Excitation, ExcitationKind, Glide, NoiseBurst, Stop, StringBank,
     Taps, Termination, WaveguideBank,
@@ -146,6 +147,8 @@ pub struct EngineSettings {
     pub plucking: Plucking,
     /// Fretless neck: the fingertip stops the string anywhere and slides glide.
     pub fretless: bool,
+    /// Piezo pickup share of the main output (0 = magnetic only, 1 = piezo only).
+    pub piezo_mix: f32,
     /// Lookahead for DAW playback (0 = live): notes are delayed by this much, so strums can be
     /// centred on the beat, humanising can move notes earlier and chords played slightly apart
     /// are gathered. The plugin reports it to the host as latency.
@@ -177,6 +180,7 @@ impl Default for EngineSettings {
             lookahead_ms: 0.0,
             plucking: Plucking::Pick,
             fretless: false,
+            piezo_mix: 0.0,
         }
     }
 }
@@ -191,6 +195,8 @@ pub struct Engine {
     taps: Taps,
     pickups: PickupStage,
     output: OutputStage,
+    piezo: Piezo,
+    piezo_buf: [f32; PICKUP_BLOCK],
     performer: Performer,
     events: EventBuf,
     settings: EngineSettings,
@@ -244,6 +250,8 @@ impl Engine {
             taps: Taps::single(0.1),
             pickups: PickupStage::new(fs),
             output: OutputStage::new(fs),
+            piezo: Piezo::new(fs),
+            piezo_buf: [0.0; PICKUP_BLOCK],
             events: EventBuf::default(),
             settings,
             bend: [0.0; MAX_STRINGS],
@@ -870,6 +878,7 @@ impl Engine {
             for s in 0..self.n {
                 self.string_buf[s][..frames].fill(0.0);
             }
+            self.piezo_buf[..frames].fill(0.0);
             self.last_frames = frames;
             return frames;
         }
@@ -898,7 +907,10 @@ impl Engine {
             for s in 0..self.n {
                 sum += self.string_buf[s][i];
             }
-            let y = flush(self.output.process(sum));
+            let pz = self.piezo.process(self.bank_out.bridge()[i]);
+            self.piezo_buf[i] = flush(pz * gain);
+            let mix = self.settings.piezo_mix.clamp(0.0, 1.0);
+            let y = flush(self.output.process(sum + mix * (pz - sum)));
             block_peak = block_peak.max(y.abs());
             main[i] = y;
         }
@@ -912,6 +924,7 @@ impl Engine {
         // the filters so they never decay into subnormal numbers.
         if self.bank.is_silent() && block_peak < QUIET_LEVEL {
             self.pickups.reset();
+            self.piezo.reset();
             self.output.reset();
             self.quiet = true;
         }
@@ -953,6 +966,11 @@ impl Engine {
     /// Per-string output of the last rendered block (calibrated, before tone shaping).
     pub fn string_output(&self, s: usize) -> &[f32] {
         &self.string_buf[s][..self.last_frames]
+    }
+
+    /// Piezo output of the last rendered block (calibrated like the per-string outputs).
+    pub fn piezo_output(&self) -> &[f32] {
+        &self.piezo_buf[..self.last_frames]
     }
 
     /// True when nothing is sounding.

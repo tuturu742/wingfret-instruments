@@ -8,6 +8,7 @@
 //! pickup = "neck"            # bridge | bridge_middle | middle | middle_neck | neck
 //! plucking = "fingers"       # pick | fingers
 //! fretless = true
+//! piezo_mix = 1.0
 //! # Basses start from the Bass entry's defaults: fingers at 140 mm, both pickups, keyswitch
 //! # base 0 (below the lowest string).
 //! [[events]]
@@ -74,6 +75,7 @@ struct RawSettings {
     idle_mute: Option<bool>,
     plucking: Option<String>,
     fretless: Option<bool>,
+    piezo_mix: Option<f32>,
     keyswitch_base: Option<u8>,
     /// off | strum | pattern
     strum: Option<String>,
@@ -198,6 +200,9 @@ pub fn load(path: &Path) -> Result<PlayScript, PlayError> {
             "fingers" => Plucking::Fingers,
             o => return Err(PlayError::Event { index: 0, msg: format!("unknown plucking {o}") }),
         };
+    }
+    if let Some(m) = raw.settings.piezo_mix {
+        settings.piezo_mix = m.clamp(0.0, 1.0);
     }
     if let Some(f) = raw.settings.fretless {
         settings.fretless = f;

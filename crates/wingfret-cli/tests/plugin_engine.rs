@@ -35,6 +35,31 @@ fn di_level_is_calibrated() {
     assert!((m - TARGET_NOTE_PEAK_DBFS).abs() <= 2.0, "median note peak {m:.1} dBFS");
 }
 
+/// The piezo alone reaches the same DI level as the bridge pickup, and sounds brighter.
+#[test]
+fn piezo_level_is_calibrated() {
+    let s = EngineSettings { piezo_mix: 1.0, ..Default::default() };
+    let peaks: Vec<f32> = NOTES.iter().map(|&k| note_peak_db(&s, k, 0.8)).collect();
+    let m = median(peaks.clone());
+    eprintln!("piezo note peaks (dBFS): {peaks:.1?}, median {m:.1}");
+    assert!((m - TARGET_NOTE_PEAK_DBFS).abs() <= 2.0, "median piezo note peak {m:.1} dBFS");
+    // Brighter: more of the signal above 2 kHz than through the magnetic bridge pickup.
+    let bright = |mix: f32| {
+        let mut e = Engine::new(wren(), 48_000.0);
+        e.set_settings(&EngineSettings { piezo_mix: mix, ..Default::default() });
+        e.handle(InputEvent::NoteOn { channel: 0, key: 52, velocity: 0.8, voice_id: None });
+        let mut x = vec![0.0f32; 24_000];
+        e.render(&mut x);
+        // Energy of the first difference over the energy of the signal: a brightness measure.
+        let d: f32 = x.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+        let e: f32 = x.iter().map(|v| v * v).sum();
+        d / e
+    };
+    let (mag, pz) = (bright(0.0), bright(1.0));
+    eprintln!("brightness: magnetic {mag:.4}, piezo {pz:.4}");
+    assert!(pz > 1.5 * mag, "piezo not brighter: {pz} vs {mag}");
+}
+
 #[test]
 fn neck_pickup_is_within_a_few_db_of_bridge() {
     let mut s = EngineSettings::default();

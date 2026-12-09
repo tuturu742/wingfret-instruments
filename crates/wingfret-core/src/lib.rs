@@ -11,6 +11,7 @@ pub mod filters;
 pub mod noise;
 pub mod output;
 pub mod pickup;
+pub mod piezo;
 pub mod pitch;
 pub mod waveguide;
 

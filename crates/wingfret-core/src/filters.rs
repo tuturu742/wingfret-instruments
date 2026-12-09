@@ -280,6 +280,27 @@ impl Biquad {
         );
     }
 
+    /// Resonant highpass (unity gain at high frequencies).
+    pub fn set_highpass(&mut self, f_hz: f64, q: f64, fs: f64) {
+        let w = Self::w0(f_hz, fs);
+        let (c, alpha) = (w.cos(), w.sin() / (2.0 * q.max(0.1)));
+        self.set_raw(
+            [(1.0 + c) / 2.0, -(1.0 + c), (1.0 + c) / 2.0],
+            [1.0 + alpha, -2.0 * c, 1.0 - alpha],
+        );
+    }
+
+    /// Peaking EQ: `db` at `f_hz`, bandwidth set by `q`.
+    pub fn set_peak(&mut self, f_hz: f64, db: f64, q: f64, fs: f64) {
+        let a = 10f64.powf(db / 40.0);
+        let w = Self::w0(f_hz, fs);
+        let (c, alpha) = (w.cos(), w.sin() / (2.0 * q.max(0.1)));
+        self.set_raw(
+            [1.0 + alpha * a, -2.0 * c, 1.0 - alpha * a],
+            [1.0 + alpha / a, -2.0 * c, 1.0 - alpha / a],
+        );
+    }
+
     /// Low shelf with gain `db` below `f_hz` (shelf slope 1).
     pub fn set_low_shelf(&mut self, f_hz: f64, db: f64, fs: f64) {
         let a = 10f64.powf(db / 40.0);
