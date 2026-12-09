@@ -175,3 +175,19 @@ fn transport_jump_drops_future_notes_but_keeps_note_offs() {
     let v = e.view();
     assert!(v.frets.iter().all(|f| f.is_none()), "{:?}", v.frets);
 }
+
+/// A note held through a flood of pitch-bend data (dense automation, MPE): its note-off, queued
+/// after more controller events than the queue holds, still arrives and the note stops.
+#[test]
+fn a_flood_of_controllers_never_swallows_a_note_off() {
+    let mut e = Engine::new(wren(), FS);
+    e.queue(0, on(57, 0.8));
+    for i in 0..2000u32 {
+        e.queue(10 + i * 10, InputEvent::PitchBend { channel: 0, value: (i % 7) as f32 * 0.01 });
+    }
+    e.queue(20_500, off(57));
+    let x = render(&mut e, 2.0);
+    let playing = rms(&x[..ms(300.0)]);
+    let after = rms(&x[x.len() - ms(300.0)..]);
+    assert!(after < playing * 0.01, "the note still sounds after its note-off");
+}

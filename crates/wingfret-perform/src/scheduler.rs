@@ -8,6 +8,22 @@ use crate::event::InputEvent;
 
 /// Queue capacity.
 pub const SCHEDULER_CAPACITY: usize = 1024;
+/// Controllers may fill the queue only this far: the rest is kept for notes, so a flood of
+/// controller data (MPE, dense automation) can never push out a note-off and leave a note
+/// hanging.
+pub const CONTROLLER_CAPACITY: usize = SCHEDULER_CAPACITY * 3 / 4;
+
+/// What a controller event sets; two events with the same target at the same time: only the
+/// later one matters.
+fn controller_target(ev: &InputEvent) -> Option<(u8, u8, u16)> {
+    match *ev {
+        InputEvent::PitchBend { channel, .. } => Some((0, channel, 0)),
+        InputEvent::ChannelPressure { channel, .. } => Some((1, channel, 0)),
+        InputEvent::Cc { channel, cc, .. } => Some((2, channel, cc as u16)),
+        InputEvent::NoteTuning { channel, key, .. } => Some((3, channel, key as u16)),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct Entry {
@@ -53,13 +69,31 @@ impl Scheduler {
     }
 
     /// Queue `ev` at absolute sample `at`. Returns false (and counts an overflow) when full.
+    ///
+    /// A controller replaces one queued for the same target at the same time (only the last
+    /// value counts), and is refused once controllers would take the room kept for notes.
     pub fn push(&mut self, at: u64, ev: InputEvent) -> bool {
+        // After every entry at or before `at`: equal times keep queue order.
+        let i = self.items.partition_point(|e| e.at <= at);
+        if let Some(target) = controller_target(&ev) {
+            let same = self.items[..i]
+                .iter()
+                .rev()
+                .take_while(|e| e.at == at)
+                .position(|e| controller_target(&e.ev) == Some(target));
+            if let Some(back) = same {
+                self.items[i - 1 - back].ev = ev;
+                return true;
+            }
+            if self.items.len() >= CONTROLLER_CAPACITY {
+                self.overflow += 1;
+                return false;
+            }
+        }
         if self.items.len() >= SCHEDULER_CAPACITY {
             self.overflow += 1;
             return false;
         }
-        // After every entry at or before `at`: equal times keep queue order.
-        let i = self.items.partition_point(|e| e.at <= at);
         self.items.insert(i, Entry { at, ev });
         true
     }
@@ -250,5 +284,39 @@ mod tests {
         assert_eq!(s.pop_due(0, &mut out), 3);
         assert_eq!(s.pop_due(0, &mut out), 2);
         assert_eq!(out[0], on(3));
+    }
+
+    fn bend(value: f32) -> InputEvent {
+        InputEvent::PitchBend { channel: 0, value }
+    }
+
+    #[test]
+    fn controllers_at_the_same_time_keep_only_the_last_value() {
+        let mut s = Scheduler::new();
+        s.push(10, on(60));
+        for v in [0.1, 0.2, 0.3] {
+            s.push(10, bend(v));
+        }
+        s.push(10, InputEvent::Cc { channel: 0, cc: 1, value: 0.5 });
+        s.push(10, bend(0.4));
+        s.push(11, bend(0.9));
+        assert_eq!(s.len(), 4, "one note, one bend and one CC at 10, a bend at 11");
+        let mut out = [off(0); 8];
+        let n = s.pop_due(11, &mut out);
+        assert_eq!(n, 4);
+        assert!(matches!(out[1], InputEvent::PitchBend { value, .. } if value == 0.4));
+        assert!(matches!(out[3], InputEvent::PitchBend { value, .. } if value == 0.9));
+    }
+
+    #[test]
+    fn controllers_leave_room_for_note_offs() {
+        let mut s = Scheduler::new();
+        for i in 0..SCHEDULER_CAPACITY {
+            s.push(i as u64, bend(0.0));
+        }
+        assert_eq!(s.len(), CONTROLLER_CAPACITY);
+        for k in 0..100 {
+            assert!(s.push(5_000, off(k)), "note-off {k} refused");
+        }
     }
 }
