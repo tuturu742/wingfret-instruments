@@ -146,12 +146,20 @@ impl PickupStage {
     }
 
     pub fn reset(&mut self) {
-        self.prev = [[0.0; MAX_TAPS]; MAX_STRINGS];
         for s in 0..MAX_STRINGS {
-            for p in 0..MAX_PICKUPS {
-                self.aperture[s][p].reset();
-                self.coil[s][p].reset();
-            }
+            self.reset_string(s);
+        }
+    }
+
+    /// Clear one string's filters (after the string was reset).
+    pub fn reset_string(&mut self, s: usize) {
+        if s >= MAX_STRINGS {
+            return;
+        }
+        self.prev[s] = [0.0; MAX_TAPS];
+        for p in 0..MAX_PICKUPS {
+            self.aperture[s][p].reset();
+            self.coil[s][p].reset();
         }
     }
 

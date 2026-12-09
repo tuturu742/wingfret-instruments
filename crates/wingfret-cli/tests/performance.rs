@@ -191,3 +191,36 @@ fn a_flood_of_controllers_never_swallows_a_note_off() {
     let after = rms(&x[x.len() - ms(300.0)..]);
     assert!(after < playing * 0.01, "the note still sounds after its note-off");
 }
+
+/// A string that turns into NaN (a bug, or a value nothing clamped) is reset; the other strings,
+/// the main output, the piezo and the per-string outputs keep playing and never carry NaN.
+#[test]
+fn a_broken_string_never_silences_or_poisons_the_outputs() {
+    for model in [wingfret_perform::BankKind::Waveguide, wingfret_perform::BankKind::Modal] {
+        let mut e = Engine::new(wren(), FS);
+        let st = wingfret_perform::EngineSettings {
+            string_model: model,
+            piezo_mix: 0.5,
+            ..Default::default()
+        };
+        e.set_settings(&st);
+        e.handle(on(40, 0.8)); // low E string
+        e.handle(on(64, 0.8)); // high E string
+        let _ = render(&mut e, 0.2);
+        e.poke_string(0, f32::NAN);
+        let mut block = vec![0.0f32; 512];
+        let mut all = Vec::new();
+        for _ in 0..40 {
+            e.render(&mut block);
+            assert!(block.iter().all(|x| x.is_finite()), "{model:?}: NaN in the main output");
+            assert!(e.piezo_output().iter().all(|x| x.is_finite()), "{model:?}: NaN in the piezo");
+            for s in 0..6 {
+                assert!(e.string_output(s).iter().all(|x| x.is_finite()), "{model:?}: string {s}");
+            }
+            all.extend_from_slice(&block);
+        }
+        // The low E keeps ringing after the high E string blew up.
+        let late = rms(&all[all.len() - 4800..]);
+        assert!(late > 1e-4, "{model:?}: the output went silent ({late:e})");
+    }
+}

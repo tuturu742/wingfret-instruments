@@ -79,6 +79,15 @@ impl Banks {
         active!(self.resets(s))
     }
 
+    /// Test hook: overwrite part of string `s`'s state in the active bank (to inject NaN).
+    #[doc(hidden)]
+    pub fn poke(&mut self, s: usize, v: f32) {
+        match self.kind {
+            BankKind::Waveguide => self.wave.poke(s, v),
+            BankKind::Modal => self.modal.poke(s, v),
+        }
+    }
+
     pub fn waveguide(&self) -> &WaveguideBank {
         &self.wave
     }
