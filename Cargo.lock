@@ -2824,7 +2824,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "wingfret-cli"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "hound",
@@ -2839,14 +2839,14 @@ dependencies = [
 
 [[package]]
 name = "wingfret-core"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "wingfret-instrument",
 ]
 
 [[package]]
 name = "wingfret-instrument"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2855,7 +2855,7 @@ dependencies = [
 
 [[package]]
 name = "wingfret-perform"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "wingfret-core",
  "wingfret-instrument",
@@ -2863,7 +2863,7 @@ dependencies = [
 
 [[package]]
 name = "wingfret-plugin"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "crossbeam-queue",
  "egui",

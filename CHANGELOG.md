@@ -1,11 +1,11 @@
 # Changelog
 
-All notable changes. Versions follow [Semantic Versioning](https://semver.org/): within 1.x, plugin IDs,
-parameter IDs and saved state stay compatible.
+All notable changes. Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, minor
+versions may change the sound; plugin IDs, parameter IDs and saved state stay compatible.
 
-## 1.0.0 (2026-12-09)
+## 0.1.0 (unreleased)
 
-First release: two plugins, **Wingfret Guitars** and **Wingfret Bass** (CLAP and VST3, Linux x86_64,
+First preview: two plugins, **Wingfret Guitars** and **Wingfret Bass** (CLAP and VST3, Linux x86_64,
 glibc 2.35 or newer).
 
 ### Instruments
@@ -51,7 +51,7 @@ glibc 2.35 or newer).
   limiter, where the peaks matter. Planned: a better dispersion design and filter states loaded with
   the pluck.
 
-### Fixed before release (from the code audit and the genre demos)
+### Fixed during development (from the code audit and the genre demos)
 - The Tawny played 3.8 dB under the other instruments.
 - Hammer-ons, pull-offs and replayed strings clicked through the piezo (waveguide).
 - With lookahead, a chord change strummed the held chord again; Pattern mode strummed a chord one
