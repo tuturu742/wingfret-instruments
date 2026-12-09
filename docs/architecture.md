@@ -435,7 +435,7 @@ Every instrument body is shaped like a wing. Each instrument uses a different wi
 Noctule and Vesper are the extended-range bat pair: related bat species, related but distinct shapes (broad vs swept).
 
 ### 15.2 How instruments are drawn
-- **Body outlines** are hand-made vector assets (SVG paths), one per wing type, redrawn from the approved concept images (6-string, 7-string, 9-string, 4-string bass, 5-string bass). Concept images are references only and are not shipped; keep them in `design/concepts/`.
+- **Body outlines** are vector assets (SVG paths, `crates/wingfret-plugin/assets/`), one per wing type, redrawn from the approved concept images (6-string, 7-string, 9-string, 4-string bass, 5-string bass). The concept images were references only: once redrawn (M6) they were removed, as the owner decided. `design/tools/trace_concept.py` records how the outlines were traced.
 - **Headstocks** are separate vector assets (one per feathered instrument; none for headless), anchored at the nut.
 - **Neck, fretboard, frets, strings, nut, bridge and pickups are drawn by code from the instrument file**: fret positions from scale length (per string for multiscale, with a slanted bridge line and fanned frets), string count and spacing from the definition, pickup positions (including angled pickups) from their distance from the bridge. The drawing always matches what the engine plays.
 - **Real-world units**: body and headstock assets are drawn in millimetres. The GUI uses one scale (pixels per mm) for the whole instrument, so a bass body is proportionally larger next to its longer neck.

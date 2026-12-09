@@ -80,7 +80,7 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
 - **Controllers:** mod wheel (CC 1) = vibrato, CC 4 = palm mute amount, CC 64 = sustain (let notes ring), pitch wheel
   bends the last note (2 semitones by default).
 - **MPE** and **MIDI guitar** (one channel per string) modes are under Input Mode.
-- **Fretboard window** ([preview](docs/images/fretboard-m2.png)): shows what is played where. Click a fret to keep the hand in that position; click the
+- **Instrument window** ([Wren](docs/images/wren.png), [Tawny](docs/images/tawny.png)): the instrument drawn to scale, showing what is played where. "Left-Handed View" mirrors it. Click a fret to keep the hand in that position; click the
   nut or right-click to return to automatic fingering.
 
 Offline: `cargo run --release -p wingfret-cli -- play tests/clips/m2-01-palm-mute-chug.toml -o chug.wav`.

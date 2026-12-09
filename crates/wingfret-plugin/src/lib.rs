@@ -4,6 +4,7 @@
 //! Thin by design: framework code lives only in this crate. All sound and performance logic is in
 //! `wingfret_perform::Engine`, which the offline tools drive too.
 
+pub mod art;
 pub mod editor;
 mod params;
 pub mod shared;

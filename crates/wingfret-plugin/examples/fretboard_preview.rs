@@ -1,7 +1,8 @@
 //! Renders the fretboard view to an image without a window (for PR screenshots and design
 //! checks). egui's triangles are rasterised on the CPU and written as a PPM file.
 //!
-//! `cargo run -p wingfret-plugin --example fretboard_preview -- out.ppm [scale]`
+//! `cargo run -p wingfret-plugin --example fretboard_preview -- out.ppm [scale] [instrument.toml]
+//! [--left]`
 
 use egui::epaint::{ClippedPrimitive, Primitive};
 use egui::{ColorImage, ImageData, TextureId};
@@ -9,7 +10,7 @@ use std::collections::HashMap;
 use wingfret_instrument::MAX_STRINGS;
 use wingfret_perform::{Articulation, FingeringView};
 use wingfret_plugin::WingfretParams;
-use wingfret_plugin::editor::{WINDOW_W, draw_fretboard};
+use wingfret_plugin::editor::{BASS_WINDOW_W, WINDOW_W, draw_fretboard};
 use wingfret_plugin::shared::Shared;
 
 fn main() {
@@ -17,8 +18,17 @@ fn main() {
     let out = args.get(1).cloned().unwrap_or_else(|| "fretboard.ppm".into());
     let scale: f32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(2.0);
 
-    let inst = wingfret_plugin::builtin_instrument();
+    let inst = match args.get(3).filter(|a| !a.starts_with("--")) {
+        Some(path) => {
+            let text = std::fs::read_to_string(path).expect("read instrument");
+            wingfret_instrument::parse(&text).expect("parse instrument").def
+        }
+        None => wingfret_plugin::builtin_instrument(),
+    };
+    let bass = inst.strings.iter().map(|s| s.note).fold(f32::MAX, f32::min) < 30.0
+        && inst.strings.len() <= 5;
     let params = WingfretParams::default();
+    let left_handed = args.iter().any(|a| a == "--left");
     // A held C major chord with the hand locked at fret 1 and light palm mute.
     let shared = Shared::default();
     let mut v = FingeringView {
@@ -36,7 +46,7 @@ fn main() {
     shared.publish(&v, 0, 0);
     let snap = shared.snapshot();
 
-    let (w, h) = (WINDOW_W, 172.0);
+    let (w, h) = (if bass { BASS_WINDOW_W } else { WINDOW_W }, 470.0);
     let ctx = egui::Context::default();
     let input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
@@ -52,7 +62,7 @@ fn main() {
                 .fill(egui::Color32::from_rgb(0x1b, 0x20, 0x29))
                 .inner_margin(10.0)
                 .show(ui, |ui| {
-                    draw_fretboard(ui, &inst, &params, &snap);
+                    draw_fretboard(ui, &inst, &params, &snap, left_handed);
                 });
         });
         for (id, deltas) in &full.textures_delta.set {
