@@ -1,0 +1,4 @@
+# The plain DI: bridge pickup, pick, nothing added. For an external amp or capture plugin.
+name = "Wren Clean DI"
+entry = "guitars"
+instrument = "Wren"

@@ -8,6 +8,7 @@
 
 use crate::art::{self, Outline};
 use crate::params::{CabParam, WingfretParams};
+use crate::presets::Preset;
 use crate::shared::{Shared, Snapshot};
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
@@ -64,12 +65,32 @@ pub struct Editor {
     gui: Option<GuiContext>,
     /// User IR path being typed.
     ir_text: String,
+    presets: Vec<Preset>,
+    instruments: &'static [&'static str],
+    /// Last preset chosen in this window (presets are not stored: the parameters are).
+    preset: Option<usize>,
 }
 
 impl Editor {
-    pub fn new(params: Arc<WingfretParams>, shared: Arc<Shared>, inst: InstrumentDef) -> Self {
+    pub fn new(
+        params: Arc<WingfretParams>,
+        shared: Arc<Shared>,
+        inst: InstrumentDef,
+        presets: Vec<Preset>,
+        instruments: &'static [&'static str],
+    ) -> Self {
         let ir_text = params.user_ir.read().map(|p| p.clone()).unwrap_or_default();
-        Self { params, shared, inst, inst_gen: 0, gui: None, ir_text }
+        Self {
+            params,
+            shared,
+            inst,
+            inst_gen: 0,
+            gui: None,
+            ir_text,
+            presets,
+            instruments,
+            preset: None,
+        }
     }
 }
 
@@ -108,6 +129,25 @@ impl NiceEguiApp for Editor {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("WINGFRET").color(col::ACCENT).strong().size(16.0));
                 ui.add(widgets::ParamSlider::for_param(&p.instrument, &setter).with_width(110.0));
+                let shown = self
+                    .preset
+                    .and_then(|i| self.presets.get(i))
+                    .map_or("Preset...", |p| p.name.as_str());
+                let mut chosen = None;
+                egui::ComboBox::from_id_salt("preset").selected_text(shown).width(170.0).show_ui(
+                    ui,
+                    |ui| {
+                        for (i, pr) in self.presets.iter().enumerate() {
+                            if ui.selectable_label(self.preset == Some(i), &pr.name).clicked() {
+                                chosen = Some(i);
+                            }
+                        }
+                    },
+                );
+                if let Some(i) = chosen {
+                    self.presets[i].apply(p, &setter, self.instruments);
+                    self.preset = Some(i);
+                }
                 ui.add_space(16.0);
                 ui.label("Articulation");
                 ui.add(widgets::ParamSlider::for_param(&p.articulation, &setter).with_width(110.0));

@@ -81,6 +81,9 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
   plugin): voicings Clean, Crunch, High Gain and Bass, with gain, bass, mid, treble and level; cabinets
   1x12 Open, 4x12 Closed, 4x10 Bass, 1x15 Bass, or your own impulse response (mono or stereo WAV, up to
   0.5 s: type its path under "IR file" and press Load). Neither adds latency.
+- **Presets:** the Preset menu in the window header loads a factory sound (instrument, pickups, plucking,
+  strummer, amp and cabinet); anything a preset does not set goes back to its default. Presets are
+  plain TOML files in `presets/`.
 - **Piezo:** "Piezo Mix" blends the under-saddle piezo into the main output; it also has its own output.
 - **Outputs:** main (stereo or mono), one per string and the piezo, as auxiliary outputs.
 - **Controllers:** mod wheel (CC 1) = vibrato, CC 4 = palm mute amount, CC 64 = sustain (let notes ring), pitch wheel

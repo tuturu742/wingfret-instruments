@@ -2879,6 +2879,7 @@ dependencies = [
  "nice-plug-egui",
  "serde",
  "serde_json",
+ "toml",
  "wingfret-core",
  "wingfret-instrument",
  "wingfret-perform",

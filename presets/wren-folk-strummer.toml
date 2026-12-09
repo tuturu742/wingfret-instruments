@@ -1,0 +1,11 @@
+# Hold a chord: a folk pattern strums it in time with the host. Mostly piezo, for an acoustic edge.
+name = "Wren Folk Strummer"
+entry = "guitars"
+instrument = "Wren"
+[values]
+pickup = "middle"
+piezo_mix = 0.7
+strum_mode = "pattern"
+strum_voicing = "guitar"
+strum_pattern = "folk"
+humanize = 0.3

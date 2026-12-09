@@ -1,0 +1,14 @@
+# Nine strings through the piezo and a clean open-back combo; let chords ring.
+name = "Noctule Piezo Shimmer"
+entry = "guitars"
+instrument = "Noctule"
+[values]
+pickup = "neck"
+piezo_mix = 0.6
+humanize = 0.2
+amp_on = true
+amp_voicing = "clean"
+amp_gain = 0.2
+amp_treble = 3.0
+cab_on = true
+cab_model = "open_1x12"

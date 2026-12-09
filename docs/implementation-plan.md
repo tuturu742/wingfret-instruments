@@ -411,6 +411,12 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
 - **User IRs** load on the builder thread (WAV via `hound`), are resampled with a windowed sinc,
   cleaned of non-finite values, cut to 0.5 s and handed to the audio thread like engines. The path is
   saved with the project; activation loads it at once so an offline render starts with it.
+- **Presets** are TOML files with typed values (unknown keys and enum ids are rejected, numbers are
+  checked against the parameter ranges in tests), applied through the host's parameter setter so
+  every change is recorded. Parameters a preset leaves out go back to their defaults. The plugin does
+  not store which preset was chosen; the parameters are the state.
+- **Name check:** a checklist in `docs/name-check.md`, left for the owner (searching the names
+  publicly would announce the project before release).
 - **CPU** (Wren, 48 kHz): engine 1.2 %; with high-gain amp and a built-in cabinet 2.0 %; with a 0.5 s
   stereo user IR 3.2 % of one core.
 

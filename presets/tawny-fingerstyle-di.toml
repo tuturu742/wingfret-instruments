@@ -1,0 +1,4 @@
+# The plain bass DI: fingers, both pickups.
+name = "Tawny Fingerstyle DI"
+entry = "bass"
+instrument = "Tawny"

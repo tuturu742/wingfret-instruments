@@ -1,0 +1,10 @@
+# Neck pickup, picked closer to the neck and a little darker: jazz and soft clean parts.
+name = "Wren Neck Warm"
+entry = "guitars"
+instrument = "Wren"
+[values]
+pickup = "neck"
+pick_position = 160.0
+pick_hardness = 0.5
+di_tilt = -2.0
+noise = 0.35

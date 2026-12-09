@@ -1,0 +1,14 @@
+# Fretless five-string on the neck pickup, warm amp on a 1x15.
+name = "Vesper Fretless"
+entry = "bass"
+instrument = "Vesper"
+[values]
+pickup = "neck"
+fretless = true
+pick_position = 160.0
+amp_on = true
+amp_voicing = "bass"
+amp_gain = 0.3
+amp_treble = -2.0
+cab_on = true
+cab_model = "bass_1x15"
