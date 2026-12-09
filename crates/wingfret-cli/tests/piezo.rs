@@ -111,3 +111,15 @@ fn hard_piezo_strums_leave_headroom() {
         assert!(peak < -3.0, "{name}: {peak:.1} dBFS");
     }
 }
+
+/// Halfway up, the blend is as loud as either end (equal-power crossfade).
+#[test]
+fn piezo_mix_keeps_the_loudness_steady() {
+    for name in ["wren", "noctule", "tawny"] {
+        let inst = load(name);
+        let lv = |mix: f32| power_db(&open_strum(&inst, mix, 0.8));
+        let (a, b, c) = (lv(0.0), lv(0.5), lv(1.0));
+        eprintln!("{name}: mix 0 {a:.1} dB, 0.5 {b:.1} dB, 1 {c:.1} dB");
+        assert!((b - 0.5 * (a + c)).abs() <= 1.5, "{name}: mid-knob {b:.1} vs ends {a:.1}/{c:.1}");
+    }
+}

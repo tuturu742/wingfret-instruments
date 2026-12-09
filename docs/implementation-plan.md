@@ -453,6 +453,8 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
   magnetic pickups in loudness, and each instrument has `piezo_trim_db` under `[bridge]`.
 - A test holds every instrument's piezo within 2 dB of its magnetic level on single notes, open
   strums and strummed chords, and keeps hard piezo strums 3 dB under the limiter.
+- Piezo Mix is an equal-power blend: the two signals are mostly uncorrelated, so a straight
+  crossfade dipped 2 to 3 dB around the middle of the knob (measured in Spinus).
 
 ### Build: glibc floor
 - Spinus runs as a Flatpak (runtime org.freedesktop.Platform 25.08, glibc 2.42) and could not load bundles
