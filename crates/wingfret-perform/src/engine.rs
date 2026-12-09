@@ -20,7 +20,11 @@ use wingfret_instrument::{InstrumentDef, MAX_PICKUPS, MAX_STRINGS};
 /// Glide used when a per-string detune setting changes.
 const DETUNE_GLIDE_MS: f32 = 20.0;
 /// Hammer-on strength relative to the note velocity.
-const HAMMER_LEVEL: f32 = 0.35;
+const HAMMER_LEVEL: f32 = 0.2;
+/// How long a hammer-on or pull-off takes to move the stop. The string closes on the fret fast,
+/// but not at once: an instant change moves the waveguide's read point by many samples in one
+/// step, a click (loudest through the piezo).
+const LEGATO_STOP_MS: f32 = 1.5;
 /// Events handled per batch (events due at the same sample).
 const BATCH: usize = 64;
 /// Fade of the previous note when a sounding string is picked again.
@@ -637,7 +641,7 @@ impl Engine {
                     self.fret[s] = position;
                     match kind {
                         LegatoKind::Hammer => {
-                            self.bank.set_stop(s, self.stop(position), Glide::INSTANT);
+                            self.bank.set_stop(s, self.stop(position), Glide::ms(LEGATO_STOP_MS));
                             // The finger strikes the string right behind the fret.
                             let len = self.bank.vibrating_length_m(s);
                             let e = Excitation {
@@ -650,7 +654,7 @@ impl Engine {
                             self.pickups.string_excited(s);
                         }
                         LegatoKind::Pull => {
-                            self.bank.set_stop(s, self.stop(position), Glide::INSTANT);
+                            self.bank.set_stop(s, self.stop(position), Glide::ms(LEGATO_STOP_MS));
                             // An instant length change remaps the waves under the pickup.
                             self.pickups.string_excited(s);
                         }

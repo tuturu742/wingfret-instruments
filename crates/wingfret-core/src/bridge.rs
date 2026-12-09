@@ -130,6 +130,7 @@ impl Bridge {
         n: usize,
         incoming: &[f32; MAX_STRINGS],
         outgoing: &mut [f32; MAX_STRINGS],
+        tails: &[f32; MAX_STRINGS],
     ) -> f32 {
         let y_b = if self.is_rigid() {
             0.0
@@ -159,7 +160,9 @@ impl Bridge {
         }
         let mut force = 0.0;
         for s in 0..n {
-            let diff = outgoing[s] - incoming[s];
+            // A fading old note (held against a rigid bridge) still pushes on the saddle: without it
+            // the force would jump when a sounding string is played again (a click in the piezo).
+            let diff = outgoing[s] - incoming[s] + tails[s];
             force += self.z[s] * (diff - self.prev_diff[s]);
             self.prev_diff[s] = diff;
         }
@@ -256,7 +259,7 @@ mod tests {
         let mut inc = [0.0; MAX_STRINGS];
         let mut out = [0.0; MAX_STRINGS];
         inc[0] = 0.5;
-        b.scatter(6, &inc, &mut out);
+        b.scatter(6, &inc, &mut out, &[0.0; MAX_STRINGS]);
         assert_eq!(out[0], -0.5);
         assert_eq!(out[1], 0.0);
     }
@@ -270,7 +273,7 @@ mod tests {
         let mut other = 0.0f32;
         for i in 0..4800 {
             inc[0] = (std::f32::consts::TAU * 150.0 * i as f32 / 48_000.0).sin();
-            b.scatter(6, &inc, &mut out);
+            b.scatter(6, &inc, &mut out, &[0.0; MAX_STRINGS]);
             other = other.max(out[3].abs());
         }
         assert!(other > 1e-3, "{other}");

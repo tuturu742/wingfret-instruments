@@ -123,3 +123,111 @@ fn piezo_mix_keeps_the_loudness_steady() {
         assert!((b - 0.5 * (a + c)).abs() <= 1.5, "{name}: mid-knob {b:.1} vs ends {a:.1}/{c:.1}");
     }
 }
+
+fn peak(x: &[f32]) -> f32 {
+    x.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+}
+
+/// Notes `(beat, length in beats, key)` at 72 bpm, rendered with note-offs, fingers, piezo up.
+fn travis(inst: &InstrumentDef, model: BankKind, notes: &[(f32, f32, u8)]) -> Vec<f32> {
+    let beat = (FS * 60.0 / 72.0) as usize;
+    let mut ev: Vec<(usize, bool, u8)> = Vec::new();
+    for &(t, len, key) in notes {
+        ev.push(((t * beat as f32) as usize, true, key));
+        ev.push((((t + len) * beat as f32) as usize, false, key));
+    }
+    ev.sort();
+    let mut e = Engine::new(inst.clone(), FS);
+    let mut st = settings(inst, 0.85, model);
+    st.plucking = wingfret_perform::Plucking::Fingers;
+    st.pick_position_m = 0.14;
+    e.set_settings(&st);
+    let mut x = vec![0.0f32; 5 * beat];
+    let mut at = 0;
+    for (t, on, key) in ev {
+        e.render(&mut x[at..t]);
+        at = t;
+        e.handle(if on {
+            InputEvent::NoteOn { channel: 0, key, velocity: 0.6, voice_id: None }
+        } else {
+            InputEvent::NoteOff { channel: 0, key, voice_id: None }
+        });
+    }
+    e.render(&mut x[at..]);
+    x
+}
+
+/// Peak over RMS of the bar below. A click is a narrow peak far above the notes around it.
+const CREST_DB: f64 = 21.0;
+
+/// A bar of Travis picking over D (thumb on the D and A strings, fingers on top) with a
+/// hammer-on: strings are played again while others ring, and the D string hammers to F#.
+/// Through the piezo no onset may stand out as a click: a new note on a ringing string
+/// hands the old one to a tail that still pushes on the bridge, and a hammer-on or pull-off
+/// moves the stop over a moment, not in one sample.
+#[test]
+fn replayed_and_hammered_strings_do_not_click_in_the_piezo() {
+    let inst = load("wren");
+    let bar = [
+        (0.0, 0.9, 50),
+        (0.5, 0.8, 62),
+        (1.0, 0.9, 57),
+        (1.5, 0.8, 57),
+        (2.0, 0.9, 50),
+        (2.25, 0.8, 62),
+        (2.75, 0.8, 54),
+        (3.0, 0.9, 57),
+        (3.5, 0.8, 57),
+    ];
+    for model in [BankKind::Waveguide, BankKind::Modal] {
+        let x = travis(&inst, model, &bar);
+        let rms = (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+        let crest_db = 20.0 * (peak(&x) as f64 / rms).log10();
+        eprintln!("{model:?}: crest {crest_db:.1} dB");
+        assert!(crest_db < CREST_DB, "{model:?}: a note clicks (crest {crest_db:.1} dB)");
+    }
+}
+
+/// A hammer-on and a pull-off are no louder than the pluck they follow, by a margin, on every
+/// instrument, both models, magnetic and piezo.
+#[test]
+fn hammer_ons_and_pull_offs_stay_under_the_pluck() {
+    for name in INSTRUMENTS {
+        let inst = load(name);
+        let open = inst.strings[2].note as u8;
+        for model in [BankKind::Waveguide, BankKind::Modal] {
+            for mix in [0.0, 1.0] {
+                let mut e = Engine::new(inst.clone(), FS);
+                e.set_settings(&settings(&inst, mix, model));
+                let n = (FS * 0.5) as usize;
+                let mut x = vec![0.0f32; 3 * n];
+                e.handle(InputEvent::NoteOn {
+                    channel: 0,
+                    key: open,
+                    velocity: 0.7,
+                    voice_id: None,
+                });
+                e.render(&mut x[..n]);
+                // Open string held: the 4th fret is a hammer-on; letting it go pulls off.
+                e.handle(InputEvent::NoteOn {
+                    channel: 0,
+                    key: open + 4,
+                    velocity: 0.7,
+                    voice_id: None,
+                });
+                e.render(&mut x[n..2 * n]);
+                e.handle(InputEvent::NoteOff { channel: 0, key: open + 4, voice_id: None });
+                e.render(&mut x[2 * n..]);
+                let pluck = peak(&x[..4800]);
+                for (what, at) in [("hammer-on", n), ("pull-off", 2 * n)] {
+                    let db = 20.0 * (peak(&x[at..at + 4800]) / pluck).log10();
+                    eprintln!("{name} {model:?} piezo {mix}: {what} {db:+.1} dB");
+                    assert!(
+                        db < 3.5,
+                        "{name} {model:?} piezo {mix}: {what} {db:+.1} dB over the pluck"
+                    );
+                }
+            }
+        }
+    }
+}
