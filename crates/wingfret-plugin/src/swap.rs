@@ -1,10 +1,14 @@
 //! Hand-over of engines built off the audio thread (instrument switching).
 //!
-//! The background thread builds an engine (which allocates) and offers it; the audio thread takes
+//! The builder thread builds an engine (which allocates) and offers it; the audio thread takes
 //! it from a lock-free queue and hands the old engine back the same way, to be dropped by the
-//! background thread. The audio thread never allocates, frees or waits.
+//! builder thread. The audio thread never allocates, frees or waits.
 
 use crossbeam_queue::ArrayQueue;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
 use wingfret_perform::Engine;
 
 /// An engine and the index of the instrument it plays.
@@ -56,5 +60,99 @@ impl EngineSwap {
         while let Some(b) = self.retired.pop() {
             drop(b);
         }
+    }
+}
+
+/// A thread owned by one plugin instance that builds engines on request and drops retired ones.
+///
+/// nice-plug's task queue is not used for this: its worker thread is shared between instances
+/// and stops when it receives a task for an instance that has just been destroyed, after which
+/// destroying the next instance aborts. This thread is stopped and joined when its plugin is.
+pub struct Builder {
+    shared: Arc<BuilderShared>,
+    handle: Option<JoinHandle<()>>,
+}
+
+struct BuilderShared {
+    /// `(sample rate bits << 32) | (index + 1)`; 0 = nothing requested.
+    request: AtomicU64,
+    stop: AtomicBool,
+}
+
+/// How often the builder looks for work.
+const POLL: Duration = Duration::from_millis(5);
+
+impl Builder {
+    /// Starts the thread; `build(index, sample_rate)` runs on it.
+    pub fn spawn(
+        swap: Arc<EngineSwap>,
+        build: impl Fn(usize, f32) -> Box<Built> + Send + 'static,
+    ) -> Self {
+        let shared =
+            Arc::new(BuilderShared { request: AtomicU64::new(0), stop: AtomicBool::new(false) });
+        let s = shared.clone();
+        let handle = std::thread::Builder::new()
+            .name("wingfret-builder".into())
+            .spawn(move || {
+                while !s.stop.load(Ordering::Acquire) {
+                    let r = s.request.swap(0, Ordering::AcqRel);
+                    if r != 0 {
+                        let index = (r & 0xffff_ffff) as usize - 1;
+                        let sample_rate = f32::from_bits((r >> 32) as u32);
+                        swap.offer(build(index, sample_rate));
+                    }
+                    swap.collect();
+                    std::thread::park_timeout(POLL);
+                }
+                swap.collect();
+            })
+            .ok();
+        Self { shared, handle }
+    }
+
+    /// Audio thread: ask for an engine (replaces an earlier request not started yet). Only an
+    /// atomic store: no allocation, lock or system call.
+    pub fn request(&self, index: usize, sample_rate: f32) {
+        let r = ((sample_rate.to_bits() as u64) << 32) | (index as u64 + 1);
+        self.shared.request.store(r, Ordering::Release);
+    }
+}
+
+impl Drop for Builder {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+        if let Some(h) = self.handle.take() {
+            h.thread().unpark();
+            let _ = h.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn builder_builds_on_request_and_stops_when_dropped() {
+        let swap = Arc::new(EngineSwap::default());
+        let def = crate::builtin_instrument();
+        let b = Builder::spawn(swap.clone(), move |index, sample_rate| {
+            Box::new(Built { index, engine: Engine::new(def.clone(), sample_rate) })
+        });
+        b.request(2, 44_100.0);
+        let t = Instant::now();
+        let built = loop {
+            if let Some(x) = swap.take() {
+                break x;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "nothing built");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(built.index, 2);
+        assert_eq!(built.engine.sample_rate(), 44_100.0);
+        swap.retire(built);
+        drop(b);
+        assert!(swap.retired.is_empty(), "retired engine left behind");
     }
 }

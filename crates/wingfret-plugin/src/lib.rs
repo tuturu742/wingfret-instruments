@@ -17,7 +17,7 @@ use nice_plug_egui::{EguiEditor, EguiEditorState, EguiNiceSettings, RepaintNotif
 use shared::Shared;
 use std::marker::PhantomData;
 use std::sync::Arc;
-use swap::{Built, EngineSwap};
+use swap::{Builder, Built, EngineSwap};
 use wingfret_instrument::{InstrumentDef, MAX_STRINGS};
 use wingfret_perform::{Engine, FingeringView, InputEvent};
 
@@ -66,14 +66,6 @@ impl Entry for Bass {
 pub type WingfretGuitars = Wingfret<Guitars>;
 pub type WingfretBass = Wingfret<Bass>;
 
-/// Work done off the audio thread.
-pub enum Task {
-    /// Build an engine for instrument `index` at `sample_rate` and offer it to the audio thread.
-    Build { index: usize, sample_rate: f32 },
-    /// Drop the engine the audio thread retired.
-    Collect,
-}
-
 /// Names of the per-string outputs.
 const STRING_PORT_NAMES: [&str; MAX_STRINGS] = [
     "String 1",
@@ -110,6 +102,7 @@ pub struct Wingfret<E: Entry> {
     pending: Option<usize>,
     engine: Option<Box<Built>>,
     swap: Arc<EngineSwap>,
+    builder: Builder,
     sample_rate: f32,
     shared: Arc<Shared>,
     editor_state: Arc<EguiEditorState>,
@@ -127,15 +120,33 @@ pub struct Wingfret<E: Entry> {
 
 impl<E: Entry> Default for Wingfret<E> {
     fn default() -> Self {
+        let params = Arc::new(WingfretParams::new(&E::DEFAULTS));
+        let shared = Arc::new(Shared::default());
+        let swap = Arc::new(EngineSwap::default());
+        let builder = {
+            let (params, shared) = (params.clone(), shared.clone());
+            Builder::spawn(swap.clone(), move |index, sample_rate| {
+                let toml = E::INSTRUMENTS[index.min(E::INSTRUMENTS.len() - 1)];
+                let def = parse_builtin(toml);
+                let mut engine = Engine::new(def.clone(), sample_rate);
+                engine.set_settings(&params.settings());
+                if let Ok(mut s) = params.state.write() {
+                    *s = state::SavedState::new(toml);
+                }
+                shared.set_instrument(&def);
+                Box::new(Built { index, engine })
+            })
+        };
         Self {
-            params: Arc::new(WingfretParams::new(&E::DEFAULTS)),
+            params,
             instrument: parse_builtin(E::INSTRUMENTS[0]),
             index: 0,
             pending: None,
             engine: None,
-            swap: Arc::new(EngineSwap::default()),
+            swap,
+            builder,
             sample_rate: 0.0,
-            shared: Arc::new(Shared::default()),
+            shared,
             editor_state: EguiEditorState::from_size(
                 LogicalSize::new(E::WINDOW_W, editor::WINDOW_H),
                 1.0,
@@ -231,30 +242,10 @@ impl<E: Entry> Plugin for Wingfret<E> {
 
     type Editor = EguiEditor<editor::Editor>;
     type SysExMessage = ();
-    type BackgroundTask = Task;
+    type BackgroundTask = ();
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
-    }
-
-    fn task_executor(&mut self) -> TaskExecutor<Self> {
-        let swap = self.swap.clone();
-        let params = self.params.clone();
-        let shared = self.shared.clone();
-        Box::new(move |task| match task {
-            Task::Build { index, sample_rate } => {
-                let toml = E::INSTRUMENTS[index.min(E::INSTRUMENTS.len() - 1)];
-                let def = parse_builtin(toml);
-                let mut engine = Engine::new(def.clone(), sample_rate);
-                engine.set_settings(&params.settings());
-                if let Ok(mut s) = params.state.write() {
-                    *s = state::SavedState::new(toml);
-                }
-                shared.set_instrument(&def);
-                swap.offer(Box::new(Built { index, engine }));
-            }
-            Task::Collect => swap.collect(),
-        })
     }
 
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
@@ -336,19 +327,18 @@ impl<E: Entry> Plugin for Wingfret<E> {
             if new.engine.sample_rate() == self.sample_rate {
                 self.index = new.index;
                 if let Some(old) = self.engine.replace(new) {
+                    // Dropped by the builder thread.
                     self.swap.retire(old);
-                    context.execute_background(Task::Collect);
                 }
                 self.last_view = None;
             } else {
                 self.swap.retire(new);
-                context.execute_background(Task::Collect);
             }
             self.pending = None;
         }
         if want != self.index && self.pending != Some(want) {
             self.pending = Some(want);
-            context.execute_background(Task::Build { index: want, sample_rate: self.sample_rate });
+            self.builder.request(want, self.sample_rate);
         }
         let Some(built) = self.engine.as_mut() else {
             return ProcessStatus::Error("not activated");

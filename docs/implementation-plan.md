@@ -365,9 +365,11 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
   the same CLAP and VST3 bundles. The guitar entry keeps the M1 IDs; the bass entry is
   `io.github.wingfret.bass` / `WingfretBass0001`. Per entry: instrument list, keyswitch base (Bass 0:
   Vesper's low B is MIDI 23), plucking, pick position, pickup selector, window width.
-- **Instrument switching** without allocating on the audio thread: process() asks the background thread to
-  build the new engine (`Task::Build`), takes it from a lock-free queue (`crossbeam-queue`, MIT/Apache) and
-  hands the old one back to be dropped there. The project state embeds the selected instrument's file, so a
+- **Instrument switching** without allocating on the audio thread: process() asks a builder thread (one
+  per plugin instance) for the new engine with an atomic store, takes it from a lock-free queue
+  (`crossbeam-queue`, MIT/Apache) and hands the old one back to be dropped there. nice-plug's own task
+  queue was tried first: its worker thread is shared by all instances and quits when a task arrives for an
+  instance just destroyed, so destroying the next instance aborted (seen once in clap-validator on CI). The project state embeds the selected instrument's file, so a
   saved project keeps playing the instrument it was made with.
 - **Multiscale:** data only in the engine (each string has its scale length). The view aligns the strings
   at the neutral fret: slanted nut and bridge, fanned frets, angled pickups and pick position per string.
