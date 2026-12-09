@@ -122,3 +122,42 @@ fn note_level_does_not_depend_on_history() {
     assert!((after_silence - fresh).abs() < 0.5);
     assert!((after_note - fresh).abs() < 1.0);
 }
+
+/// The built-in amp and cabinet keep a hard full strum below the safety limiter at every voicing
+/// and cabinet with the gain all the way up, and a driven sound stays near the DI's loudness.
+#[test]
+fn amp_and_cab_leave_headroom() {
+    use wingfret_core::amp::Voicing;
+    use wingfret_core::cab::CAB_MODELS;
+    use wingfret_core::rig::{CabChoice, Rig, RigSettings};
+    let mut e = Engine::new(wren(), 48_000.0);
+    let mut di = vec![0.0f32; 48_000];
+    for k in [40u8, 47, 52, 56, 59, 64] {
+        e.handle(InputEvent::NoteOn { channel: 0, key: k, velocity: 1.0, voice_id: None });
+    }
+    e.render(&mut di);
+    let rms =
+        |x: &[f32]| 20.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt().log10();
+    for v in [Voicing::Clean, Voicing::Crunch, Voicing::HighGain, Voicing::Bass] {
+        for m in CAB_MODELS {
+            let mut rig = Rig::new(48_000.0);
+            let mut set = RigSettings {
+                amp_on: true,
+                cab_on: true,
+                cab: CabChoice::Builtin(m),
+                ..Default::default()
+            };
+            set.amp.voicing = v;
+            set.amp.gain = 1.0;
+            rig.configure(&set);
+            let mut l = di.clone();
+            let mut r = vec![0.0; l.len()];
+            rig.process(&mut l, &mut r);
+            let p = 20.0 * peak(&l).log10();
+            let lift = rms(&l) - rms(&di);
+            eprintln!("{v:?} {m:?}: peak {p:.1} dBFS, {lift:+.1} dB RMS over the DI");
+            assert!(p < -1.0, "{v:?} {m:?}: peak {p:.1} dBFS");
+            assert!(lift < 12.0, "{v:?} {m:?}: {lift:.1} dB louder than the DI");
+        }
+    }
+}

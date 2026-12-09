@@ -152,3 +152,48 @@ fn engine_does_not_allocate_on_the_audio_path() {
     WATCH.with(|w| w.set(false));
     assert_eq!(ALLOCS.load(Ordering::SeqCst), 0, "allocations on the audio path");
 }
+
+/// The built-in amp and cabinet: every voicing, cabinet and switch between them, with a long
+/// stereo user IR, without allocating.
+#[test]
+fn rig_does_not_allocate() {
+    use wingfret_core::amp::Voicing;
+    use wingfret_core::cab::{CAB_MODELS, Cab, prepare_ir};
+    use wingfret_core::rig::{CabChoice, Rig, RigSettings};
+    let fs = 48_000.0;
+    let mut rig = Rig::new(fs);
+    let long: Vec<f32> =
+        (0..30_000).map(|i| (-(i as f32) / 4000.0).exp() * ((i % 7) as f32 - 3.0)).collect();
+    let ir = prepare_ir(&[long.clone(), long], fs, fs).unwrap();
+    let spare = Some(Box::new(Cab::new(&ir, fs)));
+    let mut l = vec![0.0f32; 512];
+    let mut r = vec![0.0f32; 512];
+    let mut old = None;
+    let mut spare = spare;
+    // Thread-local watch: only this test's thread counts (tests run in parallel).
+    let watch = |on: bool| WATCH.with(|w| w.set(on));
+    let before = ALLOCS.load(Ordering::SeqCst);
+    watch(true);
+    let mut k = 0;
+    for v in [Voicing::Clean, Voicing::Crunch, Voicing::HighGain, Voicing::Bass] {
+        for cab in CAB_MODELS.map(CabChoice::Builtin).into_iter().chain([CabChoice::User]) {
+            let mut set = RigSettings { amp_on: true, cab_on: true, cab, ..Default::default() };
+            set.amp.voicing = v;
+            set.amp.gain = 0.8;
+            rig.configure(&set);
+            if cab == CabChoice::User && spare.is_some() {
+                old = rig.set_user_cab(spare.take());
+            }
+            for _ in 0..8 {
+                for (i, x) in l.iter_mut().enumerate() {
+                    *x = ((k * 512 + i) as f32 * 0.03).sin() * 0.3;
+                }
+                rig.process(&mut l, &mut r);
+                k += 1;
+            }
+        }
+    }
+    watch(false);
+    drop(old);
+    assert_eq!(ALLOCS.load(Ordering::SeqCst) - before, 0, "allocations in the rig");
+}

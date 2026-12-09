@@ -3,16 +3,21 @@
 //! Nothing in this crate allocates after `prepare()`. Positions are metres from the bridge.
 //! Internally, string displacement is stored in millimetres.
 
+pub mod amp;
 pub mod bank;
 pub mod bridge;
+pub mod cab;
 pub mod capacity;
+pub mod convolver;
 pub mod delay;
+pub mod fft;
 pub mod filters;
 pub mod noise;
 pub mod output;
 pub mod pickup;
 pub mod piezo;
 pub mod pitch;
+pub mod rig;
 pub mod waveguide;
 
 pub use bank::{

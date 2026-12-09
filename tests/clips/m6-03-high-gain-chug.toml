@@ -1,0 +1,49 @@
+# The m2-01 chugs through the built-in amp (high gain) and 4x12 cabinet.
+instrument = "../../instruments/wren.toml"
+duration_s = 5.0
+[settings]
+amp = "high_gain"
+amp_gain = 0.7
+cab = "closed_4x12"
+[[events]]
+t = 0.0
+note = "E2"
+len = 0.4
+[[events]]
+t = 0.0
+note = "B2"
+len = 0.4
+[[events]]
+t = 0.5
+keyswitch = "palm_mute"
+[[events]]
+t = 0.5
+note = "E2"
+len = 0.2
+[[events]]
+t = 0.75
+note = "E2"
+len = 0.2
+[[events]]
+t = 1.0
+note = "E2"
+len = 0.2
+[[events]]
+t = 1.25
+note = "E2"
+len = 0.2
+[[events]]
+t = 1.5
+keyswitch = "normal"
+[[events]]
+t = 1.5
+note = "E2"
+len = 3.0
+[[events]]
+t = 1.5
+note = "B2"
+len = 3.0
+[[events]]
+t = 1.5
+note = "E3"
+len = 3.0

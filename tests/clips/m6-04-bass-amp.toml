@@ -1,0 +1,87 @@
+# The m5-01 Tawny line through the built-in bass amp and 4x10 cabinet.
+instrument = "../../instruments/tawny.toml"
+duration_s = 5.5
+[settings]
+amp = "bass"
+amp_gain = 0.5
+cab = "bass_4x10"
+[[events]]
+t = 0.0
+note = "E1"
+len = 0.255
+velocity = 0.9
+[[events]]
+t = 0.3
+note = "E1"
+len = 0.255
+velocity = 0.75
+[[events]]
+t = 0.6
+note = "G1"
+len = 0.255
+velocity = 0.9
+[[events]]
+t = 0.9
+note = "A1"
+len = 0.255
+velocity = 0.75
+[[events]]
+t = 1.2
+note = "E1"
+len = 0.255
+velocity = 0.9
+[[events]]
+t = 1.5
+note = "E1"
+len = 0.255
+velocity = 0.75
+[[events]]
+t = 1.8
+note = "D2"
+len = 0.255
+velocity = 0.9
+[[events]]
+t = 2.1
+note = "B1"
+len = 0.255
+velocity = 0.75
+[[events]]
+t = 2.4
+note = "A1"
+len = 0.255
+velocity = 0.9
+[[events]]
+t = 2.7
+note = "A1"
+len = 0.255
+velocity = 0.75
+[[events]]
+t = 3.0
+note = "C2"
+len = 0.255
+velocity = 0.9
+[[events]]
+t = 3.3
+note = "D2"
+len = 0.255
+velocity = 0.75
+[[events]]
+t = 3.6
+note = "A1"
+len = 0.255
+velocity = 0.9
+[[events]]
+t = 3.9
+note = "G1"
+len = 0.255
+velocity = 0.75
+[[events]]
+t = 4.2
+note = "E1"
+len = 0.255
+velocity = 0.9
+[[events]]
+t = 4.5
+note = "G1"
+len = 0.255
+velocity = 0.75

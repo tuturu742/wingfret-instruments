@@ -25,6 +25,11 @@ pub struct Shared {
     /// instrument changes; `instrument_gen` counts the changes.
     instrument: RwLock<Option<InstrumentDef>>,
     instrument_gen: AtomicU32,
+    /// User IR: bumped when the path changes (load again); the session rate (bits; 0 = not
+    /// active) the IR must be prepared for; a line for the GUI about the last load.
+    ir_gen: AtomicU32,
+    rate: AtomicU32,
+    ir_status: RwLock<String>,
 }
 
 impl Default for Shared {
@@ -40,6 +45,9 @@ impl Default for Shared {
             out_of_range: AtomicU32::new(0),
             instrument: RwLock::new(None),
             instrument_gen: AtomicU32::new(0),
+            ir_gen: AtomicU32::new(0),
+            rate: AtomicU32::new(0),
+            ir_status: RwLock::new(String::new()),
         }
     }
 }
@@ -58,6 +66,35 @@ pub struct Snapshot {
 }
 
 impl Shared {
+    /// GUI: the user IR path changed; load it again.
+    pub fn request_ir_load(&self) {
+        self.ir_gen.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn ir_generation(&self) -> u32 {
+        self.ir_gen.load(Ordering::Acquire)
+    }
+
+    /// Main thread (activation): the session sample rate.
+    pub fn set_rate(&self, fs: f32) {
+        self.rate.store(fs.to_bits(), Ordering::Release);
+    }
+
+    pub fn rate(&self) -> f32 {
+        f32::from_bits(self.rate.load(Ordering::Acquire))
+    }
+
+    /// Not on the audio thread.
+    pub fn set_ir_status(&self, s: impl Into<String>) {
+        if let Ok(mut st) = self.ir_status.write() {
+            *st = s.into();
+        }
+    }
+
+    pub fn ir_status(&self) -> String {
+        self.ir_status.read().map(|s| s.clone()).unwrap_or_default()
+    }
+
     /// Not on the audio thread: the instrument changed.
     pub fn set_instrument(&self, def: &InstrumentDef) {
         if let Ok(mut i) = self.instrument.write() {

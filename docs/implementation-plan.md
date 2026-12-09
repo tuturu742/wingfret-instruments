@@ -390,6 +390,30 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
 - **Bass level:** a medium finger note on Tawny or Vesper peaks near -16 to -20 dBFS, like the guitars;
   85 % of the energy is below 250 Hz and nothing below the fundamental (sub content 98 dB down).
 
+### M6
+- **Bodies and headstocks** are SVG outlines in millimetres (`crates/wingfret-plugin/assets/`), traced
+  from the concepts with `design/tools/trace_concept.py` (threshold, Moore boundary trace,
+  Douglas-Peucker, Catmull-Rom curves with handles capped at a third of the chord so sharp feather tips
+  cannot loop) and scaled so the body is life-size around the real bridge position. They are
+  triangulated once by ear clipping for egui, which only fills convex shapes.
+- **Left-handed view** mirrors the finished list of shapes (text is re-anchored), so drawing code has
+  one orientation.
+- **Piezo:** the bridge force the bank already computes, times the sample rate, through a preamp model
+  (highpass, presence peak, top cut). Calibrated to the same DI level as the magnetic bridge pickup.
+- **Amp:** drive stages at 4x with 8th-order Butterworth IIR resampling filters, so no latency (a
+  linear-phase FIR would have added latency that changes with the amp switch). Aliases from a 1.3 kHz
+  tone at full high gain stay 48 dB under the harmonics. Make-up gain keeps the level steady over the
+  gain range; per-voicing output trims put a driven sound near the DI's loudness.
+- **Cabinets:** uniform-partitioned convolution (64-sample partitions) with the first partition done
+  directly, so no latency. Built-in cabinets are synthesised filter responses (no third-party IRs).
+  Every IR is normalised to 0 dB average gain over 150 Hz to 3 kHz: unit-energy normalisation made
+  cabinets about 10 dB louder than the DI (their energy is all in the passband) and clipped.
+- **User IRs** load on the builder thread (WAV via `hound`), are resampled with a windowed sinc,
+  cleaned of non-finite values, cut to 0.5 s and handed to the audio thread like engines. The path is
+  saved with the project; activation loads it at once so an offline render starts with it.
+- **CPU** (Wren, 48 kHz): engine 1.2 %; with high-gain amp and a built-in cabinet 2.0 %; with a 0.5 s
+  stereo user IR 3.2 % of one core.
+
 ### Build: glibc floor
 - Spinus runs as a Flatpak (runtime org.freedesktop.Platform 25.08, glibc 2.42) and could not load bundles
   built on the development machine (glibc 2.43): `atan2f@GLIBC_2.43` from egui's math crate, plus
