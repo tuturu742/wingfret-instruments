@@ -67,8 +67,9 @@ impl Entry for Bass {
 pub type WingfretGuitars = Wingfret<Guitars>;
 pub type WingfretBass = Wingfret<Bass>;
 
-/// Names of the per-string outputs.
-const STRING_PORT_NAMES: [&str; MAX_STRINGS] = [
+/// Auxiliary outputs: one per string, then the piezo pickup.
+const AUX_PORTS: usize = MAX_STRINGS + 1;
+const AUX_PORT_NAMES: [&str; AUX_PORTS] = [
     "String 1",
     "String 2",
     "String 3",
@@ -81,6 +82,7 @@ const STRING_PORT_NAMES: [&str; MAX_STRINGS] = [
     "String 10",
     "String 11",
     "String 12",
+    "Piezo",
 ];
 
 const MONO: NonZeroU32 = new_nonzero_u32(1);
@@ -217,13 +219,13 @@ impl<E: Entry> Plugin for Wingfret<E> {
             main_input_channels: None,
             main_output_channels: NonZeroU32::new(2),
             aux_input_ports: &[],
-            aux_output_ports: &[MONO; MAX_STRINGS],
+            aux_output_ports: &[MONO; AUX_PORTS],
             names: PortNames {
-                layout: Some("Stereo + per-string outputs"),
+                layout: Some("Stereo + per-string and piezo outputs"),
                 main_input: None,
                 main_output: Some("Main"),
                 aux_inputs: &[],
-                aux_outputs: &STRING_PORT_NAMES,
+                aux_outputs: &AUX_PORT_NAMES,
             },
         },
         AudioIOLayout {
@@ -398,7 +400,9 @@ impl<E: Entry> Plugin for Wingfret<E> {
             }
             for (s, port) in aux.outputs.iter_mut().enumerate() {
                 for ch in port.as_slice().iter_mut() {
-                    if s < n_strings {
+                    if s == MAX_STRINGS {
+                        ch[pos..pos + done].copy_from_slice(engine.piezo_output());
+                    } else if s < n_strings {
                         ch[pos..pos + done].copy_from_slice(engine.string_output(s));
                     } else {
                         ch[pos..pos + done].fill(0.0);

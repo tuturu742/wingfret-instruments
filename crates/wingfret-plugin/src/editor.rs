@@ -143,7 +143,7 @@ impl NiceEguiApp for Editor {
                 .size(11.0),
             );
             ui.add_space(8.0);
-            egui::Grid::new("controls").num_columns(10).spacing([10.0, 6.0]).show(ui, |ui| {
+            egui::Grid::new("controls").num_columns(12).spacing([10.0, 6.0]).show(ui, |ui| {
                 ui.label("Pickup");
                 ui.add(widgets::ParamSlider::for_param(&p.pickup, &setter).with_width(150.0));
                 ui.label("Plucking");
@@ -154,6 +154,8 @@ impl NiceEguiApp for Editor {
                 ui.add(widgets::ParamSlider::for_param(&p.pick_hardness, &setter));
                 ui.label("Output trim");
                 ui.add(widgets::ParamSlider::for_param(&p.output_trim, &setter));
+                ui.label("Piezo mix");
+                ui.add(widgets::ParamSlider::for_param(&p.piezo_mix, &setter));
                 ui.end_row();
                 ui.label("Auto legato");
                 ui.add(widgets::ParamSlider::for_param(&p.auto_legato, &setter).with_width(150.0));
