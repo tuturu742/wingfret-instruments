@@ -113,6 +113,6 @@ GPL-3.0-or-later. See [LICENSE](LICENSE).
 
 `design/logo/`: the logo for dark backgrounds (`wingfret-logo.svg`), for light ones
 (`wingfret-logo-ink.svg`) and a simplified icon for 16 to 64 px (`wingfret-icon.svg`, with PNGs).
-They are built by `design/tools/make_logo.py` from the owner's concept (`concept.jpg`, the wing),
+Colours follow `docs/palette.md`. They are built by `design/tools/make_logo.py` from the owner's concept (`concept.jpg`, the wing),
 the Wren body outline and a feather headstock.
 

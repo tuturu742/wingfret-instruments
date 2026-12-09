@@ -7,6 +7,7 @@
 pub mod art;
 pub mod editor;
 mod ir;
+pub mod palette;
 mod params;
 pub mod presets;
 pub mod shared;

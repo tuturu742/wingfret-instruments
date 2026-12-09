@@ -7,9 +7,9 @@ usage: make_logo.py concept.pbm out_dir
     magick concept.jpg -colorspace gray -threshold 35% -negate -compress none concept.pbm
 
 Writes (all in logo units, 1000 x 1100, neck up):
-  wingfret-logo.svg        cyan on transparent, full detail (for dark backgrounds)
-  wingfret-logo-ink.svg    dark ink on transparent, full detail (for light backgrounds)
-  wingfret-icon.svg        simplified for 16-64 px, cyan in a dark rounded square
+  wingfret-logo.svg        amber (ACCENT) on transparent, full detail (for dark backgrounds)
+  wingfret-logo-ink.svg    darker amber (ACCENT_INK) on transparent, full detail (for light backgrounds)
+  wingfret-icon.svg        simplified for 16-64 px, amber in a rounded square of BG
 Shapes are separated by real gaps (masks), never by strokes in a background colour, so every
 version works on any background.
 """
@@ -22,7 +22,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 from trace_concept import closed_rdp, largest_component, read_pbm, smooth, to_path, trace  # noqa: E402
 
 REPO = os.path.join(os.path.dirname(__file__), "..", "..")
-CYAN, INK, TILE = "#00e5f5", "#0b4f5c", "#12151c"
+# docs/palette.md: ACCENT, ACCENT_INK, BG (checked by a test in wingfret-plugin).
+ACCENT, ACCENT_INK, TILE = "#e8a33c", "#a8620c", "#1e2227"
 
 NECK_X = 520.0  # neck centre line
 NUT_Y = 360.0
@@ -154,9 +155,9 @@ def main():
     full = dict(gap=12, frets_n=12, notches=True, shaft_w=6, erode=0)
     small = dict(gap=34, frets_n=3, notches=False, shaft_w=0, erode=12)
     files = {
-        "wingfret-logo.svg": build(wing, fill=CYAN, **full),
-        "wingfret-logo-ink.svg": build(wing, fill=INK, **full),
-        "wingfret-icon.svg": build(wing, fill=CYAN, tile=TILE, **small),
+        "wingfret-logo.svg": build(wing, fill=ACCENT, **full),
+        "wingfret-logo-ink.svg": build(wing, fill=ACCENT_INK, **full),
+        "wingfret-icon.svg": build(wing, fill=ACCENT, tile=TILE, **small),
     }
     for name, text in files.items():
         open(os.path.join(out, name), "w").write(text)

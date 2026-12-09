@@ -10,8 +10,8 @@
 <mask id="m-body" maskUnits="userSpaceOnUse" x="0" y="0" width="1109" height="1185"><rect width="1109" height="1185" fill="#fff"/><use href="#neck" fill="#000" stroke="#000" stroke-width="68"/><use href="#wing" fill="#000" stroke="#000" stroke-width="68"/></mask>
 <mask id="m-head" maskUnits="userSpaceOnUse" x="0" y="0" width="1109" height="1185"><rect width="1109" height="1185" fill="#fff"/><rect x="460.0" y="343.0" width="120" height="1000" fill="#000"/></mask>
 </defs>
-<rect x="0" y="55" width="1110" height="1110" rx="230" fill="#12151c"/>
-<g fill="#00e5f5">
+<rect x="0" y="55" width="1110" height="1110" rx="230" fill="#1e2227"/>
+<g fill="#e8a33c">
 <g clip-path="url(#bass-side)"><use href="#wren" mask="url(#m-body)"/></g>
 <use href="#neck" mask="url(#m-neck)"/>
 <path d="M492.0 360.0 C492.0 360.0 488.9 340.0 487.0 330.0 C484.7 318.0 479.6 302.2 478.0 288.0 C476.0 270.0 472.2 243.8 475.0 222.0 C478.0 199.0 489.5 167.0 496.0 150.0 C500.2 139.1 507.3 128.7 514.0 120.0 C520.3 111.8 536.0 98.0 536.0 98.0 C536.0 98.0 546.0 117.7 550.0 128.0 C554.3 139.0 560.1 151.5 562.0 164.0 C565.0 184.0 568.0 226.3 568.0 248.0 C568.0 263.5 564.3 279.7 562.0 294.0 C559.8 307.4 556.3 323.0 554.0 334.0 C552.2 342.7 556.2 356.6 548.0 360.0 C537.7 364.3 492.0 360.0 492.0 360.0 Z" mask="url(#m-head)"/>
