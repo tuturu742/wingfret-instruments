@@ -11,7 +11,14 @@ use crate::filters::Biquad;
 /// Scale from bridge force to the pickup signal units the output stage expects, so a piezo
 /// plays about as loud (RMS) as the magnetic pickups; each instrument fine-tunes it with its
 /// `piezo_trim_db`. Set by `piezo_matches_the_magnetic_level` in `wingfret-cli`.
-pub const PIEZO_GAIN: f32 = 1.0e-3;
+///
+/// Negative: the piezo is wired in phase with the magnetic pickups. The saddle force (string
+/// slope) and a magnetic pickup's voltage (string velocity) are in quadrature, but the preamp's
+/// highpass leads near the low fundamentals and the pickup's resonance lags near its peak, so
+/// the other polarity summed them partly out of phase: a half-way Piezo Mix came out 3 to 5 dB
+/// quieter than either end, its body thinned. A builder of a dual-source guitar wires it the
+/// way that adds.
+pub const PIEZO_GAIN: f32 = -1.0e-3;
 
 const HIGHPASS_HZ: f64 = 70.0;
 const PRESENCE_HZ: f64 = 2800.0;
