@@ -152,7 +152,7 @@ impl LossFilter {
 }
 
 /// Maximum first-order allpass stages in a dispersion filter.
-pub const MAX_ALLPASS: usize = 8;
+pub const MAX_ALLPASS: usize = 16;
 
 /// Cascade of identical first-order allpass sections `A(z) = (a + z^-1) / (1 + a z^-1)`.
 /// With `a < 0`, high frequencies are delayed less than low ones, which makes the upper partials
@@ -256,17 +256,23 @@ impl DispersionDesign {
     }
 }
 
-/// Largest share of the loop the dispersion cascade may delay at low frequencies. All loop
-/// filters sit at the bridge end, so their delay shifts where positions fall in the loop for each
-/// partial; a small budget keeps pick and pickup positions accurate.
-pub const DISPERSION_BUDGET: f64 = 0.1;
+/// Largest share of the loop the dispersion cascade may delay at low frequencies. An allpass
+/// delays the lowest partials at least as much as the spread it puts between them and the
+/// highest, so a stiff bass string needs a large share: with a tenth of the loop, a low E's
+/// partials above 1 kHz were a semitone or more flat, the string nearly harmonic and its tone a
+/// buzz. The cascade sits at the nut end of the loop, where positions inside its share of the
+/// string (this fraction of it, from the stop) are not represented.
+pub const DISPERSION_BUDGET: f64 = 0.25;
 
-/// Highest partial the dispersion fit considers.
-const MAX_FIT_PARTIAL: usize = 20;
+/// Partials the dispersion fit considers (those below [`FIT_MAX_HZ`]).
+const FIT_PARTIALS: [usize; 14] = [2, 3, 5, 8, 12, 16, 20, 25, 30, 36, 43, 52, 64, 80];
+
+/// Highest frequency the dispersion fit considers, Hz.
+const FIT_MAX_HZ: f64 = 3000.0;
 
 /// Choose the allpass coefficient so the partials of a loop tuned to `f1_hz` follow a stiff
 /// string with inharmonicity `b` (`f_n = n f0 sqrt(1 + B n^2)`), by least squares over partials
-/// 2..=20 below ~4 kHz. `n_total` is the whole loop delay at `f1_hz`; the cascade may use at most
+/// below 3 kHz. `n_total` is the whole loop delay at `f1_hz`; the cascade may use at most
 /// [`DISPERSION_BUDGET`] of it.
 pub fn design_dispersion(
     b: f64,
@@ -275,7 +281,7 @@ pub fn design_dispersion(
     max_stages: usize,
     n_total: f64,
 ) -> DispersionDesign {
-    let n_max = ((4000f64.min(0.4 * fs) / f1_hz).floor() as usize).min(MAX_FIT_PARTIAL);
+    let n_max = (FIT_MAX_HZ.min(0.4 * fs) / f1_hz).floor() as usize;
     if b <= 0.0 || n_max < 2 || max_stages == 0 {
         return DispersionDesign::NONE;
     }
@@ -289,7 +295,6 @@ pub fn design_dispersion(
     let d_req = |n: f64| fs / (f0 * (1.0 + b * n * n).sqrt());
     let w1 = 2.0 * PI * f1_hz / fs;
     // Relative delay error at a spread of partials, squared and summed.
-    const FIT_PARTIALS: [usize; 7] = [2, 3, 5, 8, 12, 16, 20];
     let cost = |a: f64| {
         let p1 = allpass_phase_delay(a, w1);
         let mut e = 0.0;

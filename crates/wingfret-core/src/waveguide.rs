@@ -11,8 +11,14 @@
 //! wave speed. Both set the loop delay; positions are converted to fractions of the current length,
 //! so taps and the pick stay physically fixed through a bend.
 //!
-//! The loop filters (stiffness dispersion, loss) and the bridge junction sit at the bridge end of
-//! the loop, inside the per-sample loop over all strings.
+//! The loss filter and the bridge junction sit at the bridge end of the loop, inside the
+//! per-sample loop over all strings. The stiffness dispersion sits at the other end, at the
+//! fold (the nut or the fret): each sample, the cell that crosses the fold is run through the
+//! allpass cascade in place. A stiff bass string needs a long dispersion delay (see
+//! [`DISPERSION_BUDGET`](crate::filters::DISPERSION_BUDGET)), and points inside it are not
+//! represented: at the bridge that swallowed the bridge pickup on low strings, while near the
+//! stop only a hammer-on, the next-fret contact and a harmonic touch fall there (they move to
+//! the edge of the represented string, or to the mirror node).
 
 use crate::bank::{
     BankOutput, Damping, Excitation, ExcitationKind, Glide, NoiseBurst, Stop, StringBank, Taps,
@@ -20,7 +26,9 @@ use crate::bank::{
 };
 use crate::bridge::Bridge;
 use crate::delay::DelayLine;
-use crate::filters::{Dispersion, DispersionDesign, LossCoefs, LossFilter, design_dispersion};
+use crate::filters::{
+    Dispersion, DispersionDesign, LossCoefs, LossFilter, MAX_ALLPASS, design_dispersion,
+};
 use crate::noise::{NoiseVoice, hash};
 use crate::pitch::{midi_to_hz, stop_length_m};
 use crate::{Capacity, MAX_TAPS};
@@ -43,6 +51,8 @@ pub(crate) const IDLE_MUTE_AMOUNT: f32 = 0.15;
 const DISPERSION_REDESIGN_SEMIS: f32 = 0.15;
 /// Smallest loop delay the reads support.
 const MIN_LOOP: f32 = 6.0;
+/// Most cells the fold may catch up in one sample when the loop shortens quickly.
+const FOLD_CATCH_UP: usize = 64;
 /// Noise bursts that can play on one string at once.
 const NOISE_VOICES: usize = 2;
 /// Mean-square displacement (mm^2) above which a retaken string's old note gets a tail voice.
@@ -141,7 +151,13 @@ struct Voice {
     disp_semis: f32,
     disp_design: DispersionDesign,
     disp_valid: bool,
+    /// Loop filter delays at partial 1: all of them, the bridge end's (loss, junction) and the
+    /// fold's (dispersion), samples.
     filt_delay: f32,
+    bridge_delay: f32,
+    fold_delay: f32,
+    /// Cell index (after a push) from which cells have passed the fold's dispersion; 0: not set.
+    fold: usize,
     n_line: f32,
     resets: u32,
     /// Mean-square displacement over the last block.
@@ -166,6 +182,7 @@ struct Tail {
     loss: LossFilter,
     n_line: f32,
     map: LoopMap,
+    fold: usize,
     tap_frac: [f32; MAX_TAPS],
     left: u32,
     len: u32,
@@ -178,7 +195,8 @@ impl Tail {
             disp: Dispersion::default(),
             loss: LossFilter::default(),
             n_line: MIN_LOOP,
-            map: LoopMap::new(MIN_LOOP, 0.0),
+            map: LoopMap::new(MIN_LOOP, 0.0, 0.0, fold_index(MIN_LOOP)),
+            fold: fold_index(MIN_LOOP),
             tap_frac: [0.0; MAX_TAPS],
             left: 0,
             len: 1,
@@ -220,6 +238,9 @@ impl Voice {
             disp_design: DispersionDesign::NONE,
             disp_valid: false,
             filt_delay: 0.0,
+            bridge_delay: 0.0,
+            fold_delay: 0.0,
+            fold: 0,
             n_line: MIN_LOOP,
             resets: 0,
             level: 0.0,
@@ -236,6 +257,7 @@ impl Voice {
 
     fn clear(&mut self) {
         self.line.clear();
+        self.fold = 0;
         self.disp.reset();
         self.loss.reset();
         self.dirty = true;
@@ -384,7 +406,9 @@ impl WaveguideBank {
             v.disp.set(dd.a, dd.stages, ramp);
         }
         v.loss.set(loss);
-        v.filt_delay = (loss.phase_delay(w1) + dd.phase_delay(w1) + bridge_delay) as f32;
+        v.bridge_delay = (loss.phase_delay(w1) + bridge_delay) as f32;
+        v.fold_delay = dd.phase_delay(w1) as f32;
+        v.filt_delay = v.bridge_delay + v.fold_delay;
         v.coef_semis = semis;
         v.dirty = false;
     }
@@ -542,30 +566,48 @@ const PREROLL_MAX: usize = 4096;
 
 /// Maps positions on the string to cells of the folded loop.
 ///
-/// The loop is `n_line` buffer cells plus `filt_delay` samples inside the loop filters at the
-/// bridge end. Positions are mapped over the whole loop (`n_line + filt_delay`), with the bridge
-/// in the middle of the filter section, so the filters' delay does not shift where positions fall
-/// for each partial. Only the frequency-dependent part of the filter delay remains as error.
+/// The loop is `n_line` buffer cells plus the filters' delay: `bridge_delay` at the bridge end
+/// (loss, junction) and `fold_delay` at the fold (dispersion). Positions are mapped over the
+/// whole loop, the bridge in the middle of the bridge-end filters and the nut (or fret) in the
+/// middle of the fold's, so neither filter's delay shifts where positions fall for each
+/// partial. Points inside a filter's stretch are not represented: they clamp to its edge.
 #[derive(Debug, Clone, Copy)]
 struct LoopMap {
     n_line: f32,
     half: f32,
     offset: f32,
+    /// Cells at delays below this hold the right-going wave, from it on the left-going one.
+    fold: f32,
+}
+
+/// Cell index (after a push) at which the dispersion processes a loop of `n_line` cells.
+#[inline]
+fn fold_index(n_line: f32) -> usize {
+    ((0.5 * n_line.max(MIN_LOOP)) as usize + 1).max(3)
+}
+
+/// Where a finger touching node `frac` acts: a node inside the fold's filter stretch is not
+/// represented, so the mirror node takes it (`k/n` and `1 - k/n` pass the same harmonics).
+#[inline]
+fn touch_point(frac: f32, map: &LoopMap) -> f32 {
+    if frac > map.edge() - 0.01 { 1.0 - frac } else { frac }
 }
 
 impl LoopMap {
     #[inline]
-    fn new(n_line: f32, filt_delay: f32) -> Self {
-        let fd = filt_delay.max(0.0);
-        Self { n_line, half: 0.5 * (n_line + fd), offset: 0.5 * fd }
+    fn new(n_line: f32, bridge_delay: f32, fold_delay: f32, fold: usize) -> Self {
+        let (fb, ff) = (bridge_delay.max(0.0), fold_delay.max(0.0));
+        // Kept inside the loop (a map built from a stale loop length before the first sample).
+        let fold = ((fold.max(3) - 1) as f32).min((n_line - 2.0).max(2.0));
+        Self { n_line, half: 0.5 * (n_line + fb + ff), offset: 0.5 * fb, fold }
     }
 
     /// Cell delays (before the next push) of the right- and left-going waves at fraction `u`
     /// of the vibrating length from the bridge.
     #[inline]
     fn cells_of(&self, u: f32) -> (f32, f32) {
-        let d = (u * self.half - self.offset).clamp(1.0, self.n_line - 1.0);
-        (d, self.n_line - d)
+        let d = u * self.half - self.offset;
+        (d.clamp(1.0, self.fold - 1.0), (self.n_line - d).clamp(self.fold, self.n_line - 1.0))
     }
 
     /// Inverse: for cell `k` (delay, between pushes), the fraction of length from the bridge and
@@ -573,11 +615,27 @@ impl LoopMap {
     #[inline]
     fn position_of(&self, k: usize) -> (f32, bool) {
         let d = (k - 1) as f32;
-        let mid = 0.5 * self.n_line;
-        if d <= mid {
+        if d < self.fold {
             ((d + self.offset) / self.half, true)
         } else {
             ((self.n_line - d + self.offset) / self.half, false)
+        }
+    }
+
+    /// Fraction of the length from the bridge where the fold's filter stretch begins.
+    #[inline]
+    fn edge(&self) -> f32 {
+        ((self.fold - 1.0 + self.offset) / self.half).clamp(0.05, 1.0)
+    }
+
+    /// Loop coordinate (0 at the bridge, `half` at the nut, back to the bridge at `2 half`) of
+    /// cell delay `d`.
+    #[inline]
+    fn loop_z(&self, d: f32) -> f32 {
+        if d < self.fold {
+            d + self.offset
+        } else {
+            2.0 * self.half - self.n_line - self.offset + d
         }
     }
 }
@@ -675,7 +733,7 @@ impl StringBank for WaveguideBank {
     fn set_instrument(&mut self, inst: &InstrumentDef) {
         self.n = inst.strings.len().min(MAX_STRINGS).min(self.voices.len());
         for (s, d) in inst.strings.iter().take(self.n).enumerate() {
-            let stages = ((d.inharmonicity * 4.0e4).round() as usize).clamp(1, 8);
+            let stages = ((d.inharmonicity * 8.0e4).round() as usize).clamp(1, MAX_ALLPASS);
             self.params[s] = StringParams {
                 open_note: d.note,
                 scale_m: d.scale_length_m,
@@ -774,7 +832,14 @@ impl StringBank for WaveguideBank {
         let n_line = self.current_n_line(s);
         let len = self.vibrating_length_m(s);
         let c = contact(e);
-        let u0 = (e.position_m / len).clamp(0.02, 0.98);
+        // A quiet string takes the fold of its new loop at once (nothing has crossed it).
+        let v = &mut self.voices[s];
+        if v.fold == 0 || v.level < TAIL_MIN_MS {
+            v.fold = fold_index(n_line);
+        }
+        let map = LoopMap::new(n_line, v.bridge_delay, v.fold_delay, v.fold);
+        // A hammer-on right behind the fret strikes at the edge of the represented string.
+        let u0 = (e.position_m / len).clamp(0.02, 0.98).min(map.edge() - 0.02).max(0.02);
         let k = c.width_m / len;
         let speed = self.wave_speed_mps(s);
         let amp = c.amp_mm;
@@ -785,8 +850,9 @@ impl StringBank for WaveguideBank {
         // A finger already on the string (a natural harmonic, a pinch's thumb) holds its point
         // still: only the stretch between it and the end on the pick's side is bent.
         let v = &self.voices[s];
-        let (lo, hi) = if v.touch_left > 0 && (v.touch_frac - u0).abs() > 0.002 {
-            if v.touch_frac > u0 { (0.0, v.touch_frac) } else { (v.touch_frac, 1.0) }
+        let touch = touch_point(v.touch_frac, &map);
+        let (lo, hi) = if v.touch_left > 0 && (touch - u0).abs() > 0.002 {
+            if touch > u0 { (0.0, touch) } else { (touch, 1.0) }
         } else {
             (0.0, 1.0)
         };
@@ -820,7 +886,6 @@ impl StringBank for WaveguideBank {
             if strike { 0.5 * step(u) } else { (if right { 0.5 } else { -0.5 }) * shape(u) }
         };
         let v = &mut self.voices[s];
-        let map = LoopMap::new(n_line, v.filt_delay);
         let last = n_line.ceil() as usize + 1;
         for cell in 1..=last {
             let (u, right) = map.position_of(cell);
@@ -828,34 +893,41 @@ impl StringBank for WaveguideBank {
                 v.line.add(cell, stored(u, right));
             }
         }
-        // The loop filters hold the stretch of the loop around the bridge. Left at rest, the
-        // wave would step from zero as it enters them: a discontinuity excites every partial at
-        // 1/n instead of a pluck's 1/n^2, and those partials then ring for seconds (a bright,
-        // sustained fizz the modal bank does not have). Run the filters, from rest, over the
-        // wave that would have entered them (the loop continued past the read point, through
-        // the bridge), and add that state: the filters are linear, so a ringing string keeps
+        // The loop filters hold the stretches of the loop around the bridge and the fold. Left
+        // at rest, the wave would step from zero as it enters them: a discontinuity excites
+        // every partial at 1/n instead of a pluck's 1/n^2, and those partials then ring for
+        // seconds (a bright, sustained fizz the modal bank does not have). Run each filter, from
+        // rest, over the wave that would have entered it (the loop continued past the cell it
+        // takes next), and add that state: the filters are linear, so a ringing string keeps
         // its own.
-        let fd = v.filt_delay.max(0.0);
         let period = 2.0 * map.half;
-        let z_read = n_line - 1.0 + map.offset;
-        let preroll = ((4.0 * fd + 64.0).min(period) as usize).min(PREROLL_MAX);
+        // Loop coordinate z: 0 at the bridge, `half` at the nut, back to the bridge at
+        // `period`; right-going on the way out, left-going on the way back.
+        let at = |z: f32| {
+            let z = z.rem_euclid(period);
+            if z <= map.half {
+                stored(z / map.half, true)
+            } else {
+                stored((period - z) / map.half, false)
+            }
+        };
         // A quiet (or just retaken) string has nothing to click: its allpass takes the new
         // fret's coefficient at once, the one the warm-up is computed for.
         if v.level < TAIL_MIN_MS {
             v.disp.finish_ramp();
         }
-        let mut disp = v.disp.zeroed();
+        let preroll =
+            |delay: f32| ((4.0 * delay.max(0.0) + 64.0).min(period) as usize).min(PREROLL_MAX);
+        // The bridge end reads cell `n_line` next; the fold takes the cell before it.
+        let z_read = map.loop_z(n_line - 1.0);
         let mut loss = v.loss.zeroed();
-        for i in (1..=preroll).rev() {
-            // Loop coordinate z: 0 at the bridge, `half` at the nut, back to the bridge at
-            // `period`; right-going on the way out, left-going on the way back.
-            let z = (z_read + i as f32).rem_euclid(period);
-            let x = if z <= map.half {
-                stored(z / map.half, true)
-            } else {
-                stored((period - z) / map.half, false)
-            };
-            loss.process(disp.process(x));
+        for i in (1..=preroll(v.bridge_delay)).rev() {
+            loss.process(at(z_read + i as f32));
+        }
+        let z_fold = map.loop_z(v.fold as f32 - 2.0);
+        let mut disp = v.disp.zeroed();
+        for i in (1..=preroll(v.fold_delay)).rev() {
+            disp.process(at(z_fold + i as f32));
         }
         v.disp.add_state(&disp);
         v.loss.add_state(&loss);
@@ -942,7 +1014,10 @@ impl StringBank for WaveguideBank {
         v.tail.disp = v.disp;
         v.tail.loss = v.loss;
         v.tail.n_line = n_line;
-        v.tail.map = LoopMap::new(n_line, v.filt_delay);
+        let fold = if v.fold == 0 { fold_index(n_line) } else { v.fold };
+        v.tail.map = LoopMap::new(n_line, v.bridge_delay, v.fold_delay, fold);
+        v.tail.fold = fold;
+        v.fold = 0;
         v.tail.tap_frac = self.tap_frac[s];
         v.tail.len = ((fade_ms * 0.001 * self.fs) as u32).max(1);
         v.tail.left = v.tail.len;
@@ -1054,7 +1129,9 @@ impl StringBank for WaveguideBank {
                 for s in 0..n {
                     let v = &self.voices[s];
                     any_tail |= v.tail.left > 0;
-                    let map = LoopMap::new(v.n_line.max(MIN_LOOP), v.filt_delay);
+                    let n_line = v.n_line.max(MIN_LOOP);
+                    let fold = if v.fold == 0 { fold_index(n_line) } else { v.fold };
+                    let map = LoopMap::new(n_line, v.bridge_delay, v.fold_delay, fold);
                     for (k, nv) in v.noise.iter().enumerate() {
                         let (r, l) = map.cells_of(nv.fraction);
                         noise_cells[s][k] =
@@ -1071,12 +1148,15 @@ impl StringBank for WaveguideBank {
                             buzz_cells[s] = (kr, kl, clear, 1.0);
                         }
                     } else if v.termination == Termination::HardFret && v.palm_alpha >= 1.0 {
-                        let (r, l) = map.cells_of(1.0 - NEXT_FRET_FRAC);
+                        // On a stiff low string the next fret can lie inside the fold's filter
+                        // stretch: the contact moves to its edge, where the string stands higher.
+                        let u = (1.0 - NEXT_FRET_FRAC).min(map.edge() - 0.005);
+                        let (r, l) = map.cells_of(u);
                         let (kr, kl) = ((1.0 + r).round() as usize, (1.0 + l).round() as usize);
                         if kr != kl {
                             // Height above the next fret grows with the action; the string also
                             // moves mostly along the board, so only part of it reaches the fret.
-                            let clear = self.buzz_clearance * self.action_mm * 2.0 * NEXT_FRET_FRAC;
+                            let clear = self.buzz_clearance * self.action_mm * 2.0 * (1.0 - u);
                             buzz_cells[s] = (kr, kl, clear, 0.5);
                         }
                     }
@@ -1118,7 +1198,7 @@ impl StringBank for WaveguideBank {
                 let x = v.line.read(n_line);
                 energy[s] += x * x;
                 peak[s] = peak[s].max(x.abs());
-                let y = v.loss.process(v.disp.process(x));
+                let y = v.loss.process(x);
                 // Stored second-half cells are the negated left-going wave. A string that blew
                 // up is reset at the end of the block; until then it must not reach the bridge,
                 // which would carry it to every other string.
@@ -1127,7 +1207,7 @@ impl StringBank for WaveguideBank {
                 if any_tail && v.tail.left > 0 {
                     let t = &mut v.tail;
                     let x = t.line.read(t.n_line);
-                    let y = t.loss.process(t.disp.process(x));
+                    let y = t.loss.process(x);
                     tail_in[s] = y;
                     // Rigid bridge: the wave returns as it came, a difference of 2y at the saddle.
                     tail_diff[s] = if y.is_finite() { t.gain() * 2.0 * y } else { 0.0 };
@@ -1142,19 +1222,36 @@ impl StringBank for WaveguideBank {
             for s in 0..n {
                 let v = &mut self.voices[s];
                 v.line.push(outgoing[s]);
-                let map = LoopMap::new(v.n_line, v.filt_delay);
+                // The cells that crossed the fold pass the dispersion, oldest first. When the
+                // loop shortens the fold moves in and takes several; when it lengthens it moves
+                // out by one cell per sample and takes none: every value passes exactly once.
+                let target = fold_index(v.n_line);
+                if v.fold == 0 {
+                    v.fold = target;
+                }
+                let end =
+                    target.clamp((v.fold + 1).saturating_sub(FOLD_CATCH_UP).max(3), v.fold + 1);
+                let mut k = v.fold;
+                while k >= end {
+                    let y = v.disp.process(v.line.get(k));
+                    v.line.set(k, y);
+                    k -= 1;
+                }
+                v.fold = end;
+                let map = LoopMap::new(v.n_line, v.bridge_delay, v.fold_delay, v.fold);
                 let period = v.n_line + v.filt_delay;
                 if v.palm_alpha < 1.0 || v.palm_damper.active {
                     let d = &mut v.palm_damper;
                     junction(&mut v.line, &map, v.palm_frac, v.palm_alpha, d, leak, period);
                 }
+                let touch = touch_point(v.touch_frac, &map);
                 if v.touch_left > 0 {
                     v.touch_left -= 1;
                     let d = &mut v.touch_damper;
-                    junction(&mut v.line, &map, v.touch_frac, v.touch_alpha, d, leak, period);
+                    junction(&mut v.line, &map, touch, v.touch_alpha, d, leak, period);
                 } else if v.touch_damper.active {
                     let d = &mut v.touch_damper;
-                    junction(&mut v.line, &map, v.touch_frac, 1.0, d, leak, period);
+                    junction(&mut v.line, &map, touch, 1.0, d, leak, period);
                 }
                 for (k, nv) in v.noise.iter_mut().enumerate() {
                     if nv.active() {
@@ -1176,6 +1273,8 @@ impl StringBank for WaveguideBank {
                     t.left -= 1;
                     // Read and filtered before the bridge; rigid bridge for the fading note.
                     t.line.push(tail_in[s]);
+                    let y = t.disp.process(t.line.get(t.fold));
+                    t.line.set(t.fold, y);
                     for (k, ty) in tail_y.iter_mut().enumerate().take(ntaps) {
                         let (right, left) = t.map.cells_of(t.tap_frac[k]);
                         *ty = g * (t.line.read(1.0 + right) - t.line.read(1.0 + left));
@@ -1220,6 +1319,7 @@ impl StringBank for WaveguideBank {
             for s in 0..n {
                 let len = self.voices[s].n_line.ceil() as usize + 8;
                 self.voices[s].line.clear_recent(len);
+                self.voices[s].fold = 0;
                 self.voices[s].disp.reset();
                 self.voices[s].loss.reset();
             }

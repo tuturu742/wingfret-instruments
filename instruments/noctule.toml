@@ -129,4 +129,4 @@ output = 2.11
 
 [bridge]
 # Piezo level relative to the common gain, so it plays about as loud as the magnetic pickups.
-piezo_trim_db = 9.6
+piezo_trim_db = 9.1
