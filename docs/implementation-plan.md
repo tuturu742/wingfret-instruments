@@ -226,10 +226,17 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
 - **Position mapping over the whole loop:** pick and tap positions are mapped over buffer *plus* filter
   delay (bridge in the middle of the filter section). Mapping over the buffer alone shifted the phase of
   each partial along the string and filled in pick-position notches (found by the notch test).
-- **Dispersion:** cascade of 1–8 first-order allpasses, coefficient fitted by least squares to the
-  stiff-string series at partials 2–20 (below 4 kHz). Partials follow `n·f0·sqrt(1+B·n²)` within about
-  ±2 cents. Redesigned every 0.15 semitone of pitch change (about 8 µs), with the coefficient ramped over
-  32 samples so glides do not click.
+- **Dispersion:** cascade of 1–16 first-order allpasses (one per `1.25e-5` of B), coefficient fitted
+  by least squares to the stiff-string series at partials 2–80 below 3 kHz, within a budget of a quarter
+  of the loop. Redesigned every 0.15 semitone of pitch change (about 8 µs), with the coefficient ramped
+  over 32 samples so glides do not click. It sits at the fold (the nut end): the cell the right-going
+  wave turns into the left-going one is run through it in place, so the bridge pickup and the bridge
+  force see a fully dispersed wave. At the bridge (the first design, 8 stages, partials up to 20) a low
+  bass string came out nearly harmonic and the pickup sat inside the filter's stretch: the bass was a
+  pulse train ("farty"). The >500 Hz envelope's modulation at f0, low E on a bass: Ample Metal R
+  -10.6 dB, modal -9.9, waveguide at the bridge -4.1, at the fold -8.5. Partials within 21 cents up to
+  n = 30. Points that fall in the fold's stretch (pick, touch, next-fret contact) are moved just out of
+  it or mirrored about the middle of the string.
 - **Analysis crate:** analysis and rendering live in `wingfret-cli` (library + `wingfret` binary), so tests
   and the CLI share them. No extra crate.
 - **Performance (first measurement, unoptimised, no SIMD):** 6 strings render at about 90x real time at

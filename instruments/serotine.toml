@@ -61,7 +61,7 @@ kind = "single_coil"
 treble_m = 0.125
 bass_m = 0.15
 aperture_m = 0.012
-resonance_hz = 1400
+resonance_hz = 1750
 resonance_q = 0.8
 output = 3.69
 

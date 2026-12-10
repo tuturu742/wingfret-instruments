@@ -80,6 +80,11 @@ glibc 2.35 or newer).
 - A string that turned into NaN could silence the main output.
 - MPE notes started without the master channel's bend.
 - egui's bundled fonts (not GPL-compatible) replaced by GNU FreeFont.
+- The waveguide bass sounded "farty", a pulse train: its stiffness filter sat at the bridge, too
+  short to make a low string inharmonic, with the bridge pickup inside it. It now sits at the nut end
+  of the loop with twice the stages, fitted up to partial 80. The bass's high partials no longer pulse
+  with the fundamental (-8.5 dB of modulation, Ample -10.6, the modal bank -9.9; it was -4.1). Tawny
+  and Serotine's body resonances moved up 25 % to keep their brightness against Ample Bass P.
 - A chord whose keys arrive one by one inside the strum window plucked some strings two or three
   times at the same instant (the shape changing under the stroke): the old pluck and the new one
   both sounded, a dead stroke stacked three deep or a note from a loop of the wrong length on top
