@@ -234,6 +234,10 @@ pub struct Engine {
     /// The humaniser's delay of each sounding note (channel, key), samples: its note-off gets
     /// the same, so a note keeps its length.
     human_delay: [[i32; 128]; 16],
+    /// Where each key's last note-off was queued, plus one (clock samples; 0: none): a later
+    /// note-on of the key is never scheduled before it (at the same sample it is queued after
+    /// it, so it still comes second).
+    off_at: [[u64; 128]; 16],
     last_spb: f64,
     /// The last plucks (clock, string, muted), newest at `pluck_count - 1` (ring buffer).
     pluck_log: [(u64, u8, bool); PLUCK_LOG],
@@ -283,6 +287,7 @@ impl Engine {
             pattern_until: 0,
             free_start: None,
             human_delay: [[0; 128]; 16],
+            off_at: [[0; 128]; 16],
             last_spb: 0.0,
             pluck_log: [(0, 0, false); PLUCK_LOG],
             pluck_count: 0,
@@ -322,6 +327,7 @@ impl Engine {
     /// Silence everything and clear filter state.
     pub fn reset(&mut self) {
         self.scheduler.flush(self.clock, Flush::All);
+        self.off_at = [[0; 128]; 16];
         self.strokes.clear();
         self.step_clock.reset();
         self.events.clear();
@@ -444,6 +450,7 @@ impl Engine {
     pub fn queue(&mut self, offset: u32, ev: InputEvent) -> bool {
         if matches!(ev, InputEvent::AllNotesOff) {
             self.scheduler.flush(self.clock, Flush::All);
+            self.off_at = [[0; 128]; 16];
             self.strokes.clear();
         }
         let (delay, ev) = match ev {
@@ -461,7 +468,22 @@ impl Engine {
         // Every event moves by the same amount, so a chord change stays in order (old notes
         // off, then new notes on), whatever its kind.
         let at = offset as i64 + self.input_delay_samples() as i64 + delay as i64;
-        self.scheduler.push(self.clock + at.max(0) as u64, ev)
+        let mut t = self.clock + at.max(0) as u64;
+        // A note delayed less than the note before it on the same key must not start before that
+        // note's (equally delayed) end: the end would cut the new note. Re-picking waits for the
+        // release, as a player's does.
+        match ev {
+            InputEvent::NoteOn { channel, key, velocity, .. } if velocity > 0.0 => {
+                t = t.max(
+                    self.off_at[(channel & 15) as usize][(key & 127) as usize].saturating_sub(1),
+                );
+            }
+            InputEvent::NoteOn { channel, key, .. } | InputEvent::NoteOff { channel, key, .. } => {
+                self.off_at[(channel & 15) as usize][(key & 127) as usize] = t + 1;
+            }
+            _ => {}
+        }
+        self.scheduler.push(t, ev)
     }
 
     /// Latency the host must compensate (lookahead mode), samples.

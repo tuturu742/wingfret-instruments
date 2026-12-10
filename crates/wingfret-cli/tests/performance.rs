@@ -79,6 +79,44 @@ fn hammer_and_pull_off_change_pitch_without_a_new_pick() {
     assert!(cents(pc, hz(57.0)).abs() < 3.0);
 }
 
+/// Tremolo picking through the humaniser: every note is delayed a little at random, and its
+/// note-off by as much. A note delayed less than the one before it must not be cut by that
+/// note's late note-off (it was: some notes of a doubled tremolo guitar came out 10 dB down or
+/// silent, a part that "stumbles").
+#[test]
+fn humanized_repeated_notes_are_never_cut_by_the_note_before() {
+    let mut e = Engine::new(wren(), FS);
+    e.set_settings(&wingfret_perform::EngineSettings { humanize: 1.0, ..Default::default() });
+    let step = 3912u32; // sixteenths at 184 BPM
+    let gap = 150u32; // the note-off about 3 ms before the next note
+    // A fretted two-note shape (fretted notes are muted when let go, open strings ring on).
+    for k in 0..48 {
+        for key in [62, 65] {
+            e.queue(k * step, on(key, 0.7));
+        }
+        for key in [62, 65] {
+            e.queue(k * step + step - gap, off(key));
+        }
+    }
+    let x = render(&mut e, 48.0 * step as f32 / FS + 0.5);
+    // Each note from after its latest possible start (12 ms) to 50 ms.
+    let level: Vec<f64> = (0..48)
+        .map(|k| {
+            let s = (k * step) as usize;
+            20.0 * rms(&x[s + ms(13.0)..s + ms(50.0)]).log10()
+        })
+        .collect();
+    let mut sorted = level.clone();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let median = sorted[24];
+    eprintln!("note levels {:.1} .. {:.1} dB, median {median:.1}", sorted[0], sorted[47]);
+    assert!(
+        sorted[0] > median - 4.0,
+        "a note came out {:.1} dB under the others",
+        median - sorted[0]
+    );
+}
+
 #[test]
 fn palm_mute_shortens_decay_and_darkens_the_tone() {
     let measure = |palm: f32| {

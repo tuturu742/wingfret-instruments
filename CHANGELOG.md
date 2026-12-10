@@ -60,6 +60,9 @@ glibc 2.35 or newer).
   pulled the bent string straight, in one sample. The finger of a harmonic or a pinch is now on the
   string as the pick lets go, and dampers resist motion only.
 - Slaps and pops peaked about 18 dB above a finger note, into the limiter; now about 12 dB.
+- With the humaniser on, a repeated note could be cut by the note before it: that note's
+  note-off, delayed as much as its start, could land after the next note began. Doubled
+  tremolo and eighth-note guitars came out with notes 10 dB down or silent, at random.
 - A note played on a quiet string at a new fret could ring with a fizz: the stiffness filter was
   still gliding to the new fret's setting when the pluck loaded it.
 - The Tawny played 3.8 dB under the other instruments.
