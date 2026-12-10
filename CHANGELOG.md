@@ -97,6 +97,11 @@ glibc 2.35 or newer).
   a steady buzz instead of a slap. A strike now has a contact time (thumb 0.6 ms, pop 0.45 ms):
   the wave runs away from the contact meanwhile, which softens it. Both models use the same
   profile. Slap and pop now match Ample within 1 to 3 dB, in the attack and in the sustain.
+- Natural harmonics in the modal bank were purer than any string: the partials the finger damps
+  fell 90 dB (Ample's guitar: 41 to 55 dB), the synthetic intro of the folk demo. A firm
+  fingertip is nearly a clamp that reflects more than it absorbs; the modal bank now absorbs
+  r / (1 + r)^2 of the small-damper rate, and those partials fall 46 to 59 dB, as in the
+  waveguide.
 - A chord whose keys arrive one by one inside the strum window plucked some strings two or three
   times at the same instant (the shape changing under the stroke): the old pluck and the new one
   both sounded, a dead stroke stacked three deep or a note from a loop of the wrong length on top
