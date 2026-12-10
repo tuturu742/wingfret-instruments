@@ -21,6 +21,10 @@ pub struct LossFilter {
     a1: f32,
     x1: f32,
     y1: f32,
+    /// Per-sample coefficient steps while a ramp runs, and the samples left.
+    step: [f32; 3],
+    target: [f32; 3],
+    left: u32,
 }
 
 /// Coefficients for a [`LossFilter`].
@@ -124,10 +128,41 @@ impl LossFilter {
         self.b0 = c.k as f32;
         self.b1 = (-c.k * c.q) as f32;
         self.a1 = c.p as f32;
+        self.left = 0;
+    }
+
+    /// Moves to new coefficients linearly over `samples` (0 = at once). A running filter whose
+    /// coefficients jump steps its output: a damper fading in over many redesigns clicked at each
+    /// one, a buzz on every released note. Every coefficient set on the way is a blend of two
+    /// passive shelves, and the shelf's gain is largest at DC or Nyquist, where it is linear in
+    /// the coefficients: the blend stays passive.
+    pub fn set_ramped(&mut self, c: LossCoefs, samples: u32) {
+        if samples == 0 {
+            self.set(c);
+            return;
+        }
+        self.target = [c.k as f32, (-c.k * c.q) as f32, c.p as f32];
+        let n = samples as f32;
+        self.step = [
+            (self.target[0] - self.b0) / n,
+            (self.target[1] - self.b1) / n,
+            (self.target[2] - self.a1) / n,
+        ];
+        self.left = samples;
     }
 
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
+        if self.left > 0 {
+            self.left -= 1;
+            if self.left == 0 {
+                [self.b0, self.b1, self.a1] = self.target;
+            } else {
+                self.b0 += self.step[0];
+                self.b1 += self.step[1];
+                self.a1 += self.step[2];
+            }
+        }
         let y = self.b0 * x + self.b1 * self.x1 + self.a1 * self.y1;
         self.x1 = x;
         self.y1 = y;

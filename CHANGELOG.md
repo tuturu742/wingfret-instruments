@@ -107,3 +107,11 @@ glibc 2.35 or newer).
   both sounded, a dead stroke stacked three deep or a note from a loop of the wrong length on top
   of the right one. Now the last pluck of a string at one instant replaces the others. A strummed
   bass chord was up to 2 dB louder, with a harder attack, than its notes played alone.
+- Every released note clicked in the waveguide: the damper deepens the loss filter, whose delay
+  grows by up to 9 samples, and the loop's read point and the pickups' cells followed it within a
+  few samples. The click ran round the loop, 14 to 23 dB over the ringing highs above 4 kHz: the
+  "farty" fast bass lines and chirping palm-muted chugs of the metal and djent demos. The bank
+  now follows that delay at 0.02 cells per sample and glides the loss filter's coefficients
+  between redesigns; the highs fall at a release as in the modal bank. A fret change (hammer-on,
+  pull-off, tap, slide) moved the read point by up to hundreds of cells at once, a Doppler chirp:
+  it now moves at most half a cell per sample (pull-offs 21 dB less bright above 4 kHz).
