@@ -33,9 +33,8 @@ fn play(model: BankKind, key: u8, release: bool) -> Vec<f32> {
 /// Mean power of the third difference (a highpass falling 18 dB per octave: a bass note's
 /// fundamental is some 80 dB under its partials at 5 kHz) over `from..to`.
 fn highs(x: &[f32], from: usize, to: usize) -> f64 {
-    let d: Vec<f64> = (from..to)
-        .map(|i| (x[i] - 3.0 * x[i - 1] + 3.0 * x[i - 2] - x[i - 3]) as f64)
-        .collect();
+    let d: Vec<f64> =
+        (from..to).map(|i| (x[i] - 3.0 * x[i - 1] + 3.0 * x[i - 2] - x[i - 3]) as f64).collect();
     d.iter().map(|v| v * v).sum::<f64>() / d.len() as f64
 }
 
