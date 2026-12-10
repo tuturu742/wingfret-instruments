@@ -60,6 +60,10 @@ glibc 2.35 or newer).
   pulled the bent string straight, in one sample. The finger of a harmonic or a pinch is now on the
   string as the pick lets go, and dampers resist motion only.
 - Slaps and pops peaked about 18 dB above a finger note, into the limiter; now about 12 dB.
+- The piezo was wired out of phase with the magnetic pickups: a blend (Piezo Mix between 0 and
+  100 %) partly cancelled them. Half way was 3 to 5 dB quieter than either end, and at 60 % a
+  Wren lost about 4 dB everywhere and a Tawny 8 dB of its low end. It is now wired in phase:
+  the blend is as full as either end or fuller.
 - With the humaniser on, a repeated note could be cut by the note before it: that note's
   note-off, delayed as much as its start, could land after the next note began. Doubled
   tremolo and eighth-note guitars came out with notes 10 dB down or silent, at random.

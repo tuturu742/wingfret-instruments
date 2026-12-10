@@ -47,8 +47,12 @@ fn notes(inst: &InstrumentDef, mix: f32, model: BankKind) -> f64 {
 
 /// All open strings, 10 ms apart, then 2 s ringing.
 fn open_strum(inst: &InstrumentDef, mix: f32, vel: f32) -> Vec<f32> {
+    open_strum_with(inst, mix, vel, BankKind::Waveguide)
+}
+
+fn open_strum_with(inst: &InstrumentDef, mix: f32, vel: f32, kind: BankKind) -> Vec<f32> {
     let mut e = Engine::new(inst.clone(), FS);
-    e.set_settings(&settings(inst, mix, BankKind::Waveguide));
+    e.set_settings(&settings(inst, mix, kind));
     let mut x = vec![0.0f32; 2 * FS as usize];
     for (i, sd) in inst.strings.iter().enumerate() {
         e.handle(InputEvent::NoteOn {
@@ -112,15 +116,23 @@ fn hard_piezo_strums_leave_headroom() {
     }
 }
 
-/// Halfway up, the blend is as loud as either end (equal-power crossfade).
+/// Halfway up, the blend (an equal-power crossfade) is about as loud as either end, never
+/// quieter: the piezo is wired in phase with the magnetic pickups, so the two add instead of
+/// thinning each other out (the other polarity was 3 to 5 dB down, in both string models).
 #[test]
 fn piezo_mix_keeps_the_loudness_steady() {
-    for name in ["wren", "noctule", "tawny"] {
-        let inst = load(name);
-        let lv = |mix: f32| power_db(&open_strum(&inst, mix, 0.8));
-        let (a, b, c) = (lv(0.0), lv(0.5), lv(1.0));
-        eprintln!("{name}: mix 0 {a:.1} dB, 0.5 {b:.1} dB, 1 {c:.1} dB");
-        assert!((b - 0.5 * (a + c)).abs() <= 1.5, "{name}: mid-knob {b:.1} vs ends {a:.1}/{c:.1}");
+    for kind in [BankKind::Waveguide, BankKind::Modal] {
+        for name in ["wren", "noctule", "tawny"] {
+            let inst = load(name);
+            let lv = |mix: f32| power_db(&open_strum_with(&inst, mix, 0.8, kind));
+            let (a, b, c) = (lv(0.0), lv(0.5), lv(1.0));
+            let d = b - 0.5 * (a + c);
+            eprintln!("{name} {kind:?}: mix 0 {a:.1} dB, 0.5 {b:.1} dB, 1 {c:.1} dB ({d:+.1})");
+            assert!(
+                (-1.0..=3.0).contains(&d),
+                "{name} {kind:?}: mid-knob {b:.1} vs ends {a:.1}/{c:.1}"
+            );
+        }
     }
 }
 
