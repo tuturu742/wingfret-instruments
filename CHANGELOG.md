@@ -92,6 +92,11 @@ glibc 2.35 or newer).
   waveguide, each fret of a hammer-on, pull-off or slide also moved the loop's read point by up
   to 16 samples at once (the dispersion filter's new delay); it now follows the filter's
   32-sample coefficient ramp (10 dB less >4 kHz in a bass hammer-on through the piezo).
+- Slap and pop were 30 dB too bright against Ample Bass P (presence over the fundamental in the
+  first 100 ms): the thumb was an instant, narrow strike that drove every partial nearly equally,
+  a steady buzz instead of a slap. A strike now has a contact time (thumb 0.6 ms, pop 0.45 ms):
+  the wave runs away from the contact meanwhile, which softens it. Both models use the same
+  profile. Slap and pop now match Ample within 1 to 3 dB, in the attack and in the sustain.
 - A chord whose keys arrive one by one inside the strum window plucked some strings two or three
   times at the same instant (the shape changing under the stroke): the old pluck and the new one
   both sounded, a dead stroke stacked three deep or a note from a loop of the wrong length on top

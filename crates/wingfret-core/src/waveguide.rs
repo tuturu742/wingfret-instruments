@@ -500,6 +500,31 @@ pub(crate) struct Contact {
 /// pluck's apex: the contact itself plus the distance the wave runs while the string slips off
 /// (`speed * release`). A release of `t` seconds lowers the partials around `1 / (pi t)` Hz by
 /// 3 dB on every string. Kept inside the bent stretch `[lo, hi]`.
+/// Thumb (slap) contact time, ms at a medium hit.
+const THUMB_CONTACT_MS: f32 = 0.60;
+/// Pop contact time, ms at a medium hit.
+const POP_CONTACT_MS: f32 = 0.45;
+
+/// Width (fraction of the vibrating length) of a strike's velocity profile: the contact, and
+/// the distance the wave runs while the contact lasts.
+pub(crate) fn strike_width(c: &Contact, speed_mps: f32, len_m: f32) -> f32 {
+    (c.width_m + speed_mps * c.release_s) / len_m.max(1e-3)
+}
+
+/// How much of mode `n` a strike of `width` (from [`strike_width`]) excites, relative to a
+/// point strike: the Fourier transform of the waveguide's profile (`sech^2`, the derivative of
+/// its `tanh` step).
+pub(crate) fn strike_smoothing(n: f32, width: f32) -> f32 {
+    let x = 0.5 * std::f32::consts::PI * std::f32::consts::PI * n * width;
+    if x < 1e-4 {
+        1.0
+    } else if x > 80.0 {
+        0.0
+    } else {
+        x / x.sinh()
+    }
+}
+
 pub(crate) fn pluck_rounding(
     c: &Contact,
     speed_mps: f32,
@@ -535,7 +560,12 @@ pub(crate) fn contact(e: &Excitation) -> Contact {
             ExcitationKind::Finger => 0.90,
             // A fingertip hammering onto the string: flesh, softer than a pick.
             ExcitationKind::Tap | ExcitationKind::Hammer => 0.50,
-            ExcitationKind::Thumb | ExcitationKind::Pop => 0.0,
+            // A strike's contact time: the thumb rests on the string for a moment and the
+            // popped string's snap is not instant either. Over that time the wave runs away
+            // from the contact, which widens and softens the strike (see `strike_width`):
+            // without it a slap was 30 dB brighter than Ample's (presence over fundamental).
+            ExcitationKind::Thumb => THUMB_CONTACT_MS,
+            ExcitationKind::Pop => POP_CONTACT_MS,
         }
         * (1.3 - 0.6 * vel);
     let width_m = match e.kind {
@@ -853,8 +883,8 @@ impl StringBank for WaveguideBank {
         let map = LoopMap::new(n_line, v.bridge_delay, v.fold_delay, v.fold);
         // A hammer-on right behind the fret strikes at the edge of the represented string.
         let u0 = (e.position_m / len).clamp(0.02, 0.98).min(map.edge() - 0.02).max(0.02);
-        let k = c.width_m / len;
         let speed = self.wave_speed_mps(s);
+        let k = strike_width(&c, speed, len);
         let amp = c.amp_mm;
         let slap = c.strike;
         self.voices[s].slap_frac = if slap { u0 } else { 0.0 };
