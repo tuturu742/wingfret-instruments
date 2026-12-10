@@ -6,7 +6,8 @@ use wingfret_perform::strum::{StrumMode, VoicingMode};
 use wingfret_perform::{BankKind, Engine, EngineSettings, InputEvent};
 
 const FS: f32 = 48_000.0;
-const INSTRUMENTS: [&str; 5] = ["wren", "kestrel", "noctule", "tawny", "vesper"];
+const INSTRUMENTS: [&str; 9] =
+    ["wren", "kestrel", "noctule", "tawny", "vesper", "swift", "rook", "linnet", "serotine"];
 
 fn load(name: &str) -> InstrumentDef {
     let path = format!("{}/../../instruments/{name}.toml", env!("CARGO_MANIFEST_DIR"));

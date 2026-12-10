@@ -1,0 +1,100 @@
+# Rook: 6-string guitar, two humbuckers.
+# 24.75" scale, 10-46 strings, standard tuning: slacker strings than the 25.5" guitars. Bridge and
+# neck humbuckers: thick, warm rock tones.
+# Outline: borrows the Wren body and headstock until its own are drawn.
+schema_version = 1
+name = "Rook"
+kind = "guitar"
+body = "wren"
+headstock = "wren"
+fret_count = 22
+action_mm = 1.8
+
+[[strings]]
+note = 64
+scale_length_m = 0.6286
+gauge_in = 0.010
+tension_n = 68
+inharmonicity = 4.5e-05
+t60_low_s = 8.0
+t60_high_s = 3.00
+loss_corner_hz = 1200
+
+[[strings]]
+note = 59
+scale_length_m = 0.6286
+gauge_in = 0.013
+tension_n = 64
+inharmonicity = 6.8e-05
+t60_low_s = 9.6
+t60_high_s = 3.00
+loss_corner_hz = 1200
+
+[[strings]]
+note = 55
+scale_length_m = 0.6286
+gauge_in = 0.017
+tension_n = 70
+inharmonicity = 1.4e-04
+t60_low_s = 11.2
+t60_high_s = 3.00
+loss_corner_hz = 1200
+
+[[strings]]
+note = 50
+scale_length_m = 0.6286
+gauge_in = 0.026
+tension_n = 77
+wound = true
+inharmonicity = 4.5e-05
+t60_low_s = 12.8
+t60_high_s = 3.00
+loss_corner_hz = 1200
+
+[[strings]]
+note = 45
+scale_length_m = 0.6286
+gauge_in = 0.036
+tension_n = 82
+wound = true
+inharmonicity = 5.6e-05
+t60_low_s = 14.4
+t60_high_s = 3.00
+loss_corner_hz = 1200
+
+[[strings]]
+note = 40
+scale_length_m = 0.6286
+gauge_in = 0.046
+tension_n = 73
+wound = true
+inharmonicity = 6.8e-05
+t60_low_s = 16.0
+t60_high_s = 3.00
+loss_corner_hz = 1200
+
+[[pickups]]
+name = "Bridge"
+kind = "humbucker"
+treble_m = 0.042
+bass_m = 0.046
+coil_spacing_m = 0.018
+aperture_m = 0.009
+resonance_hz = 2300
+resonance_q = 1.5
+output = 1.72
+
+[[pickups]]
+name = "Neck"
+kind = "humbucker"
+treble_m = 0.15
+bass_m = 0.153
+coil_spacing_m = 0.018
+aperture_m = 0.009
+resonance_hz = 2600
+resonance_q = 1.5
+output = 1.24
+
+[bridge]
+# Piezo level relative to the common gain, so it plays about as loud as the magnetic pickups.
+piezo_trim_db = 4.6

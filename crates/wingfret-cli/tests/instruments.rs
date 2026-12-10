@@ -8,12 +8,16 @@ use wingfret_core::pitch::midi_to_hz;
 use wingfret_instrument::InstrumentDef;
 use wingfret_perform::{Engine, EngineSettings, InputEvent, Plucking};
 
-const ALL: [(&str, &str); 5] = [
+const ALL: [(&str, &str); 9] = [
     ("wren", include_str!("../../../instruments/wren.toml")),
     ("kestrel", include_str!("../../../instruments/kestrel.toml")),
     ("noctule", include_str!("../../../instruments/noctule.toml")),
     ("tawny", include_str!("../../../instruments/tawny.toml")),
     ("vesper", include_str!("../../../instruments/vesper.toml")),
+    ("swift", include_str!("../../../instruments/swift.toml")),
+    ("rook", include_str!("../../../instruments/rook.toml")),
+    ("linnet", include_str!("../../../instruments/linnet.toml")),
+    ("serotine", include_str!("../../../instruments/serotine.toml")),
 ];
 
 fn load(text: &str) -> InstrumentDef {
@@ -25,7 +29,7 @@ fn load(text: &str) -> InstrumentDef {
 #[test]
 fn every_instrument_loads_without_warnings() {
     let counts: Vec<usize> = ALL.iter().map(|(_, t)| load(t).strings.len()).collect();
-    assert_eq!(counts, vec![6, 7, 9, 4, 5]);
+    assert_eq!(counts, vec![6, 7, 9, 4, 5, 6, 6, 6, 4]);
     let noctule = load(ALL[2].1);
     assert!(noctule.strings[8].scale_length_m > noctule.strings[0].scale_length_m + 0.05);
 }
@@ -139,7 +143,9 @@ fn play(inst: InstrumentDef, key: u8, velocity: f32, secs: f32) -> Vec<f32> {
 fn basses_have_weight_without_sub_rumble() {
     let fs = 48_000.0;
     let guitar = play(load(ALL[0].1), 52, 0.7, 2.0);
-    for (name, text, key) in [("tawny", ALL[3].1, 28u8), ("vesper", ALL[4].1, 23)] {
+    for (name, text, key) in
+        [("tawny", ALL[3].1, 28u8), ("vesper", ALL[4].1, 23), ("serotine", ALL[8].1, 28)]
+    {
         let x = play(load(text), key, 0.7, 2.0);
         let f1 = midi_to_hz(key as f32, 440.0) as f64;
         let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));

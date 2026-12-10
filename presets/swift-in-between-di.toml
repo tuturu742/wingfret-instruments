@@ -1,0 +1,6 @@
+# Middle and neck pickups together: the hollow "in-between" clean. DI, for an external amp.
+name = "Swift In-Between DI"
+entry = "guitars"
+instrument = "Swift"
+[values]
+pickup = "middle_neck"

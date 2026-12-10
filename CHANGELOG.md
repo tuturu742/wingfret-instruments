@@ -10,7 +10,10 @@ glibc 2.35 or newer).
 
 ### Instruments
 - Physically modelled strings, no samples. Guitars: Wren (6-string), Kestrel (7), Noctule (9,
-  multiscale). Basses: Tawny (4-string), Vesper (5-string, low B). Instruments are TOML files.
+  multiscale), Swift (three single coils), Rook (24.75" scale, two humbuckers), Linnet (slanted
+  bridge single coil, covered neck pickup). Basses: Tawny (4-string), Vesper (5-string, low B),
+  Serotine (4-string, split-coil pickup). Instruments are TOML files. Swift, Rook, Linnet and
+  Serotine use the Wren and Tawny outlines until their own are drawn.
 - Fretless switch for any instrument: the fingertip stops the string (softer, faster-dying highs),
   slides glide instead of stepping over frets, the board is drawn without frets. Factory preset
   "Vesper Fretless".

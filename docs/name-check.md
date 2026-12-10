@@ -13,6 +13,10 @@ Names to check, in the music-software and musical-instrument classes (Nice class
 | Noctule | 9-string guitar |
 | Tawny | 4-string bass |
 | Vesper | 5-string bass |
+| Swift | 6-string guitar, three single coils |
+| Rook | 6-string guitar, two humbuckers, 24.75" scale |
+| Linnet | 6-string guitar, bridge and neck single coils |
+| Serotine | 4-string bass, split-coil pickup |
 
 Where to look:
 - Trademark registers: USPTO (TESS successor), EUIPO eSearch, WIPO Global Brand Database, and the

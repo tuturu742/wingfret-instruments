@@ -1,0 +1,6 @@
+# Fingers resting on the pickup, as most players hold a split-coil bass: round and punchy. DI.
+name = "Serotine Fingerstyle DI"
+entry = "bass"
+instrument = "Serotine"
+[values]
+pick_position = 180.0

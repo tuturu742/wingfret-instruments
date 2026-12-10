@@ -226,7 +226,7 @@ pub struct EntryDefaults {
 
 impl EntryDefaults {
     pub const GUITARS: EntryDefaults = EntryDefaults {
-        instruments: &["Wren", "Kestrel", "Noctule"],
+        instruments: &["Wren", "Kestrel", "Noctule", "Swift", "Rook", "Linnet"],
         keyswitch_base: 24,
         plucking: PluckingParam::Pick,
         pick_position_mm: 110.0,
@@ -236,7 +236,7 @@ impl EntryDefaults {
     };
     /// Basses reach down to B0 (MIDI 23): keyswitches go below that.
     pub const BASS: EntryDefaults = EntryDefaults {
-        instruments: &["Tawny", "Vesper"],
+        instruments: &["Tawny", "Vesper", "Serotine"],
         keyswitch_base: 0,
         plucking: PluckingParam::Fingers,
         pick_position_mm: 140.0,

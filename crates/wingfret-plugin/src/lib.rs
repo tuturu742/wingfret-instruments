@@ -35,6 +35,10 @@ pub const KESTREL_TOML: &str = include_str!("../../../instruments/kestrel.toml")
 pub const NOCTULE_TOML: &str = include_str!("../../../instruments/noctule.toml");
 pub const TAWNY_TOML: &str = include_str!("../../../instruments/tawny.toml");
 pub const VESPER_TOML: &str = include_str!("../../../instruments/vesper.toml");
+pub const SWIFT_TOML: &str = include_str!("../../../instruments/swift.toml");
+pub const ROOK_TOML: &str = include_str!("../../../instruments/rook.toml");
+pub const LINNET_TOML: &str = include_str!("../../../instruments/linnet.toml");
+pub const SEROTINE_TOML: &str = include_str!("../../../instruments/serotine.toml");
 
 /// One plugin entry.
 pub trait Entry: 'static + Send + Sync {
@@ -58,7 +62,8 @@ impl Entry for Guitars {
     const CLAP_ID: &'static str = "io.github.wingfret.guitars";
     const VST3_ID: [u8; 16] = *b"WingfretGuitars1";
     const DEFAULTS: EntryDefaults = EntryDefaults::GUITARS;
-    const INSTRUMENTS: &'static [&'static str] = &[WREN_TOML, KESTREL_TOML, NOCTULE_TOML];
+    const INSTRUMENTS: &'static [&'static str] =
+        &[WREN_TOML, KESTREL_TOML, NOCTULE_TOML, SWIFT_TOML, ROOK_TOML, LINNET_TOML];
     const PRESETS: presets::PresetEntry = presets::PresetEntry::Guitars;
     const WINDOW_W: f32 = editor::WINDOW_W;
 }
@@ -68,7 +73,7 @@ impl Entry for Bass {
     const CLAP_ID: &'static str = "io.github.wingfret.bass";
     const VST3_ID: [u8; 16] = *b"WingfretBass0001";
     const DEFAULTS: EntryDefaults = EntryDefaults::BASS;
-    const INSTRUMENTS: &'static [&'static str] = &[TAWNY_TOML, VESPER_TOML];
+    const INSTRUMENTS: &'static [&'static str] = &[TAWNY_TOML, VESPER_TOML, SEROTINE_TOML];
     const PRESETS: presets::PresetEntry = presets::PresetEntry::Bass;
     const WINDOW_W: f32 = editor::BASS_WINDOW_W;
 }

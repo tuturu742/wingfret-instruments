@@ -1,0 +1,7 @@
+# The bridge pickup, picked near the bridge: bright twang. DI.
+name = "Linnet Twang DI"
+entry = "guitars"
+instrument = "Linnet"
+[values]
+pickup = "bridge"
+pick_position = 90.0
