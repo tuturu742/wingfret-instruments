@@ -64,6 +64,57 @@ impl Mode {
     }
 }
 
+/// How long a pluck's static load on the saddle takes to come in, ms. A finger or pick bends the
+/// string over a moment before letting go, so the saddle never feels that load as a jump.
+pub const PRELOAD_MS: f32 = 20.0;
+
+/// The static load a pluck puts on the saddle, let in over [`PRELOAD_MS`] instead of in one
+/// sample. A pluck sets the string's bent shape at once; its slope at the bridge (the load) is
+/// then there from the first sample, a step that the piezo turned into a click on every note.
+/// The bank subtracts this offset from the string's bridge force; it fades from the whole load
+/// to nothing (raised cosine), so the force rises smoothly, while everything the wave does at the
+/// bridge passes unchanged.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Preload {
+    offset: f32,
+    left: u32,
+    len: u32,
+}
+
+impl Preload {
+    /// Start fading `load` in (on top of what is still fading in from an earlier pluck).
+    pub fn start(&mut self, load: f32, fs: f32) {
+        let rest = self.current();
+        self.len = ((PRELOAD_MS * 0.001 * fs) as u32).max(1);
+        self.left = self.len;
+        self.offset = rest + load;
+    }
+
+    fn current(&self) -> f32 {
+        if self.left == 0 {
+            return 0.0;
+        }
+        let t = self.left as f32 / self.len as f32;
+        self.offset * 0.5 * (1.0 - (std::f32::consts::PI * t).cos())
+    }
+
+    /// The part of the load still held back this sample.
+    #[inline]
+    pub fn take(&mut self) -> f32 {
+        if self.left == 0 {
+            return 0.0;
+        }
+        let v = self.current();
+        self.left -= 1;
+        v
+    }
+
+    pub fn clear(&mut self) {
+        self.left = 0;
+        self.offset = 0.0;
+    }
+}
+
 /// Bridge junction state.
 #[derive(Debug, Clone, Copy)]
 pub struct Bridge {
@@ -76,8 +127,11 @@ pub struct Bridge {
     z_total: f32,
     /// Previous `outgoing - incoming` per string, for the force derivative.
     prev_diff: [f32; MAX_STRINGS],
-    /// String was just plucked: its next difference is the new reference (see `string_excited`).
-    fresh: [bool; MAX_STRINGS],
+    /// String was just excited: 2 or 3 = its next difference is the new reference; then, after a
+    /// pluck (2 -> 1), the change after it is the pluck's static load (see `string_excited`).
+    fresh: [u8; MAX_STRINGS],
+    preload: [Preload; MAX_STRINGS],
+    fs: f32,
     /// Bridge displacement of the last sample (mm).
     y_b: f32,
 }
@@ -91,7 +145,9 @@ impl Default for Bridge {
             z: [1.0; MAX_STRINGS],
             z_total: 0.0,
             prev_diff: [0.0; MAX_STRINGS],
-            fresh: [false; MAX_STRINGS],
+            fresh: [0; MAX_STRINGS],
+            preload: [Preload::default(); MAX_STRINGS],
+            fs: 48_000.0,
             y_b: 0.0,
         }
     }
@@ -101,6 +157,7 @@ impl Bridge {
     /// Configure from the instrument. `impedance[s]` is each string's wave impedance relative to
     /// the others (`T / c`); the admittance is scaled so their mean is 1.
     pub fn configure(&mut self, def: &BridgeDef, impedance: &[f32], fs: f32) {
+        self.fs = fs;
         let n = impedance.len().min(MAX_STRINGS);
         let mean = impedance[..n].iter().sum::<f32>() / n.max(1) as f32;
         self.z = [0.0; MAX_STRINGS];
@@ -166,11 +223,19 @@ impl Bridge {
             // A fading old note (held against a rigid bridge) still pushes on the saddle: without it
             // the force would jump when a sounding string is played again (a click in the piezo).
             let diff = outgoing[s] - incoming[s] + tails[s];
-            if self.fresh[s] {
-                self.fresh[s] = false;
-                self.prev_diff[s] = diff;
+            let mut d = diff - self.prev_diff[s];
+            match self.fresh[s] {
+                2 | 3 => {
+                    self.fresh[s] = if self.fresh[s] == 2 { 1 } else { 0 };
+                    d = 0.0;
+                }
+                1 => {
+                    self.fresh[s] = 0;
+                    self.preload[s].start(d, self.fs);
+                }
+                _ => {}
             }
-            force += self.z[s] * (diff - self.prev_diff[s]);
+            force += self.z[s] * (d - self.preload[s].take());
             self.prev_diff[s] = diff;
         }
         force
@@ -222,16 +287,22 @@ impl Bridge {
     /// A pluck sets the string's shape at once, and with it the bent string's static load on the
     /// saddle. A real pick bends the string over a moment before letting go, so the saddle
     /// never sees that load as a jump: the next sample becomes the reference (the magnetic
-    /// pickups do the same, `PickupStage::string_excited`).
-    pub fn string_excited(&mut self, s: usize) {
+    /// pickups do the same, `PickupStage::string_excited`), and the load that shows in the
+    /// sample after it is let in over [`PRELOAD_MS`]. A strike (`pluck` false: a tap, a
+    /// hammer-on, a slap) starts from the string's rest shape and puts no static load on the
+    /// saddle: the sample after the reference is already the moving wave.
+    pub fn string_excited(&mut self, s: usize, pluck: bool) {
         if s < MAX_STRINGS {
-            self.fresh[s] = true;
+            self.fresh[s] = if pluck { 2 } else { 3 };
         }
     }
 
     pub fn reset(&mut self) {
         self.prev_diff = [0.0; MAX_STRINGS];
-        self.fresh = [false; MAX_STRINGS];
+        self.fresh = [0; MAX_STRINGS];
+        for p in self.preload.iter_mut() {
+            p.clear();
+        }
         self.y_b = 0.0;
         for m in self.modes.iter_mut() {
             m.s1 = 0.0;

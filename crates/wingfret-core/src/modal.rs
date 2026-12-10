@@ -20,6 +20,7 @@
 use crate::bank::{
     BankOutput, Damping, Excitation, Glide, NoiseBurst, Stop, StringBank, Taps, Termination,
 };
+use crate::bridge::Preload;
 use crate::filters::LossCoefs;
 use crate::noise::{NoiseVoice, hash};
 use crate::pitch::{midi_to_hz, stop_length_m};
@@ -34,6 +35,13 @@ use wingfret_instrument::{InstrumentDef, MAX_STRINGS};
 
 /// Most modes per string.
 pub const MAX_MODES: usize = 160;
+
+/// Bridge force per unit of [`Modes::bridge_slope`]: the slope times the wave travel per sample
+/// (the waveguide's units).
+#[inline]
+fn bridge_scale(f1_hz: f32, fs: f32) -> f32 {
+    -2.0 * PI * f1_hz / fs
+}
 /// Highest mode frequency.
 const MAX_MODE_HZ: f32 = 16_000.0;
 const NOISE_VOICES: usize = 2;
@@ -75,6 +83,13 @@ impl Modes {
     fn clear(&mut self) {
         self.re.fill(0.0);
         self.im.fill(0.0);
+    }
+
+    /// The string's slope at the bridge (sum of the modes' displacements times their number).
+    #[inline]
+    fn bridge_slope(&self) -> f32 {
+        let c = self.count;
+        self.re[..c].iter().enumerate().map(|(k, a)| (k + 1) as f32 * a).sum()
     }
 
     /// One sample of every resonator.
@@ -169,6 +184,8 @@ struct Voice {
     level: f32,
     resets: u32,
     tail: Box<Tail>,
+    /// A pluck's static load on the bridge, let in gradually (see [`Preload`]).
+    preload: Preload,
 }
 
 impl Voice {
@@ -207,6 +224,7 @@ impl Voice {
                 left: 0,
                 len: 1,
             }),
+            preload: Preload::default(),
         }
     }
 
@@ -217,6 +235,7 @@ impl Voice {
 
     fn clear(&mut self) {
         self.modes.clear();
+        self.preload.clear();
         self.tail.left = 0;
         self.tail.modes.clear();
         self.level = 0.0;
@@ -523,6 +542,7 @@ impl StringBank for ModalBank {
         let mut phi = [0.0f32; MAX_MODES];
         shapes(u0, MAX_MODES, &mut phi);
         let denom = PI * PI * u0 * (1.0 - u0);
+        let slope_before = v.modes.bridge_slope();
         for k in 0..MAX_MODES {
             let kk = (k + 1) as f32;
             // A strike's contact: a box average over its width. A pluck's apex: the triangle
@@ -539,6 +559,9 @@ impl StringBank for ModalBank {
                 v.modes.re[k] += 2.0 * c.amp_mm * phi[k] / (kk * kk * denom) * smooth;
             }
         }
+        // The bent string's load on the bridge comes in over a moment, not in one sample.
+        let load = (v.modes.bridge_slope() - slope_before) * bridge_scale(v.f1, self.fs);
+        v.preload.start(load * self.z_rel[s], self.fs);
         v.level = v.level.max(SILENCE_MS * 2.0);
         self.silent = false;
         self.pending = true;
@@ -801,10 +824,8 @@ impl StringBank for ModalBank {
                 }
                 // Bridge force: string slope at the bridge times the wave travel per sample
                 // (the waveguide's units).
-                let c = v.modes.count;
-                let slope: f32 =
-                    v.modes.re[..c].iter().enumerate().map(|(k, a)| (k + 1) as f32 * a).sum();
-                out.add_bridge(i, -2.0 * PI * v.f1 / fs * slope * z_rel);
+                let force = v.modes.bridge_slope() * bridge_scale(v.f1, fs) * z_rel;
+                out.add_bridge(i, force - v.preload.take());
                 energy_peak = energy_peak.max(v.modes.re[0].abs());
             }
             let v = &mut self.voices[s];

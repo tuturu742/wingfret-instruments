@@ -155,7 +155,13 @@ struct Voice {
     /// fold's (dispersion), samples.
     filt_delay: f32,
     bridge_delay: f32,
+    /// The dispersion's delay the loop is tuned for now: it follows the filter's coefficient
+    /// ramp to `fold_delay_target` over the same samples. Taken at once, a redesign (every fret
+    /// of a hammer-on or slide) moved the bridge's read point by up to 16 cells in one sample,
+    /// a click (the bass's piezo).
     fold_delay: f32,
+    fold_delay_target: f32,
+    fold_ramp_left: u32,
     /// Cell index (after a push) from which cells have passed the fold's dispersion; 0: not set.
     fold: usize,
     n_line: f32,
@@ -240,6 +246,8 @@ impl Voice {
             filt_delay: 0.0,
             bridge_delay: 0.0,
             fold_delay: 0.0,
+            fold_delay_target: 0.0,
+            fold_ramp_left: 0,
             fold: 0,
             n_line: MIN_LOOP,
             resets: 0,
@@ -402,12 +410,17 @@ impl WaveguideBank {
             v.disp_design = dd;
             v.disp_semis = semis;
             v.disp_valid = true;
-            let ramp = if was_valid { CHUNK as u32 } else { 0 };
+            // A quiet string takes the new filter at once (nothing to click).
+            let ramp = if was_valid && v.level >= TAIL_MIN_MS { CHUNK as u32 } else { 0 };
             v.disp.set(dd.a, dd.stages, ramp);
+            v.fold_ramp_left = ramp;
         }
         v.loss.set(loss);
         v.bridge_delay = (loss.phase_delay(w1) + bridge_delay) as f32;
-        v.fold_delay = dd.phase_delay(w1) as f32;
+        v.fold_delay_target = dd.phase_delay(w1) as f32;
+        if v.fold_ramp_left == 0 {
+            v.fold_delay = v.fold_delay_target;
+        }
         v.filt_delay = v.bridge_delay + v.fold_delay;
         v.coef_semis = semis;
         v.dirty = false;
@@ -915,6 +928,9 @@ impl StringBank for WaveguideBank {
         // fret's coefficient at once, the one the warm-up is computed for.
         if v.level < TAIL_MIN_MS {
             v.disp.finish_ramp();
+            v.fold_ramp_left = 0;
+            v.fold_delay = v.fold_delay_target;
+            v.filt_delay = v.bridge_delay + v.fold_delay;
         }
         let preroll =
             |delay: f32| ((4.0 * delay.max(0.0) + 64.0).min(period) as usize).min(PREROLL_MAX);
@@ -933,7 +949,7 @@ impl StringBank for WaveguideBank {
         v.loss.add_state(&loss);
         v.palm_damper.excited();
         v.touch_damper.excited();
-        self.bridge.string_excited(s);
+        self.bridge.string_excited(s, !strike);
         self.silent = false;
         self.pending = true;
     }
@@ -1193,6 +1209,12 @@ impl StringBank for WaveguideBank {
                 let bend = v.bend.next();
                 let semis = capo + stop + bend + intonation * stop.clamp(0.0, 1.0);
                 let f1 = open_hz * (semis / 12.0).exp2();
+                if v.fold_ramp_left > 0 {
+                    let left = v.fold_ramp_left as f32;
+                    v.fold_delay += (v.fold_delay_target - v.fold_delay) / left;
+                    v.fold_ramp_left -= 1;
+                    v.filt_delay = v.bridge_delay + v.fold_delay;
+                }
                 let n_line = (fs / f1 - v.filt_delay).clamp(MIN_LOOP, max_loop);
                 v.n_line = n_line;
                 let x = v.line.read(n_line);
