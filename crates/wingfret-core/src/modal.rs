@@ -610,6 +610,19 @@ impl StringBank for ModalBank {
         self.silent = false;
     }
 
+    fn restart(&mut self, s: usize) {
+        if s >= self.n {
+            return;
+        }
+        let v = &mut self.voices[s];
+        v.modes.clear();
+        v.level = 0.0;
+        v.slap_left = 0;
+        for n in v.noise.iter_mut() {
+            n.stop();
+        }
+    }
+
     fn inject(&mut self, s: usize, burst: &NoiseBurst) {
         if s >= self.n || burst.level_mm <= 0.0 {
             return;

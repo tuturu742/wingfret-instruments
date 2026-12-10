@@ -301,3 +301,39 @@ fn humanised_short_notes_end() {
     let db = 20.0 * (tail / playing).log10();
     assert!(db < -60.0, "notes still sound 1.5 s after the last note-off ({db:.1} dB)");
 }
+
+/// A chord pressed key by key inside the strum window: each key reshapes the chord and the
+/// stroke takes the new shape, re-plucking strings whose fret changed. A string is played once
+/// per instant (the last shape wins): both plucks used to sound, the first from a loop of the
+/// wrong length (a strummed bass chord came out 4 dB louder, with a click in the attack).
+#[test]
+fn a_chord_forming_in_the_strum_window_plucks_each_string_once() {
+    let vesper =
+        wingfret_instrument::parse(include_str!("../../../instruments/vesper.toml")).unwrap().def;
+    for inst in [wren(), vesper] {
+        let mut e = Engine::new(inst.clone(), FS);
+        let mut s = EngineSettings { noise: 0.0, ..Default::default() };
+        s.performer.keyswitch_base = 0;
+        s.performer.strum.mode = StrumMode::Strum;
+        s.performer.strum.voicing = VoicingMode::Guitar;
+        e.set_settings(&s);
+        for k in [48u8, 52, 55] {
+            e.handle(on(k, 0.8));
+        }
+        let mut x = vec![0.0f32; 9600];
+        e.render(&mut x);
+        let log: Vec<_> = e.pluck_log().collect();
+        eprintln!("{}: {log:?}", inst.name);
+        for (i, a) in log.iter().enumerate() {
+            for b in &log[i + 1..] {
+                assert!(
+                    !(a.0 == b.0 && a.1 == b.1),
+                    "{}: string {} plucked twice at {}: {log:?}",
+                    inst.name,
+                    a.1,
+                    a.0
+                );
+            }
+        }
+    }
+}

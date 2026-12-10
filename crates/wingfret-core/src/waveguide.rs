@@ -956,6 +956,23 @@ impl StringBank for WaveguideBank {
         self.silent = false;
     }
 
+    fn restart(&mut self, s: usize) {
+        if s >= self.n {
+            return;
+        }
+        let v = &mut self.voices[s];
+        v.line.clear();
+        v.disp.reset();
+        v.loss.reset();
+        v.level = 0.0;
+        v.slap_left = 0;
+        v.palm_damper = Damper::default();
+        v.touch_damper = Damper::default();
+        for n in v.noise.iter_mut() {
+            n.stop();
+        }
+    }
+
     fn inject(&mut self, s: usize, burst: &NoiseBurst) {
         if s >= self.n || burst.level_mm <= 0.0 {
             return;

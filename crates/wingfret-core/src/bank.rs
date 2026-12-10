@@ -251,6 +251,9 @@ pub trait StringBank {
     /// Move what string `s` is playing into its tail voice, which fades out over `fade_ms`, and
     /// leave the string at rest for a new note (no click when a string is played again).
     fn retake(&mut self, s: usize, fade_ms: f32);
+    /// Put string `s` back at rest, leaving its tail voice (the fading old note) alone: a pluck
+    /// replaced at the same instant never sounds.
+    fn restart(&mut self, s: usize);
     /// Drive a noise burst into string `s`.
     fn inject(&mut self, s: usize, burst: &NoiseBurst);
     /// How easily strings hit the next fret (0 = only very hard playing, 1 = a lot of buzz).
