@@ -27,7 +27,7 @@ use crate::pitch::{midi_to_hz, stop_length_m};
 use crate::waveguide::{
     BUZZ_CLEARANCE_MAX, CHUNK, DAMP_RAMP_MS, IDLE_MUTE_AMOUNT, NEXT_FRET_FRAC, RESET_LIMIT_MM,
     Ramp, SILENCE_MS, SLAP_CLEARANCE, SLAP_CONTACT_MS, TAIL_MIN_MS, contact, decay_times,
-    palm_resistance, pluck_rounding, touch_resistance,
+    palm_resistance, pluck_rounding, strike_smoothing, strike_width, touch_resistance,
 };
 use crate::{Capacity, MAX_TAPS};
 use std::f32::consts::PI;
@@ -534,7 +534,7 @@ impl StringBank for ModalBank {
         let len = self.vibrating_length_m(s);
         let c = contact(e);
         let u0 = (e.position_m / len).clamp(0.02, 0.98);
-        let w = c.width_m / len;
+        let w = strike_width(&c, self.wave_speed_mps(s), len);
         let h = pluck_rounding(&c, self.wave_speed_mps(s), len, u0, 0.0, 1.0);
         let v = &mut self.voices[s];
         v.slap_frac = if c.strike { u0 } else { 0.0 };
@@ -549,7 +549,7 @@ impl StringBank for ModalBank {
             // kernel of the contact and the release (sinc squared), as in the waveguide.
             let sinc = |x: f32| if x > 1e-4 { x.sin() / x } else { 1.0 };
             let smooth =
-                if c.strike { sinc(0.5 * PI * kk * w) } else { sinc(0.5 * PI * kk * h).powi(2) };
+                if c.strike { strike_smoothing(kk, w) } else { sinc(0.5 * PI * kk * h).powi(2) };
             if c.strike {
                 // A velocity impulse at u0: displacement amplitude 2 A sin(k pi u0) / (k pi),
                 // starting from zero (sin phase).
