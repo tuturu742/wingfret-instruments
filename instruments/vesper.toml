@@ -1,5 +1,7 @@
 # Vesper: 5-string bass, swept bat-wing body, headless.
 # 35" scale, 45-130 roundwounds, B0 E1 A1 D2 G2. Bridge humbucker, neck single coil.
+# Decay matched to a picked metal 5-string (Ample Metal R): its middle partials (150 Hz to 1.2 kHz)
+# die about a quarter sooner than a fingered P-bass's, so the loss corner sits at 600 Hz.
 schema_version = 1
 name = "Vesper"
 kind = "bass"
@@ -14,9 +16,9 @@ gauge_in = 0.045
 tension_n = 188
 wound = true
 inharmonicity = 1.0e-04
-t60_low_s = 9.0
+t60_low_s = 9.7
 t60_high_s = 3.50
-loss_corner_hz = 1000
+loss_corner_hz = 600
 
 [[strings]]
 note = 38
@@ -25,9 +27,9 @@ gauge_in = 0.065
 tension_n = 207
 wound = true
 inharmonicity = 1.4e-04
-t60_low_s = 11.0
+t60_low_s = 11.9
 t60_high_s = 3.50
-loss_corner_hz = 1000
+loss_corner_hz = 600
 
 [[strings]]
 note = 33
@@ -36,9 +38,9 @@ gauge_in = 0.085
 tension_n = 211
 wound = true
 inharmonicity = 1.8e-04
-t60_low_s = 13.0
+t60_low_s = 14.0
 t60_high_s = 3.50
-loss_corner_hz = 1000
+loss_corner_hz = 600
 
 [[strings]]
 note = 28
@@ -47,9 +49,9 @@ gauge_in = 0.105
 tension_n = 188
 wound = true
 inharmonicity = 2.4e-04
-t60_low_s = 15.0
+t60_low_s = 16.2
 t60_high_s = 3.50
-loss_corner_hz = 1000
+loss_corner_hz = 600
 
 [[strings]]
 note = 23
@@ -58,9 +60,9 @@ gauge_in = 0.13
 tension_n = 160
 wound = true
 inharmonicity = 3.4e-04
-t60_low_s = 16.0
+t60_low_s = 17.3
 t60_high_s = 3.50
-loss_corner_hz = 1000
+loss_corner_hz = 600
 
 [[pickups]]
 name = "Bridge"
