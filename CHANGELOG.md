@@ -85,6 +85,13 @@ glibc 2.35 or newer).
   of the loop with twice the stages, fitted up to partial 80. The bass's high partials no longer pulse
   with the fundamental (-8.5 dB of modulation, Ample -10.6, the modal bank -9.9; it was -4.1). Tawny
   and Serotine's body resonances moved up 25 % to keep their brightness against Ample Bass P.
+- Every pluck clicked through the piezo (both models): the pluck sets the bent string at once,
+  and with it the whole static load on the saddle, a step the piezo turned into a bright tick
+  on every note ("harsh, like clipping" in the fingerstyle ballad). The load now comes in over
+  20 ms, as under a finger or pick; the >4 kHz energy of a pluck's first 5 ms fell 10 dB. In the
+  waveguide, each fret of a hammer-on, pull-off or slide also moved the loop's read point by up
+  to 16 samples at once (the dispersion filter's new delay); it now follows the filter's
+  32-sample coefficient ramp (10 dB less >4 kHz in a bass hammer-on through the piezo).
 - A chord whose keys arrive one by one inside the strum window plucked some strings two or three
   times at the same instant (the shape changing under the stroke): the old pluck and the new one
   both sounded, a dead stroke stacked three deep or a note from a loop of the wrong length on top
