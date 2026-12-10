@@ -154,6 +154,9 @@ struct Voice {
     /// Loop filter delays at partial 1: all of them, the bridge end's (loss, junction) and the
     /// fold's (dispersion), samples.
     filt_delay: f32,
+    /// The bridge-end delay the read point and the position map use: follows `bridge_delay` at
+    /// [`DELAY_COMP_SPEED`] on a sounding string.
+    bridge_comp: f32,
     bridge_delay: f32,
     /// The dispersion's delay the loop is tuned for now: it follows the filter's coefficient
     /// ramp to `fold_delay_target` over the same samples. Taken at once, a redesign (every fret
@@ -244,6 +247,7 @@ impl Voice {
             disp_design: DispersionDesign::NONE,
             disp_valid: false,
             filt_delay: 0.0,
+            bridge_comp: 0.0,
             bridge_delay: 0.0,
             fold_delay: 0.0,
             fold_delay_target: 0.0,
@@ -415,7 +419,9 @@ impl WaveguideBank {
             v.disp.set(dd.a, dd.stages, ramp);
             v.fold_ramp_left = ramp;
         }
-        v.loss.set(loss);
+        // A sounding string glides to the new loss (a damper, a fret); a quiet one takes it now.
+        let loss_ramp = if was_valid && v.level >= TAIL_MIN_MS { CHUNK as u32 } else { 0 };
+        v.loss.set_ramped(loss, loss_ramp);
         v.bridge_delay = (loss.phase_delay(w1) + bridge_delay) as f32;
         v.fold_delay_target = dd.phase_delay(w1) as f32;
         if v.fold_ramp_left == 0 {
@@ -500,6 +506,20 @@ pub(crate) struct Contact {
 /// pluck's apex: the contact itself plus the distance the wave runs while the string slips off
 /// (`speed * release`). A release of `t` seconds lowers the partials around `1 / (pi t)` Hz by
 /// 3 dB on every string. Kept inside the bent stretch `[lo, hi]`.
+/// Fastest the read point and the map of positions on the loop follow a change in the
+/// bridge-end filters' delay, cells per sample. A damper coming on (a released note, a palm
+/// mute) deepens the loss filter, whose delay at the low partials grows by up to
+/// [`LOSS_DELAY_MAX`](crate::filters::LOSS_DELAY_MAX). Followed at once, the read point and the
+/// pickups' cells jumped by that much within a few samples: a click that then ran round the loop
+/// (14 to 23 dB over a released bass note above 4 kHz). Followed slowly, the note drifts by
+/// under 35 cents for the few milliseconds it takes, while it dies.
+const DELAY_COMP_SPEED: f32 = 0.02;
+
+/// Fastest the loop's read point moves on a sounding string, cells per sample: a fret change
+/// becomes a glide of a few milliseconds (4 frets on a bass string: about 7 ms) instead of a
+/// Doppler chirp.
+const READ_SPEED: f32 = 0.5;
+
 /// Thumb (slap) contact time, ms at a medium hit.
 const THUMB_CONTACT_MS: f32 = 0.60;
 /// Pop contact time, ms at a medium hit.
@@ -1061,7 +1081,7 @@ impl StringBank for WaveguideBank {
         v.tail.loss = v.loss;
         v.tail.n_line = n_line;
         let fold = if v.fold == 0 { fold_index(n_line) } else { v.fold };
-        v.tail.map = LoopMap::new(n_line, v.bridge_delay, v.fold_delay, fold);
+        v.tail.map = LoopMap::new(n_line, v.bridge_comp, v.fold_delay, fold);
         v.tail.fold = fold;
         v.fold = 0;
         v.tail.tap_frac = self.tap_frac[s];
@@ -1177,7 +1197,7 @@ impl StringBank for WaveguideBank {
                     any_tail |= v.tail.left > 0;
                     let n_line = v.n_line.max(MIN_LOOP);
                     let fold = if v.fold == 0 { fold_index(n_line) } else { v.fold };
-                    let map = LoopMap::new(n_line, v.bridge_delay, v.fold_delay, fold);
+                    let map = LoopMap::new(n_line, v.bridge_comp, v.fold_delay, fold);
                     for (k, nv) in v.noise.iter().enumerate() {
                         let (r, l) = map.cells_of(nv.fraction);
                         noise_cells[s][k] =
@@ -1245,7 +1265,24 @@ impl StringBank for WaveguideBank {
                     v.fold_ramp_left -= 1;
                     v.filt_delay = v.bridge_delay + v.fold_delay;
                 }
-                let n_line = (fs / f1 - v.filt_delay).clamp(MIN_LOOP, max_loop);
+                let sounding = v.level >= TAIL_MIN_MS && v.n_line > 0.0;
+                v.bridge_comp = if sounding {
+                    let d = v.bridge_delay - v.bridge_comp;
+                    v.bridge_comp + d.clamp(-DELAY_COMP_SPEED, DELAY_COMP_SPEED)
+                } else {
+                    v.bridge_delay
+                };
+                let target = (fs / f1 - v.bridge_comp - v.fold_delay).clamp(MIN_LOOP, max_loop);
+                // The read point moves at most READ_SPEED cells per sample on a sounding string.
+                // A fret change (a hammer-on, a tap, each fret of a slide) used to move it by
+                // tens to hundreds of cells within a millisecond or two, in one sample on a
+                // fretted slide: the wave reaching the bridge was squeezed like a Doppler shift,
+                // a bright chirp on every new note (the modal bank only retunes its modes).
+                let n_line = if !sounding {
+                    target
+                } else {
+                    v.n_line + (target - v.n_line).clamp(-READ_SPEED, READ_SPEED)
+                };
                 v.n_line = n_line;
                 let x = v.line.read(n_line);
                 energy[s] += x * x;
@@ -1290,8 +1327,8 @@ impl StringBank for WaveguideBank {
                     k -= 1;
                 }
                 v.fold = end;
-                let map = LoopMap::new(v.n_line, v.bridge_delay, v.fold_delay, v.fold);
-                let period = v.n_line + v.filt_delay;
+                let map = LoopMap::new(v.n_line, v.bridge_comp, v.fold_delay, v.fold);
+                let period = v.n_line + v.bridge_comp + v.fold_delay;
                 if v.palm_alpha < 1.0 || v.palm_damper.active {
                     let d = &mut v.palm_damper;
                     junction(&mut v.line, &map, v.palm_frac, v.palm_alpha, d, leak, period);
