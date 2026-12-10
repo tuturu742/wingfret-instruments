@@ -107,6 +107,13 @@ glibc 2.35 or newer).
   both sounded, a dead stroke stacked three deep or a note from a loop of the wrong length on top
   of the right one. Now the last pluck of a string at one instant replaces the others. A strummed
   bass chord was up to 2 dB louder, with a harder attack, than its notes played alone.
+- The Vesper was measured 12 to 16 dB darker than Ample Metal R, but Metal R is played with a
+  pick: picked, the Vesper is within -2 to +6 dB of it in every band. Metal R's middle partials
+  (150 Hz to 1.2 kHz) die about a quarter sooner than Bass P's and the Tawny's; the Vesper now
+  follows it (loss corner 600 Hz, low partials 8% longer), within 0.6 s per band up to 2.4 kHz.
+  Ample Bass J was also captured: its DI is 7 to 13 dB darker than Bass P above 640 Hz and
+  exposes no pickup selection, so the Tawny stays tuned to Bass P (within 1.5 dB, 160 Hz to
+  5 kHz; per-partial decay within about 1 s).
 - Every released note clicked in the waveguide: the damper deepens the loss filter, whose delay
   grows by up to 9 samples, and the loop's read point and the pickups' cells followed it within a
   few samples. The click ran round the loop, 14 to 23 dB over the ringing highs above 4 kHz: the
