@@ -80,3 +80,8 @@ glibc 2.35 or newer).
 - A string that turned into NaN could silence the main output.
 - MPE notes started without the master channel's bend.
 - egui's bundled fonts (not GPL-compatible) replaced by GNU FreeFont.
+- A chord whose keys arrive one by one inside the strum window plucked some strings two or three
+  times at the same instant (the shape changing under the stroke): the old pluck and the new one
+  both sounded, a dead stroke stacked three deep or a note from a loop of the wrong length on top
+  of the right one. Now the last pluck of a string at one instant replaces the others. A strummed
+  bass chord was up to 2 dB louder, with a harder attack, than its notes played alone.

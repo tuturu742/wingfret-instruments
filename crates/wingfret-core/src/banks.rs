@@ -134,6 +134,9 @@ impl StringBank for Banks {
     fn retake(&mut self, s: usize, fade_ms: f32) {
         active!(self.retake(s, fade_ms));
     }
+    fn restart(&mut self, s: usize) {
+        active!(self.restart(s));
+    }
     fn inject(&mut self, s: usize, burst: &NoiseBurst) {
         active!(self.inject(s, burst));
     }

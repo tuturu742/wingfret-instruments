@@ -802,6 +802,22 @@ impl Engine {
     }
 
     fn pluck(&mut self, s: usize, position: f32, velocity: f32, kind: PluckKind) {
+        // A chord still forming in the strum window (keys pressed one by one) plucks a string
+        // again, for the same instant, when a new key changes its fret: the last pluck replaces
+        // the first, which never sounds. (Both used to sound: three dead strokes on one string,
+        // a note on top of one from a loop of another length.)
+        let logged = self.pluck_count.min(PLUCK_LOG);
+        let earlier = (self.pluck_count - logged..self.pluck_count)
+            .rev()
+            .take_while(|&i| self.pluck_log[i % PLUCK_LOG].0 == self.clock)
+            .find(|&i| self.pluck_log[i % PLUCK_LOG].1 == s as u8);
+        if let Some(i) = earlier {
+            self.bank.restart(s);
+            for j in i..self.pluck_count - 1 {
+                self.pluck_log[j % PLUCK_LOG] = self.pluck_log[(j + 1) % PLUCK_LOG];
+            }
+            self.pluck_count -= 1;
+        }
         self.pluck_log[self.pluck_count % PLUCK_LOG] =
             (self.clock, s as u8, kind == PluckKind::Muted);
         self.pluck_count += 1;

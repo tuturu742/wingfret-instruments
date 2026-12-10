@@ -68,7 +68,7 @@ fn open_strum_with(inst: &InstrumentDef, mix: f32, vel: f32, kind: BankKind) -> 
     x
 }
 
-/// A C chord through the strummer with guitar shapes (low strings repeated).
+/// A C chord through the strummer with guitar shapes, its keys pressed one by one.
 fn strummed(inst: &InstrumentDef, mix: f32) -> f64 {
     let mut e = Engine::new(inst.clone(), FS);
     let mut st = settings(inst, mix, BankKind::Waveguide);
