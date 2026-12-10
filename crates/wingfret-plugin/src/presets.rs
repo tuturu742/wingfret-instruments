@@ -35,6 +35,10 @@ pub const FACTORY: &[&str] = &[
     include_str!("../../../presets/tawny-slap-bright.toml"),
     include_str!("../../../presets/vesper-fretless.toml"),
     include_str!("../../../presets/vesper-driven.toml"),
+    include_str!("../../../presets/swift-in-between-di.toml"),
+    include_str!("../../../presets/rook-neck-warm-di.toml"),
+    include_str!("../../../presets/linnet-twang-di.toml"),
+    include_str!("../../../presets/serotine-fingerstyle-di.toml"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

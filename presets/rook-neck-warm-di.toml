@@ -1,0 +1,6 @@
+# The neck humbucker: thick and warm, for leads into a driven amp. DI.
+name = "Rook Neck Warm DI"
+entry = "guitars"
+instrument = "Rook"
+[values]
+pickup = "neck"

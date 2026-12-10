@@ -14,7 +14,9 @@ fn load(name: &str) -> InstrumentDef {
 #[test]
 fn every_instrument_plays_at_the_di_level() {
     let mut wrong = Vec::new();
-    for name in ["wren", "kestrel", "noctule", "tawny", "vesper"] {
+    for name in
+        ["wren", "kestrel", "noctule", "tawny", "vesper", "swift", "rook", "linnet", "serotine"]
+    {
         let inst = load(name);
         let mut st = EngineSettings::default();
         // Keyswitches out of the way of the low strings (Kestrel, Noctule and the basses).

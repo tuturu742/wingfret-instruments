@@ -1,0 +1,108 @@
+# Swift: 6-string guitar, three single coils.
+# 25.5" scale, 10-46 strings, standard tuning. Slanted bridge, middle and neck single coils: glassy
+# cleans, and the in-between selector positions (bridge+middle, middle+neck) for the hollow "quack".
+# Outline: borrows the Wren body and headstock until its own are drawn.
+schema_version = 1
+name = "Swift"
+kind = "guitar"
+body = "wren"
+headstock = "wren"
+fret_count = 22
+action_mm = 1.8
+
+[[strings]]
+note = 64
+scale_length_m = 0.648
+gauge_in = 0.010
+tension_n = 72
+inharmonicity = 4.0e-5
+t60_low_s = 8.0
+t60_high_s = 3.00
+loss_corner_hz = 1200
+
+[[strings]]
+note = 59
+scale_length_m = 0.648
+gauge_in = 0.013
+tension_n = 68
+inharmonicity = 6.0e-5
+t60_low_s = 9.6
+t60_high_s = 3.00
+loss_corner_hz = 1200
+
+[[strings]]
+note = 55
+scale_length_m = 0.648
+gauge_in = 0.017
+tension_n = 74
+inharmonicity = 1.2e-4
+t60_low_s = 11.2
+t60_high_s = 3.00
+loss_corner_hz = 1200
+
+[[strings]]
+note = 50
+scale_length_m = 0.648
+gauge_in = 0.026
+tension_n = 82
+wound = true
+inharmonicity = 4.0e-5
+t60_low_s = 12.8
+t60_high_s = 3.00
+loss_corner_hz = 1200
+
+[[strings]]
+note = 45
+scale_length_m = 0.648
+gauge_in = 0.036
+tension_n = 87
+wound = true
+inharmonicity = 5.0e-5
+t60_low_s = 14.4
+t60_high_s = 3.00
+loss_corner_hz = 1200
+
+[[strings]]
+note = 40
+scale_length_m = 0.648
+gauge_in = 0.046
+tension_n = 78
+wound = true
+inharmonicity = 6.0e-5
+t60_low_s = 16.0
+t60_high_s = 3.00
+loss_corner_hz = 1200
+
+[[pickups]]
+name = "Bridge"
+kind = "single_coil"
+treble_m = 0.041
+bass_m = 0.051
+aperture_m = 0.006
+resonance_hz = 3600
+resonance_q = 1.9
+output = 3.20
+
+[[pickups]]
+name = "Middle"
+kind = "single_coil"
+treble_m = 0.097
+bass_m = 0.099
+aperture_m = 0.006
+resonance_hz = 3400
+resonance_q = 1.8
+output = 2.37
+
+[[pickups]]
+name = "Neck"
+kind = "single_coil"
+treble_m = 0.159
+bass_m = 0.161
+aperture_m = 0.006
+resonance_hz = 3375
+resonance_q = 1.8
+output = 2.25
+
+[bridge]
+# Piezo level relative to the common gain, so it plays about as loud as the magnetic pickups.
+piezo_trim_db = 4.2

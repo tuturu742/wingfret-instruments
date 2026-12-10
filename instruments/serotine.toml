@@ -1,0 +1,78 @@
+# Serotine: 4-string bass, one split-coil pickup.
+# 34" scale, 45-105 roundwounds, standard tuning E1 A1 D2 G2. The split coil sits about a fifth of
+# the way up the string: a round, punchy, mid-forward note. The model draws one coil on a line from
+# the D/G half to the E/A half.
+# Outline: borrows the Tawny body and headstock until its own are drawn.
+schema_version = 1
+name = "Serotine"
+kind = "bass"
+body = "tawny"
+headstock = "tawny"
+fret_count = 20
+action_mm = 2.4
+
+[[strings]]
+note = 43
+scale_length_m = 0.8640
+gauge_in = 0.045
+tension_n = 178
+wound = true
+inharmonicity = 1.0e-04
+t60_low_s = 9.0
+t60_high_s = 4.00
+loss_corner_hz = 1000
+
+[[strings]]
+note = 38
+scale_length_m = 0.8640
+gauge_in = 0.065
+tension_n = 196
+wound = true
+inharmonicity = 1.4e-04
+t60_low_s = 11.0
+t60_high_s = 4.00
+loss_corner_hz = 1000
+
+[[strings]]
+note = 33
+scale_length_m = 0.8640
+gauge_in = 0.085
+tension_n = 200
+wound = true
+inharmonicity = 1.8e-04
+t60_low_s = 13.0
+t60_high_s = 4.00
+loss_corner_hz = 1000
+
+[[strings]]
+note = 28
+scale_length_m = 0.8640
+gauge_in = 0.105
+tension_n = 178
+wound = true
+inharmonicity = 2.4e-04
+t60_low_s = 15.0
+t60_high_s = 4.00
+loss_corner_hz = 1000
+
+[[pickups]]
+name = "Split Coil"
+kind = "single_coil"
+treble_m = 0.125
+bass_m = 0.15
+aperture_m = 0.012
+resonance_hz = 1400
+resonance_q = 0.8
+output = 3.69
+
+[bridge]
+# Piezo level relative to the common gain, so it plays about as loud as the magnetic pickups.
+piezo_trim_db = 14.7
+admittance = 0.004
+modes = [
+  { hz = 70.0, q = 20.0, weight = 0.8 },
+  { hz = 140.0, q = 25.0, weight = 1.0 },
+  { hz = 260.0, q = 30.0, weight = 0.7 },
+  { hz = 480.0, q = 30.0, weight = 0.5 },
+  { hz = 900.0, q = 25.0, weight = 0.35 },
+]

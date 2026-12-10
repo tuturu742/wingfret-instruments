@@ -14,8 +14,8 @@ Two plugins from one library, sharing one engine and the same parameters:
 
 | Plugin | Instruments | Defaults |
 |---|---|---|
-| **Wingfret Guitars** | **Wren** (6-string), **Kestrel** (7), **Noctule** (9, multiscale) | pick, bridge pickup, keyswitches from 24 |
-| **Wingfret Bass** | **Tawny** (4-string bass), **Vesper** (5-string, low B) | fingers, both pickups, keyswitches from 0 |
+| **Wingfret Guitars** | **Wren** (6-string), **Kestrel** (7), **Noctule** (9, multiscale), **Swift** (three single coils), **Rook** (24.75", two humbuckers), **Linnet** (bridge and neck single coils) | pick, bridge pickup, keyswitches from 24 |
+| **Wingfret Bass** | **Tawny** (4-string bass), **Vesper** (5-string, low B), **Serotine** (4-string, split-coil pickup) | fingers, both pickups, keyswitches from 0 |
 
 The "Instrument" parameter switches instrument within a plugin without losing settings.
 
