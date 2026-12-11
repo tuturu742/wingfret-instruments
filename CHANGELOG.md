@@ -111,6 +111,9 @@ glibc 2.35 or newer).
   both sounded, a dead stroke stacked three deep or a note from a loop of the wrong length on top
   of the right one. Now the last pluck of a string at one instant replaces the others. A strummed
   bass chord was up to 2 dB louder, with a harder attack, than its notes played alone.
+- The Linnet's bridge pickup was 4 to 11 dB brighter than Ample Guitar TC's bridge DI from 2.5 to
+  10 kHz, most of it in the attack. Its resonance is now 2.8 kHz, Q 1.8 (was 3.9 kHz, Q 2.3):
+  within 2.5 dB from 320 Hz to 10 kHz.
 - The Kestrel's bridge humbucker was 7 to 8 dB brighter from 1.25 to 5 kHz than Ample Metal
   Eclipse's DI, a guitar with active pickups. Its resonance is now broad and low (1.8 kHz, Q 0.6),
   within about 2 dB from 160 Hz to 5 kHz; output and piezo trim raised 2.9 and 1.9 dB to keep the DI

@@ -79,8 +79,9 @@ kind = "single_coil"
 treble_m = 0.034
 bass_m = 0.05
 aperture_m = 0.006
-resonance_hz = 3900
-resonance_q = 2.3
+# Matched to Ample Guitar TC's bridge DI.
+resonance_hz = 2800
+resonance_q = 1.8
 output = 2.85
 
 [[pickups]]
