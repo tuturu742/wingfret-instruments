@@ -18,7 +18,9 @@
 //! that are silent are skipped.
 
 use crate::bank::{
-    BankOutput, Damping, Excitation, Glide, NoiseBurst, Stop, StringBank, Taps, Termination,
+    BankOutput, Damping, Excitation, Glide, HEAVY_CORNER_SCALE, HEAVY_GAUGE_SCALE,
+    HEAVY_INHARMONICITY_SCALE, HEAVY_T60_LOW_SCALE, NoiseBurst, Stop, StringBank, Taps,
+    Termination,
 };
 use crate::bridge::Preload;
 use crate::filters::LossCoefs;
@@ -59,6 +61,22 @@ struct StringParams {
     intonation_cents: f32,
     /// String diameter, metres.
     gauge_m: f32,
+}
+
+impl StringParams {
+    /// These strings, or a heavier set of them.
+    fn strings(self, heavy: bool) -> Self {
+        if !heavy {
+            return self;
+        }
+        Self {
+            b_open: self.b_open * HEAVY_INHARMONICITY_SCALE,
+            t60_low: self.t60_low * HEAVY_T60_LOW_SCALE,
+            loss_corner_hz: self.loss_corner_hz * HEAVY_CORNER_SCALE,
+            gauge_m: self.gauge_m * HEAVY_GAUGE_SCALE,
+            ..self
+        }
+    }
 }
 
 /// Mode states and poles, structure of arrays.
@@ -265,6 +283,9 @@ pub struct ModalBank {
     capo: f32,
     n: usize,
     params: [StringParams; MAX_STRINGS],
+    /// The instrument's own strings; `params` are these or a heavier set.
+    base: [StringParams; MAX_STRINGS],
+    heavy: bool,
     open_hz: [f32; MAX_STRINGS],
     voices: Vec<Voice>,
     tap_frac: [[f32; MAX_TAPS]; MAX_STRINGS],
@@ -292,6 +313,8 @@ impl ModalBank {
             capo: 0.0,
             n: 0,
             params: [StringParams::default(); MAX_STRINGS],
+            base: [StringParams::default(); MAX_STRINGS],
+            heavy: false,
             open_hz: [0.0; MAX_STRINGS],
             voices: Vec::new(),
             tap_frac: [[0.0; MAX_TAPS]; MAX_STRINGS],
@@ -456,7 +479,7 @@ impl StringBank for ModalBank {
     fn set_instrument(&mut self, inst: &InstrumentDef) {
         self.n = inst.strings.len().min(MAX_STRINGS).min(self.voices.len());
         for (s, d) in inst.strings.iter().take(self.n).enumerate() {
-            self.params[s] = StringParams {
+            self.base[s] = StringParams {
                 open_note: d.note,
                 scale_m: d.scale_length_m,
                 b_open: d.inharmonicity,
@@ -466,6 +489,7 @@ impl StringBank for ModalBank {
                 intonation_cents: d.intonation_cents,
                 gauge_m: d.gauge_in * 0.0254,
             };
+            self.params[s] = self.base[s].strings(self.heavy);
         }
         self.action_mm = inst.action_mm;
         // Wave impedance T / c with c = 2 L f, relative to the mean (as the waveguide's bridge).
@@ -669,6 +693,17 @@ impl StringBank for ModalBank {
         v.dirty = true;
         self.pending = true;
         self.silent = false;
+    }
+
+    fn set_heavy_strings(&mut self, heavy: bool) {
+        if heavy == self.heavy {
+            return;
+        }
+        self.heavy = heavy;
+        for s in 0..self.n {
+            self.params[s] = self.base[s].strings(heavy);
+            self.voices[s].dirty = true;
+        }
     }
 
     fn set_fret_buzz(&mut self, amount: f32) {

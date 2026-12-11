@@ -343,7 +343,7 @@ impl NiceEguiApp for Editor {
                         slider(ui, &setter, n, "Bridge level", &p.pu_bridge_level);
                         slider(ui, &setter, n, "Middle level", &p.pu_middle_level);
                         slider(ui, &setter, n, "Neck level", &p.pu_neck_level);
-                        skip(ui, n);
+                        choice(ui, &setter, n, "Strings", &p.string_set);
                         slider(ui, &setter, n, "Bridge shift", &p.pu_bridge_shift);
                         slider(ui, &setter, n, "Middle shift", &p.pu_middle_shift);
                         slider(ui, &setter, n, "Neck shift", &p.pu_neck_shift);

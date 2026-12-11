@@ -28,6 +28,10 @@ glibc 2.35 or newer).
   (0.2 to 0.6 ms for a pick, 0.9 ms for a finger, rounding the pluck in both string models), and the
   pickups' resonances are those of pickups loaded by a cable (2 to 3.4 kHz on the guitars, about
   1.5 kHz on the Tawny). The Vesper is darker than an active bass.
+- Strings switch, Standard or Heavy, for every instrument and both string models. Heavy follows
+  Ample Metal R against Bass P: the middle partials (150 Hz to 1.2 kHz) die about a quarter sooner,
+  the lowest ones not; strings a little stiffer (inharmonicity x1.3) and thicker under the pick
+  (gauge x1.15). A heavy Tawny matches Metal R's decay within 0.7 s per band up to 2.4 kHz.
 - Magnetic pickups (single coils and humbuckers, selector), an under-saddle piezo with its own output
   and a Piezo Mix, fret buzz, finger noise and string squeak.
 - Every instrument plays at the same DI level.

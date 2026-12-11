@@ -67,6 +67,7 @@ pub struct Values {
     pub pick_hardness: Option<f32>,
     pub plucking: Option<String>,
     pub fretless: Option<bool>,
+    pub strings: Option<String>,
     pub piezo_mix: Option<f32>,
     pub noise: Option<f32>,
     pub fret_buzz: Option<f32>,
@@ -153,6 +154,7 @@ impl Preset {
         float(setter, &p.pick_hardness, v.pick_hardness);
         choice(setter, &p.plucking, &v.plucking);
         set(setter, &p.fretless, v.fretless.unwrap_or(false));
+        choice(setter, &p.string_set, &v.strings);
         float(setter, &p.piezo_mix, v.piezo_mix);
         float(setter, &p.noise, v.noise);
         float(setter, &p.fret_buzz, v.fret_buzz);
