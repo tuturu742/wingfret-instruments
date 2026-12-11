@@ -81,7 +81,7 @@ bass_m = 0.051
 aperture_m = 0.006
 resonance_hz = 3600
 resonance_q = 1.9
-output = 2.82
+output = 2.27
 
 [[pickups]]
 name = "Middle"
@@ -91,7 +91,7 @@ bass_m = 0.099
 aperture_m = 0.006
 resonance_hz = 3400
 resonance_q = 1.8
-output = 2.09
+output = 1.68
 
 [[pickups]]
 name = "Neck"
@@ -101,8 +101,8 @@ bass_m = 0.161
 aperture_m = 0.006
 resonance_hz = 3375
 resonance_q = 1.8
-output = 1.98
+output = 1.59
 
 [bridge]
 # Piezo level relative to the common gain, so it plays about as loud as the magnetic pickups.
-piezo_trim_db = 3.1
+piezo_trim_db = 2.1

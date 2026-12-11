@@ -172,7 +172,7 @@ impl Default for EngineSettings {
             output: OutputSettings::default(),
             reference_hz: 440.0,
             capo: 0.0,
-            pick_position_m: 0.11,
+            pick_position_m: 0.09,
             pick_hardness: 0.7,
             release_mute: 0.85,
             idle_mute: true,

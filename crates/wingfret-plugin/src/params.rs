@@ -237,7 +237,7 @@ impl EntryDefaults {
         instruments: &["Wren", "Kestrel", "Noctule", "Swift", "Rook", "Linnet"],
         keyswitch_base: 24,
         plucking: PluckingParam::Pick,
-        pick_position_mm: 110.0,
+        pick_position_mm: 90.0,
         pickup: SelectorParam::Bridge,
         voicing: AmpVoicingParam::Crunch,
         cab: CabParam::Closed4x12,
