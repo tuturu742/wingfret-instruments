@@ -57,6 +57,8 @@ struct StringParams {
     t60_high: f32,
     loss_corner_hz: f32,
     intonation_cents: f32,
+    /// String diameter, metres.
+    gauge_m: f32,
 }
 
 /// Mode states and poles, structure of arrays.
@@ -462,6 +464,7 @@ impl StringBank for ModalBank {
                 t60_high: d.t60_high_s,
                 loss_corner_hz: d.loss_corner_hz,
                 intonation_cents: d.intonation_cents,
+                gauge_m: d.gauge_in * 0.0254,
             };
         }
         self.action_mm = inst.action_mm;
@@ -538,7 +541,7 @@ impl StringBank for ModalBank {
         // Poles (and the mode count) for the pitch the note starts at.
         self.update(s);
         let len = self.vibrating_length_m(s);
-        let c = contact(e);
+        let c = contact(e, self.params[s].gauge_m);
         let u0 = (e.position_m / len).clamp(0.02, 0.98);
         let w = strike_width(&c, self.wave_speed_mps(s), len);
         let h = pluck_rounding(&c, self.wave_speed_mps(s), len, u0, 0.0, 1.0);
@@ -931,7 +934,8 @@ mod tests {
         let apex = m.at(&phi);
         shapes(0.625, MAX_MODES, &mut phi);
         let mid = m.at(&phi);
-        assert!((apex - 2.5).abs() < 0.1, "apex {apex}");
+        // The pick's release rounds the apex a little (more on this thick string).
+        assert!((apex - 2.5).abs() < 0.15, "apex {apex}");
         assert!((mid - 2.5 * 0.5).abs() < 0.05, "half way to the nut {mid}");
     }
 

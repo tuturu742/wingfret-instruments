@@ -82,7 +82,7 @@ coil_spacing_m = 0.018
 aperture_m = 0.009
 resonance_hz = 2300
 resonance_q = 1.5
-output = 1.72
+output = 1.41
 
 [[pickups]]
 name = "Neck"
@@ -93,8 +93,8 @@ coil_spacing_m = 0.018
 aperture_m = 0.009
 resonance_hz = 2600
 resonance_q = 1.5
-output = 1.24
+output = 1.02
 
 [bridge]
 # Piezo level relative to the common gain, so it plays about as loud as the magnetic pickups.
-piezo_trim_db = 4.6
+piezo_trim_db = 2.9
