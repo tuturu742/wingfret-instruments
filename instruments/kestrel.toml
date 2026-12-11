@@ -89,9 +89,10 @@ treble_m = 0.04
 bass_m = 0.05
 coil_spacing_m = 0.018
 aperture_m = 0.009
-resonance_hz = 2250
-resonance_q = 1.5
-output = 1.37
+# Broad and low like an active humbucker's: matched to Ample Metal Eclipse's DI (bridge).
+resonance_hz = 1800
+resonance_q = 0.6
+output = 1.91
 
 [[pickups]]
 name = "Neck"
@@ -106,4 +107,4 @@ output = 1.64
 
 [bridge]
 # Piezo level relative to the common gain, so it plays about as loud as the magnetic pickups.
-piezo_trim_db = 3.6
+piezo_trim_db = 5.5

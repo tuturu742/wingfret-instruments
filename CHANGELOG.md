@@ -107,6 +107,10 @@ glibc 2.35 or newer).
   both sounded, a dead stroke stacked three deep or a note from a loop of the wrong length on top
   of the right one. Now the last pluck of a string at one instant replaces the others. A strummed
   bass chord was up to 2 dB louder, with a harder attack, than its notes played alone.
+- The Kestrel's bridge humbucker was 7 to 8 dB brighter from 1.25 to 5 kHz than Ample Metal
+  Eclipse's DI, a guitar with active pickups. Its resonance is now broad and low (1.8 kHz, Q 0.6),
+  within about 2 dB from 160 Hz to 5 kHz; output and piezo trim raised 2.9 and 1.9 dB to keep the DI
+  level. Ample Metal Hellrazer (v4, one pickup) already matches the Noctule's bridge within 3 dB.
 - A pick held every string for the same time, so the guitars were 4 to 14 dB dark from 1.25 to
   5 kHz against Ample's picked DIs (Guitar SC, TC, LP, VC; every pickup), while the picked Vesper
   was already 3 to 6 dB bright against Metal R. The pick now holds a string longer the thicker it
