@@ -107,6 +107,12 @@ glibc 2.35 or newer).
   both sounded, a dead stroke stacked three deep or a note from a loop of the wrong length on top
   of the right one. Now the last pluck of a string at one instant replaces the others. A strummed
   bass chord was up to 2 dB louder, with a harder attack, than its notes played alone.
+- A pick held every string for the same time, so the guitars were 4 to 14 dB dark from 1.25 to
+  5 kHz against Ample's picked DIs (Guitar SC, TC, LP, VC; every pickup), while the picked Vesper
+  was already 3 to 6 dB bright against Metal R. The pick now holds a string longer the thicker it
+  is (0.30 ms per mm of diameter, less 0.08 ms; Pick Hardness adds up to 0.4 ms as before). Bridge
+  pickups are within about 2.5 dB from 640 Hz to 5 kHz; neck pickups gained 4 to 9 dB there (3 to
+  6 dB short still). Guitar outputs and piezo trims are lowered 0.9 to 1.9 dB to keep the DI level.
 - The Wren's low partials died about a quarter too soon against Ample Guitar VC's bridge and neck
   DI takes (0 to 600 Hz: 13.4 / 10.7 / 8.3 s against 15.4-17.9 / 11.4-14.9 / 9.2-10.0 s). Its
   low-partial decay is 25 % longer (16.5 / 12.8 / 9.1 s); the upper partials are unchanged.

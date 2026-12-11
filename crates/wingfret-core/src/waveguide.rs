@@ -114,6 +114,8 @@ struct StringParams {
     loss_corner_hz: f32,
     intonation_cents: f32,
     max_stages: usize,
+    /// String diameter, metres.
+    gauge_m: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -571,12 +573,24 @@ fn smooth_ramp(t: f32, h: f32) -> f32 {
     }
 }
 
-pub(crate) fn contact(e: &Excitation) -> Contact {
+/// A pick holds a string longer the thicker it is: the tip has to push it further before it slips
+/// off. Measured against Ample's picked DIs (Guitar SC, TC, LP, VC and Metal R), one release time
+/// for every gauge left the guitars 4 to 14 dB dark from 1.25 to 5 kHz while the picked bass was
+/// already 3 to 6 dB bright: ms per mm of string diameter, and an offset (ms).
+const PICK_RELEASE_PER_MM_MS: f32 = 0.30;
+const PICK_RELEASE_OFFSET_MS: f32 = -0.08;
+
+/// How an excitation meets a string of diameter `gauge_m`.
+pub(crate) fn contact(e: &Excitation, gauge_m: f32) -> Contact {
     let vel = e.velocity.clamp(0.0, 1.0);
     let release_s = 1.0e-3
         * match e.kind {
-            // A hard pick lets go at once, a soft one bends and drags.
-            ExcitationKind::Pick { stiffness } => 0.20 + 0.40 * (1.0 - stiffness.clamp(0.0, 1.0)),
+            // A hard pick lets go at once, a soft one bends and drags; a thick string takes
+            // longer to slip off the tip.
+            ExcitationKind::Pick { stiffness } => (PICK_RELEASE_OFFSET_MS
+                + PICK_RELEASE_PER_MM_MS * gauge_m * 1000.0
+                + 0.40 * (1.0 - stiffness.clamp(0.0, 1.0)))
+            .max(0.0),
             ExcitationKind::Finger => 0.90,
             // A fingertip hammering onto the string: flesh, softer than a pick.
             ExcitationKind::Tap | ExcitationKind::Hammer => 0.50,
@@ -806,6 +820,7 @@ impl StringBank for WaveguideBank {
                 loss_corner_hz: d.loss_corner_hz,
                 intonation_cents: d.intonation_cents,
                 max_stages: stages,
+                gauge_m: d.gauge_in * 0.0254,
             };
         }
         self.action_mm = inst.action_mm;
@@ -894,7 +909,7 @@ impl StringBank for WaveguideBank {
         }
         let n_line = self.current_n_line(s);
         let len = self.vibrating_length_m(s);
-        let c = contact(e);
+        let c = contact(e, self.params[s].gauge_m);
         // A quiet string takes the fold of its new loop at once (nothing has crossed it).
         let v = &mut self.voices[s];
         if v.fold == 0 || v.level < TAIL_MIN_MS {
