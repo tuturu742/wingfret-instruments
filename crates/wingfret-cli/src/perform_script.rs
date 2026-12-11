@@ -8,6 +8,7 @@
 //! pickup = "neck"            # bridge | bridge_middle | middle | middle_neck | neck
 //! plucking = "fingers"       # pick | fingers
 //! fretless = true
+//! strings = "heavy"          # standard (default) | heavy
 //! string_model = "modal"     # waveguide (default) | modal
 //! piezo_mix = 1.0
 //! # Basses start from the Bass entry's defaults: fingers at 140 mm, both pickups, keyswitch
@@ -79,6 +80,7 @@ struct RawSettings {
     idle_mute: Option<bool>,
     plucking: Option<String>,
     fretless: Option<bool>,
+    strings: Option<String>,
     string_model: Option<String>,
     piezo_mix: Option<f32>,
     /// off | clean | crunch | high_gain | bass
@@ -235,6 +237,18 @@ pub fn load(path: &Path) -> Result<PlayScript, PlayError> {
     }
     if let Some(f) = raw.settings.fretless {
         settings.fretless = f;
+    }
+    if let Some(s) = &raw.settings.strings {
+        settings.heavy_strings = match s.as_str() {
+            "standard" => false,
+            "heavy" => true,
+            o => {
+                return Err(PlayError::Event {
+                    index: 0,
+                    msg: format!("unknown strings {o} (standard | heavy)"),
+                });
+            }
+        };
     }
     if let Some(m) = &raw.settings.string_model {
         settings.string_model = string_model(m)?;

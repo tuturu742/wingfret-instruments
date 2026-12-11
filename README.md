@@ -66,6 +66,10 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
   the thumb and pops the upper half; *Pop* pops every note. Both strike the string over the end of the neck
   and let it bounce off the frets. "Fretless" (or an instrument with no frets) stops the string with the
   fingertip: softer highs, and slides glide instead of stepping.
+- **Strings:** "Standard" or "Heavy" (Sound tab), in both string models. Heavy is a thicker set tuned
+  to the same notes, as on metal instruments: a little stiffer, held a moment longer by the pick, and
+  the partials from about 150 Hz to 1.2 kHz die a quarter sooner, a drier, tighter note. The lowest
+  partials ring as long as before.
 - **Harmonics:** play the pitch you want to hear. Natural harmonics (12th, 7th, 5th fret...) when an open
   string has one, otherwise an artificial harmonic: fretted an octave lower, touched 12 frets higher.
 - **Ghost notes:** notes softer than "Ghost Notes Below Velocity" (8 %) are picked and muted at once.

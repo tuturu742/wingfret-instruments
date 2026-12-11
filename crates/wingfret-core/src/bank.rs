@@ -222,6 +222,19 @@ impl BankOutput {
     }
 }
 
+/// Heavier strings, as measured on metal instruments (Ample Metal Eclipse, Hellrazer and Metal R
+/// against Guitar VC, SC, TC, LP and Bass P): the partials from about 150 Hz to 1.2 kHz die about
+/// a quarter sooner, the lowest and the highest ones alike. The loss corner moves down by this
+/// factor ...
+pub const HEAVY_CORNER_SCALE: f32 = 0.6;
+/// ... and the low partials' decay lengthens by this one, to keep the lowest partials as they were.
+pub const HEAVY_T60_LOW_SCALE: f32 = 1.08;
+/// A thicker string tuned to the same pitch is stiffer (inharmonicity grows with the square of
+/// the gauge).
+pub const HEAVY_INHARMONICITY_SCALE: f32 = 1.3;
+/// Gauge of the heavier set (about two sizes up): a pick holds it a little longer.
+pub const HEAVY_GAUGE_SCALE: f32 = 1.15;
+
 /// A bank of strings sharing one bridge. Control calls take effect at the next processed sample;
 /// callers split blocks at event times for sample accuracy.
 pub trait StringBank {
@@ -258,6 +271,9 @@ pub trait StringBank {
     fn inject(&mut self, s: usize, burst: &NoiseBurst);
     /// How easily strings hit the next fret (0 = only very hard playing, 1 = a lot of buzz).
     fn set_fret_buzz(&mut self, amount: f32);
+    /// Heavier strings than the instrument's own (see [`HEAVY_CORNER_SCALE`]). Real-time safe;
+    /// sounding notes glide to the new strings.
+    fn set_heavy_strings(&mut self, heavy: bool);
     /// Constant damping on a string (user setting, 0..1), combined with the other damping.
     fn set_base_damping(&mut self, s: usize, amount: f32);
     /// Current transverse wave speed of string `s` (m/s): twice the vibrating length times the

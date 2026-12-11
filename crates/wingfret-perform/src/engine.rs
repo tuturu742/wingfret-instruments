@@ -152,6 +152,8 @@ pub struct EngineSettings {
     pub plucking: Plucking,
     /// Fretless neck: the fingertip stops the string anywhere and slides glide.
     pub fretless: bool,
+    /// A heavier set of strings than the instrument's own (both string models).
+    pub heavy_strings: bool,
     /// Piezo pickup share of the main output (0 = magnetic only, 1 = piezo only).
     pub piezo_mix: f32,
     /// Lookahead for DAW playback (0 = live): notes are delayed by this much, so strums can be
@@ -187,6 +189,7 @@ impl Default for EngineSettings {
             lookahead_ms: 0.0,
             plucking: Plucking::Pick,
             fretless: false,
+            heavy_strings: false,
             piezo_mix: 0.0,
             string_model: BankKind::Waveguide,
         }
@@ -398,6 +401,9 @@ impl Engine {
         }
         if new.pickups != old.pickups {
             self.pickups_dirty = true;
+        }
+        if new.heavy_strings != old.heavy_strings {
+            self.bank.set_heavy_strings(new.heavy_strings);
         }
         if new.fret_buzz != old.fret_buzz {
             self.bank.set_fret_buzz(new.fret_buzz);

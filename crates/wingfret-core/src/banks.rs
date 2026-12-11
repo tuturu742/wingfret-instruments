@@ -143,6 +143,9 @@ impl StringBank for Banks {
     fn set_fret_buzz(&mut self, amount: f32) {
         both!(self.set_fret_buzz(amount));
     }
+    fn set_heavy_strings(&mut self, heavy: bool) {
+        both!(self.set_heavy_strings(heavy));
+    }
     fn set_base_damping(&mut self, s: usize, amount: f32) {
         both!(self.set_base_damping(s, amount));
     }

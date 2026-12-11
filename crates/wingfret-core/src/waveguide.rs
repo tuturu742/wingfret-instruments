@@ -21,7 +21,8 @@
 //! the edge of the represented string, or to the mirror node).
 
 use crate::bank::{
-    BankOutput, Damping, Excitation, ExcitationKind, Glide, NoiseBurst, Stop, StringBank, Taps,
+    BankOutput, Damping, Excitation, ExcitationKind, Glide, HEAVY_CORNER_SCALE, HEAVY_GAUGE_SCALE,
+    HEAVY_INHARMONICITY_SCALE, HEAVY_T60_LOW_SCALE, NoiseBurst, Stop, StringBank, Taps,
     Termination,
 };
 use crate::bridge::Bridge;
@@ -116,6 +117,22 @@ struct StringParams {
     max_stages: usize,
     /// String diameter, metres.
     gauge_m: f32,
+}
+
+impl StringParams {
+    /// These strings, or a heavier set of them.
+    fn strings(self, heavy: bool) -> Self {
+        if !heavy {
+            return self;
+        }
+        Self {
+            b_open: self.b_open * HEAVY_INHARMONICITY_SCALE,
+            t60_low: self.t60_low * HEAVY_T60_LOW_SCALE,
+            loss_corner_hz: self.loss_corner_hz * HEAVY_CORNER_SCALE,
+            gauge_m: self.gauge_m * HEAVY_GAUGE_SCALE,
+            ..self
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -306,6 +323,9 @@ pub struct WaveguideBank {
     n: usize,
     delay_len: usize,
     params: [StringParams; MAX_STRINGS],
+    /// The instrument's own strings; `params` are these or a heavier set.
+    base: [StringParams; MAX_STRINGS],
+    heavy: bool,
     open_hz: [f32; MAX_STRINGS],
     voices: Vec<Voice>,
     bridge: Bridge,
@@ -334,6 +354,8 @@ impl WaveguideBank {
             n: 0,
             delay_len: 0,
             params: [StringParams::default(); MAX_STRINGS],
+            base: [StringParams::default(); MAX_STRINGS],
+            heavy: false,
             open_hz: [0.0; MAX_STRINGS],
             voices: Vec::new(),
             bridge: Bridge::default(),
@@ -811,7 +833,7 @@ impl StringBank for WaveguideBank {
         self.n = inst.strings.len().min(MAX_STRINGS).min(self.voices.len());
         for (s, d) in inst.strings.iter().take(self.n).enumerate() {
             let stages = ((d.inharmonicity * 8.0e4).round() as usize).clamp(1, MAX_ALLPASS);
-            self.params[s] = StringParams {
+            self.base[s] = StringParams {
                 open_note: d.note,
                 scale_m: d.scale_length_m,
                 b_open: d.inharmonicity,
@@ -822,6 +844,7 @@ impl StringBank for WaveguideBank {
                 max_stages: stages,
                 gauge_m: d.gauge_in * 0.0254,
             };
+            self.params[s] = self.base[s].strings(self.heavy);
         }
         self.action_mm = inst.action_mm;
         let mut imp = [1.0f32; MAX_STRINGS];
@@ -1141,6 +1164,21 @@ impl StringBank for WaveguideBank {
         v.noise[slot].start(burst, fs, v.noise_seed);
         self.pending = true;
         self.silent = false;
+    }
+
+    fn set_heavy_strings(&mut self, heavy: bool) {
+        if heavy == self.heavy {
+            return;
+        }
+        self.heavy = heavy;
+        for s in 0..self.n {
+            // The dispersion keeps its stage count (a change would jump on a sounding string).
+            self.params[s] = self.base[s].strings(heavy);
+            let v = &mut self.voices[s];
+            v.dirty = true;
+            // Redesign the dispersion for the new stiffness, ramped like a fret change.
+            v.disp_semis = f32::INFINITY;
+        }
     }
 
     fn set_fret_buzz(&mut self, amount: f32) {
