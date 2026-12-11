@@ -111,6 +111,13 @@ glibc 2.35 or newer).
   both sounded, a dead stroke stacked three deep or a note from a loop of the wrong length on top
   of the right one. Now the last pluck of a string at one instant replaces the others. A strummed
   bass chord was up to 2 dB louder, with a harder attack, than its notes played alone.
+- Neck pickups were 3 to 7 dB dark from 640 Hz to 10 kHz against Ample's neck DIs, which no
+  pickup resonance could fill: the guitars were picked too far from the bridge. Pick Position
+  now defaults to 90 mm on guitars (was 110 mm), the best fit over Swift, Linnet and Rook on both
+  pickups against Guitar SC, TC and LP (band error 3.4 -> 2.2 dB rms) and the Wren against VC
+  (4.3 -> 3.2 dB). The Kestrel and Noctule bridge pickups are refitted at that position against
+  Metal Eclipse and Hellrazer (2.2 kHz Q 0.7; 3 kHz Q 1.5). Guitar outputs and piezo trims are
+  lowered 1.1 to 2.4 dB to keep the DI level. Saved projects keep their pick position.
 - The Linnet's bridge pickup was 4 to 11 dB brighter than Ample Guitar TC's bridge DI from 2.5 to
   10 kHz, most of it in the attack. Its resonance is now 2.8 kHz, Q 1.8 (was 3.9 kHz, Q 2.3):
   within 2.5 dB from 320 Hz to 10 kHz.
