@@ -1,0 +1,12 @@
+# The bridge humbucker into the crunch amp and 4x12: classic rock rhythm.
+name = "Rook Bridge Crunch"
+entry = "guitars"
+instrument = "Rook"
+[values]
+pickup = "bridge"
+amp_on = true
+amp_voicing = "crunch"
+amp_gain = 0.65
+amp_mid = 2.0
+cab_on = true
+cab_model = "closed_4x12"

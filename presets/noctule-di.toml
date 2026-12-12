@@ -1,0 +1,6 @@
+# The plain nine-string DI: bridge pickup, pick. For an external amp or capture plugin.
+name = "Noctule DI"
+entry = "guitars"
+instrument = "Noctule"
+[values]
+pickup = "bridge"

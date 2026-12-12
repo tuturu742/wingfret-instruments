@@ -1,0 +1,14 @@
+# Both pickups, chords strummed with guitar shapes through a bright clean amp.
+name = "Linnet Both Jangle"
+entry = "guitars"
+instrument = "Linnet"
+[values]
+pickup = "middle"
+strum_mode = "strum"
+strum_voicing = "guitar"
+amp_on = true
+amp_voicing = "clean"
+amp_gain = 0.35
+amp_treble = 2.0
+cab_on = true
+cab_model = "open_1x12"

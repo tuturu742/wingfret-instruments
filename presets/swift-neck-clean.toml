@@ -1,0 +1,12 @@
+# The neck single coil, clean and round: chords, soul and blues lines.
+name = "Swift Neck Clean"
+entry = "guitars"
+instrument = "Swift"
+[values]
+pickup = "neck"
+amp_on = true
+amp_voicing = "clean"
+amp_gain = 0.3
+amp_bass = 1.0
+cab_on = true
+cab_model = "open_1x12"

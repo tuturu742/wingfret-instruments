@@ -1,0 +1,14 @@
+# Fingers near the neck, the top rolled off, on a 1x15: an old soul record's thump.
+name = "Serotine Vintage Thump"
+entry = "bass"
+instrument = "Serotine"
+[values]
+plucking = "fingers"
+pick_position = 220.0
+di_tilt = -3.0
+amp_on = true
+amp_voicing = "bass"
+amp_gain = 0.2
+amp_treble = -3.0
+cab_on = true
+cab_model = "bass_1x15"

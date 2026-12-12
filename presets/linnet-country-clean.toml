@@ -1,0 +1,14 @@
+# Bridge pickup, hard pick near the bridge, bright clean amp: snappy single-note lines.
+name = "Linnet Country Clean"
+entry = "guitars"
+instrument = "Linnet"
+[values]
+pickup = "bridge"
+pick_position = 80.0
+pick_hardness = 0.85
+amp_on = true
+amp_voicing = "clean"
+amp_gain = 0.3
+amp_treble = 3.0
+cab_on = true
+cab_model = "open_1x12"

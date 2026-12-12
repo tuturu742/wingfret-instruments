@@ -1,0 +1,7 @@
+# The plain five-string DI: fingers, both pickups.
+name = "Vesper Fingerstyle DI"
+entry = "bass"
+instrument = "Vesper"
+[values]
+pickup = "middle"
+plucking = "fingers"

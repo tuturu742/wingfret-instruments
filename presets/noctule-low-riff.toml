@@ -1,0 +1,17 @@
+# The lowest strings kept clear: heavy strings, hard pick, high gain with the low end cut hard.
+name = "Noctule Low Riff"
+entry = "guitars"
+instrument = "Noctule"
+[values]
+pickup = "bridge"
+strings = "heavy"
+pick_position = 85.0
+pick_hardness = 0.9
+amp_on = true
+amp_voicing = "high_gain"
+amp_gain = 0.8
+amp_bass = -4.0
+amp_mid = 1.0
+amp_treble = 2.0
+cab_on = true
+cab_model = "closed_4x12"

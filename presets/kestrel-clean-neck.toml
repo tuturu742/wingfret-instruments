@@ -1,0 +1,13 @@
+# The neck humbucker through the clean amp: arpeggios and the quiet part before the riff.
+name = "Kestrel Clean Neck"
+entry = "guitars"
+instrument = "Kestrel"
+[values]
+pickup = "neck"
+amp_on = true
+amp_voicing = "clean"
+amp_gain = 0.25
+amp_treble = 2.0
+amp_level = -2.0
+cab_on = true
+cab_model = "open_1x12"

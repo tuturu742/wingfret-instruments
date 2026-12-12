@@ -49,7 +49,8 @@ glibc 2.35 or newer).
 - Built-in amp (Clean, Crunch, High Gain, Bass) and cabinets, or a user impulse response; both off
   by default, the main use being a clean DI into an amp or capture plugin.
 - Outputs: main, one per string, and the piezo.
-- Factory presets.
+- Factory presets: 41, at least three for every instrument (a plain DI, clean, driven and
+  lead or strummer sounds; Heavy-string presets for the Kestrel, Noctule and Tawny).
 
 ### Interface
 - The instrument drawn to scale (wing bodies, feather headstocks), showing what is played where;

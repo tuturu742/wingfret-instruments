@@ -29,16 +29,42 @@ pub const FACTORY: &[&str] = &[
     include_str!("../../../presets/wren-crunch-rhythm.toml"),
     include_str!("../../../presets/wren-high-gain-chug.toml"),
     include_str!("../../../presets/wren-folk-strummer.toml"),
+    include_str!("../../../presets/kestrel-di.toml"),
     include_str!("../../../presets/kestrel-tight-seven.toml"),
+    include_str!("../../../presets/kestrel-heavy-chug.toml"),
+    include_str!("../../../presets/kestrel-clean-neck.toml"),
+    include_str!("../../../presets/kestrel-lead.toml"),
+    include_str!("../../../presets/noctule-di.toml"),
+    include_str!("../../../presets/noctule-low-riff.toml"),
+    include_str!("../../../presets/noctule-clean-neck.toml"),
     include_str!("../../../presets/noctule-piezo-shimmer.toml"),
+    include_str!("../../../presets/swift-in-between-di.toml"),
+    include_str!("../../../presets/swift-neck-clean.toml"),
+    include_str!("../../../presets/swift-funk-quack.toml"),
+    include_str!("../../../presets/swift-bridge-bite.toml"),
+    include_str!("../../../presets/swift-lead.toml"),
+    include_str!("../../../presets/rook-neck-warm-di.toml"),
+    include_str!("../../../presets/rook-both-clean.toml"),
+    include_str!("../../../presets/rook-bridge-crunch.toml"),
+    include_str!("../../../presets/rook-high-gain-rhythm.toml"),
+    include_str!("../../../presets/rook-lead.toml"),
+    include_str!("../../../presets/linnet-twang-di.toml"),
+    include_str!("../../../presets/linnet-country-clean.toml"),
+    include_str!("../../../presets/linnet-neck-mellow.toml"),
+    include_str!("../../../presets/linnet-both-jangle.toml"),
+    include_str!("../../../presets/linnet-crunch.toml"),
     include_str!("../../../presets/tawny-fingerstyle-di.toml"),
+    include_str!("../../../presets/tawny-neck-round.toml"),
+    include_str!("../../../presets/tawny-pick-rock.toml"),
+    include_str!("../../../presets/tawny-heavy-metal.toml"),
     include_str!("../../../presets/tawny-slap-bright.toml"),
+    include_str!("../../../presets/vesper-fingerstyle-di.toml"),
     include_str!("../../../presets/vesper-fretless.toml"),
     include_str!("../../../presets/vesper-driven.toml"),
-    include_str!("../../../presets/swift-in-between-di.toml"),
-    include_str!("../../../presets/rook-neck-warm-di.toml"),
-    include_str!("../../../presets/linnet-twang-di.toml"),
+    include_str!("../../../presets/vesper-metal-pick.toml"),
     include_str!("../../../presets/serotine-fingerstyle-di.toml"),
+    include_str!("../../../presets/serotine-vintage-thump.toml"),
+    include_str!("../../../presets/serotine-pick-punk.toml"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -232,8 +258,21 @@ mod tests {
             let bad = p.out_of_range(&params);
             assert!(bad.is_empty(), "out of range: {bad:?}");
         }
-        assert!(factory(PresetEntry::Guitars).len() >= 5);
-        assert!(factory(PresetEntry::Bass).len() >= 3);
+        // Every instrument has at least three, one of them a plain DI.
+        for d in [EntryDefaults::GUITARS, EntryDefaults::BASS] {
+            for inst in d.instruments {
+                let of: Vec<Preset> = FACTORY
+                    .iter()
+                    .filter_map(|t| parse(t).ok())
+                    .filter(|p| p.instrument.eq_ignore_ascii_case(inst))
+                    .collect();
+                assert!(of.len() >= 3, "{inst} has {} presets", of.len());
+                assert!(
+                    of.iter().any(|p| p.values.amp_on != Some(true)),
+                    "{inst} has no DI preset"
+                );
+            }
+        }
     }
 
     #[test]
