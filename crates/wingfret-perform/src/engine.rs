@@ -58,6 +58,12 @@ pub enum Plucking {
 /// above a finger note (a strike's harmonics fall at 6 dB/octave, a pluck's at 12).
 const SLAP_LEVEL: f32 = 0.5;
 const POP_LEVEL: f32 = 0.5;
+/// How fast the pitch rise of a pluck settles (time constant), where it ends, and the step in
+/// which the string follows it.
+const GLIDE_SETTLE_S: f32 = 0.45;
+const GLIDE_END_CENTS: f32 = 0.2;
+const GLIDE_STEP_CENTS: f32 = 0.25;
+const GLIDE_STEP_MS: f32 = 3.0;
 
 /// Timed string events (strums) waiting to happen.
 const STROKE_QUEUE: usize = 512;
@@ -144,6 +150,9 @@ pub struct EngineSettings {
     pub noise: f32,
     /// How easily strings buzz against the next fret (0..1).
     pub fret_buzz: f32,
+    /// How much a plucked string starts sharp before it settles (1 = the instrument's own
+    /// `pluck_glide_cents`, 0 = none, the default here: the plugin and scripts turn it on).
+    pub pitch_glide: f32,
     /// Humaniser amount (0 = off): late timing, velocity and pick position variation.
     pub humanize: f32,
     /// Humaniser seed: the same seed plays the same variations at the same song positions.
@@ -184,6 +193,7 @@ impl Default for EngineSettings {
             hand_lock: None,
             noise: 0.5,
             fret_buzz: 0.0,
+            pitch_glide: 0.0,
             humanize: 0.0,
             humanize_seed: 1,
             lookahead_ms: 0.0,
@@ -214,6 +224,9 @@ pub struct Engine {
     bend: [f32; MAX_STRINGS],
     /// Vibrato offset currently applied, semitones.
     vib: [f32; MAX_STRINGS],
+    /// Pitch rise left from the last pluck per string (cents), and the part of it in the bank.
+    glide_cents: [f32; MAX_STRINGS],
+    glide_applied_cents: [f32; MAX_STRINGS],
     vib_depth: f32,
     vib_phase: f32,
     fret: [f32; MAX_STRINGS],
@@ -274,6 +287,8 @@ impl Engine {
             settings,
             bend: [0.0; MAX_STRINGS],
             vib: [0.0; MAX_STRINGS],
+            glide_cents: [0.0; MAX_STRINGS],
+            glide_applied_cents: [0.0; MAX_STRINGS],
             vib_depth: 0.0,
             vib_phase: 0.0,
             fret: [0.0; MAX_STRINGS],
@@ -664,7 +679,9 @@ impl Engine {
     }
 
     fn apply_tension(&mut self, s: usize, glide: Glide) {
-        let semis = self.bend[s] + self.vib[s] + self.settings.string_detune_cents[s] * 0.01;
+        let semis = self.bend[s]
+            + self.vib[s]
+            + (self.settings.string_detune_cents[s] + self.glide_applied_cents[s]) * 0.01;
         self.bank.set_tension(s, (semis / 12.0).exp2(), glide);
     }
 
@@ -901,6 +918,7 @@ impl Engine {
             }
             _ => {}
         }
+        self.start_glide(s, e.velocity);
         self.bank.excite(s, &e);
         self.pickups.string_excited(s);
         if kind == PluckKind::Muted {
@@ -985,6 +1003,7 @@ impl Engine {
         self.clock += frames as u64;
         self.performer.tick(frames as f64 * 1000.0 / self.fs as f64);
         self.update_vibrato(frames);
+        self.update_glide(frames);
         if self.quiet && self.bank.is_silent() {
             main[..frames].fill(0.0);
             for s in 0..self.n {
@@ -1072,6 +1091,43 @@ impl Engine {
     }
 
     /// Vibrato is a control-rate LFO on tension: each block glides to the next LFO value.
+    /// A plucked string is stretched by its own swing, so it starts sharp and settles as it
+    /// decays. Thin plain strings stretch least.
+    fn start_glide(&mut self, s: usize, velocity: f32) {
+        let def = &self.inst.strings[s];
+        let thin = ((def.gauge_in * 25.4 - 0.2) / 0.2).clamp(0.15, 1.0);
+        let string = if def.wound { 1.0 } else { thin };
+        let cents = self.inst.pluck_glide_cents
+            * self.settings.pitch_glide
+            * velocity.clamp(0.0, 1.0)
+            * string;
+        if cents > self.glide_cents[s] {
+            self.glide_cents[s] = cents;
+            self.glide_applied_cents[s] = cents;
+            self.apply_tension(s, Glide::ms(0.0));
+        }
+    }
+
+    fn update_glide(&mut self, frames: usize) {
+        let dt = frames as f32 / self.fs;
+        let k = (-dt / GLIDE_SETTLE_S).exp();
+        for s in 0..self.n {
+            if self.glide_cents[s] == 0.0 {
+                continue;
+            }
+            let mut c = self.glide_cents[s] * k;
+            if c < GLIDE_END_CENTS {
+                c = 0.0;
+            }
+            self.glide_cents[s] = c;
+            // The bank redesigns its filters on every change: follow in small steps.
+            if c == 0.0 || (self.glide_applied_cents[s] - c).abs() >= GLIDE_STEP_CENTS {
+                self.glide_applied_cents[s] = c;
+                self.apply_tension(s, Glide::ms(GLIDE_STEP_MS));
+            }
+        }
+    }
+
     fn update_vibrato(&mut self, frames: usize) {
         let active = self.vib_depth > 0.0;
         if !active && self.vib[..self.n].iter().all(|&v| v == 0.0) {

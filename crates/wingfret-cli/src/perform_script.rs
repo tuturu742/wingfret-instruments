@@ -76,6 +76,7 @@ struct RawSettings {
     auto_legato: Option<bool>,
     noise: Option<f32>,
     fret_buzz: Option<f32>,
+    pitch_glide: Option<f32>,
     humanize: Option<f32>,
     idle_mute: Option<bool>,
     plucking: Option<String>,
@@ -280,6 +281,7 @@ pub fn load(path: &Path) -> Result<PlayScript, PlayError> {
     if let Some(v) = raw.settings.fret_buzz {
         settings.fret_buzz = v.clamp(0.0, 1.0);
     }
+    settings.pitch_glide = raw.settings.pitch_glide.unwrap_or(1.0).clamp(0.0, 2.0);
     if let Some(v) = raw.settings.humanize {
         settings.humanize = v.clamp(0.0, 1.0);
     }

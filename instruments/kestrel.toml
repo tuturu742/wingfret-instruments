@@ -7,6 +7,7 @@ body = "kestrel"
 headstock = "kestrel"
 fret_count = 24
 action_mm = 1.9
+pluck_glide_cents = 10
 
 [[strings]]
 note = 64

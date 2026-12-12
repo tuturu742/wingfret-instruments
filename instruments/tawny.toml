@@ -7,6 +7,7 @@ body = "tawny"
 headstock = "tawny"
 fret_count = 21
 action_mm = 2.4
+pluck_glide_cents = 4
 
 [[strings]]
 note = 43

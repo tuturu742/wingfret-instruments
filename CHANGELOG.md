@@ -35,6 +35,9 @@ glibc 2.35 or newer).
 - Magnetic pickups (single coils and humbuckers, selector), an under-saddle piezo with its own output
   and a Piezo Mix, fret buzz, finger noise and string squeak.
 - Every instrument plays at the same DI level.
+- Notes start a few cents sharp and settle in about a second, as on a real string stretched by
+  its own swing: most on wound strings and hard notes, set per instrument from the sampled
+  references (`pluck_glide_cents`), scaled by "Pitch Glide" (0 % = dead in tune from the start).
 
 ### Playing
 - Automatic fingering for single notes and chords, with a hand position that can be held from the
