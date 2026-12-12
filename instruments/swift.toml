@@ -50,8 +50,8 @@ tension_n = 82
 wound = true
 inharmonicity = 4.0e-5
 t60_low_s = 22.1
-t60_high_s = 3.00
-loss_corner_hz = 1200
+t60_high_s = 1.20
+loss_corner_hz = 3500
 
 [[strings]]
 note = 45
@@ -61,8 +61,8 @@ tension_n = 87
 wound = true
 inharmonicity = 5.0e-5
 t60_low_s = 28.8
-t60_high_s = 3.00
-loss_corner_hz = 1200
+t60_high_s = 1.20
+loss_corner_hz = 3500
 
 [[strings]]
 note = 40
@@ -72,8 +72,8 @@ tension_n = 78
 wound = true
 inharmonicity = 6.0e-5
 t60_low_s = 16.4
-t60_high_s = 3.00
-loss_corner_hz = 1200
+t60_high_s = 1.20
+loss_corner_hz = 3500
 
 [[pickups]]
 name = "Bridge"

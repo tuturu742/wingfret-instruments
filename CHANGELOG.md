@@ -42,6 +42,8 @@ glibc 2.35 or newer).
   reference (how much a note fades in two seconds was 2.7 to 5.8 dB off across 14 notes, now 1.7
   to 3.0 dB). Notes high up the neck fade sooner on the Wren and a little on the Swift
   (`fretted_decay_per_khz`), as on Guitar VC and SC; the other references do not show it.
+- The highs of wound strings die sooner the higher they are (Wren, Swift, Rook, Linnet): low notes
+  no longer keep ringing at 4 to 8 kHz for a second or more, which the references do not do.
 - Picked notes start brighter than they ring on: above 3 kHz the first moments are up to 7 dB
   stronger and settle within 0.2 s, as on Ample's picked takes (4 to 9 dB over Wingfret before).
   Harder notes and harder picks snap more.

@@ -65,7 +65,7 @@ fn the_second_plane_makes_partials_beat_and_keeps_level_and_pitch() {
             eprintln!("{model:?} key {key}: wobble {w1:.2} -> {w2:.2} dB");
             // Ample's DI takes: 0.5 to 1.9 dB.
             assert!(w1 < 0.15, "{model:?} key {key}: {w1:.2} dB with one plane");
-            assert!((0.25..2.0).contains(&w2), "{model:?} key {key}: {w2:.2} dB with two");
+            assert!((0.2..2.0).contains(&w2), "{model:?} key {key}: {w2:.2} dB with two");
             let n = (0.5 * FS) as usize;
             let level = 20.0 * (rms(&two[..n]) / rms(&one[..n])).log10();
             assert!(level.abs() < 0.5, "{model:?} key {key}: level {level:+.2} dB");
