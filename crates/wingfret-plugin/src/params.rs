@@ -480,6 +480,8 @@ pub struct WingfretParams {
     pub fret_buzz: FloatParam,
     #[id = "pitch_glide"]
     pub pitch_glide: FloatParam,
+    #[id = "string_beating"]
+    pub string_beating: FloatParam,
     #[id = "ghost_velocity"]
     pub ghost_velocity: FloatParam,
     #[id = "humanize"]
@@ -675,6 +677,7 @@ impl WingfretParams {
             noise: percent("String Noise", 0.5),
             fret_buzz: percent("Fret Buzz", 0.0),
             pitch_glide: percent("Pitch Glide", 1.0),
+            string_beating: percent("String Beating", 1.0),
             ghost_velocity: FloatParam::new(
                 "Ghost Notes Below Velocity",
                 0.08,
@@ -865,6 +868,7 @@ impl WingfretParams {
         s.noise = self.noise.value();
         s.fret_buzz = self.fret_buzz.value();
         s.pitch_glide = self.pitch_glide.value();
+        s.string_beating = self.string_beating.value();
         s.performer.ghost_velocity = self.ghost_velocity.value();
         s.humanize = self.humanize.value();
         s.humanize_seed = self.humanize_seed.value().max(1) as u32;

@@ -211,6 +211,23 @@ impl BankOutput {
         self.bridge[i] += v;
     }
 
+    /// Add `other` (the same block, another plane of the same strings) and scale the sum.
+    pub(crate) fn mix(&mut self, other: &BankOutput, strings: usize, taps: usize, gain: f32) {
+        debug_assert_eq!(self.frames, other.frames);
+        for s in 0..strings {
+            for t in 0..taps {
+                let o = self.offset(s, t);
+                let (a, b) = (&mut self.taps[o..o + self.frames], &other.taps[o..o + self.frames]);
+                for (x, y) in a.iter_mut().zip(b) {
+                    *x = (*x + y) * gain;
+                }
+            }
+        }
+        for (x, y) in self.bridge[..self.frames].iter_mut().zip(&other.bridge[..self.frames]) {
+            *x = (*x + y) * gain;
+        }
+    }
+
     pub(crate) fn clear(&mut self, strings: usize, taps: usize) {
         for s in 0..strings {
             for t in 0..taps {
@@ -234,6 +251,53 @@ pub const HEAVY_T60_LOW_SCALE: f32 = 1.08;
 pub const HEAVY_INHARMONICITY_SCALE: f32 = 1.3;
 /// Gauge of the heavier set (about two sizes up): a pick holds it a little longer.
 pub const HEAVY_GAUGE_SCALE: f32 = 1.15;
+
+/// One plane of a string's vibration. A real string swings in two planes: across the frets
+/// (what a magnetic pickup hears most, and what the bridge gives way to most, so it dies sooner)
+/// and along them (weaker in the pickup, slower to die, a touch off in pitch because the bridge
+/// holds it differently). Their sum is what makes partials beat slowly and notes fade fast at
+/// first and slowly later. A bank plays one plane; [`crate::Banks`] runs two.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Plane {
+    /// Scales both decay times.
+    pub t60_scale: f32,
+    /// Scales the stiffness (inharmonicity), which moves each partial's beat rate apart.
+    pub inharmonicity_scale: f32,
+    /// Detune of the open strings, hertz (so every string's partials beat at about the same
+    /// rates): each string takes this times a factor of its own between 0.6 and 1.4,
+    /// alternately sharp and flat.
+    pub detune_hz: f32,
+    /// Highest partial the modal bank computes in this plane, hertz (the waveguide ignores it).
+    pub max_hz: f32,
+}
+
+impl Default for Plane {
+    fn default() -> Self {
+        Self { t60_scale: 1.0, inharmonicity_scale: 1.0, detune_hz: 0.0, max_hz: f32::INFINITY }
+    }
+}
+
+impl Plane {
+    /// This plane's detune for string `s`, whose open pitch is `open_hz`, in semitones.
+    pub(crate) fn detune_semis(&self, s: usize, open_hz: f32) -> f32 {
+        // Fixed per string, spread without a pattern across the set.
+        const SPREAD: [f32; 6] = [1.0, -0.7, 1.3, -1.1, 0.6, -1.4];
+        let hz = self.detune_hz * SPREAD[s % SPREAD.len()];
+        12.0 * (1.0 + hz / open_hz.max(10.0)).log2()
+    }
+}
+
+/// The second plane at full "String Beating": its level against the first, how much longer it
+/// rings, how far it is detuned (hertz, open string) and how much stiffer it behaves.
+pub const SECOND_PLANE_LEVEL: f32 = 0.15;
+pub const SECOND_PLANE_T60_SCALE: f32 = 1.3;
+pub const SECOND_PLANE_DETUNE_HZ: f32 = 0.1;
+pub const SECOND_PLANE_INHARMONICITY_SCALE: f32 = 1.06;
+/// The modal bank's second plane stops here: above it the partials are faint and short-lived,
+/// and their beating is not heard.
+pub const SECOND_PLANE_MAX_HZ: f32 = 6000.0;
+/// The first plane then dies this much sooner, so the note as a whole fades as before.
+pub const FIRST_PLANE_T60_SCALE: f32 = 1.0;
 
 /// A bank of strings sharing one bridge. Control calls take effect at the next processed sample;
 /// callers split blocks at event times for sample accuracy.

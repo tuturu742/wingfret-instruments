@@ -23,8 +23,8 @@ pub mod rig;
 pub mod waveguide;
 
 pub use bank::{
-    BankOutput, Damping, Excitation, ExcitationKind, Glide, NoiseBurst, Stop, StringBank, Taps,
-    Termination,
+    BankOutput, Damping, Excitation, ExcitationKind, Glide, NoiseBurst, Plane, Stop, StringBank,
+    Taps, Termination,
 };
 pub use banks::{BankKind, Banks};
 pub use capacity::Capacity;

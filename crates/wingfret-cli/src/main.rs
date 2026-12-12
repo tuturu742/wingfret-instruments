@@ -145,6 +145,9 @@ fn run(cli: Cli) -> Result<(), String> {
             let n = inst.strings.len();
             let mut e = wingfret_perform::Engine::new(inst.clone(), sample_rate);
             let settings = wingfret_perform::EngineSettings {
+                // As the plugin plays by default.
+                pitch_glide: 1.0,
+                string_beating: 1.0,
                 string_model: perform_script::string_model(&model).map_err(|e| e.to_string())?,
                 ..Default::default()
             };

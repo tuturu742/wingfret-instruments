@@ -19,7 +19,7 @@
 
 use crate::bank::{
     BankOutput, Damping, Excitation, Glide, HEAVY_CORNER_SCALE, HEAVY_GAUGE_SCALE,
-    HEAVY_INHARMONICITY_SCALE, HEAVY_T60_LOW_SCALE, NoiseBurst, Stop, StringBank, Taps,
+    HEAVY_INHARMONICITY_SCALE, HEAVY_T60_LOW_SCALE, NoiseBurst, Plane, Stop, StringBank, Taps,
     Termination,
 };
 use crate::bridge::Preload;
@@ -74,6 +74,17 @@ impl StringParams {
             t60_low: self.t60_low * HEAVY_T60_LOW_SCALE,
             loss_corner_hz: self.loss_corner_hz * HEAVY_CORNER_SCALE,
             gauge_m: self.gauge_m * HEAVY_GAUGE_SCALE,
+            ..self
+        }
+    }
+
+    /// String `s` as it swings in `plane`.
+    fn in_plane(self, plane: &Plane, s: usize) -> Self {
+        Self {
+            open_note: self.open_note + plane.detune_semis(s, midi_to_hz(self.open_note, 440.0)),
+            b_open: self.b_open * plane.inharmonicity_scale,
+            t60_low: self.t60_low * plane.t60_scale,
+            t60_high: self.t60_high * plane.t60_scale,
             ..self
         }
     }
@@ -286,6 +297,7 @@ pub struct ModalBank {
     /// The instrument's own strings; `params` are these or a heavier set.
     base: [StringParams; MAX_STRINGS],
     heavy: bool,
+    plane: Plane,
     open_hz: [f32; MAX_STRINGS],
     voices: Vec<Voice>,
     tap_frac: [[f32; MAX_TAPS]; MAX_STRINGS],
@@ -315,6 +327,7 @@ impl ModalBank {
             params: [StringParams::default(); MAX_STRINGS],
             base: [StringParams::default(); MAX_STRINGS],
             heavy: false,
+            plane: Plane::default(),
             open_hz: [0.0; MAX_STRINGS],
             voices: Vec::new(),
             tap_frac: [[0.0; MAX_TAPS]; MAX_STRINGS],
@@ -325,6 +338,20 @@ impl ModalBank {
             taps: Taps::single(0.1),
             z_rel: [1.0; MAX_STRINGS],
         }
+    }
+
+    /// Which plane of the strings this bank plays (see [`Plane`]). Real-time safe.
+    pub fn set_plane(&mut self, plane: Plane) {
+        if plane == self.plane {
+            return;
+        }
+        self.plane = plane;
+        for s in 0..self.n {
+            self.params[s] = self.base[s].strings(self.heavy).in_plane(&self.plane, s);
+            let v = &mut self.voices[s];
+            v.dirty = true;
+        }
+        self.set_reference_pitch(self.a4_hz);
     }
 
     pub fn string_count(&self) -> usize {
@@ -418,7 +445,7 @@ impl ModalBank {
         // waveguide's junction does this by itself).
         let touch_abs = v.touch_r / ((1.0 + v.touch_r) * (1.0 + v.touch_r));
         let touch_rate = if v.touch_left > 0 { 2.0 * touch_abs * f1 } else { 0.0 };
-        let f_max = MAX_MODE_HZ.min(0.45 * fs);
+        let f_max = MAX_MODE_HZ.min(0.45 * fs).min(self.plane.max_hz);
         let mut count = 0;
         let mut palm_phi = [0.0f32; MAX_MODES];
         shapes(palm_frac, MAX_MODES, &mut palm_phi);
@@ -489,7 +516,7 @@ impl StringBank for ModalBank {
                 intonation_cents: d.intonation_cents,
                 gauge_m: d.gauge_in * 0.0254,
             };
-            self.params[s] = self.base[s].strings(self.heavy);
+            self.params[s] = self.base[s].strings(self.heavy).in_plane(&self.plane, s);
         }
         self.action_mm = inst.action_mm;
         // Wave impedance T / c with c = 2 L f, relative to the mean (as the waveguide's bridge).
@@ -701,7 +728,7 @@ impl StringBank for ModalBank {
         }
         self.heavy = heavy;
         for s in 0..self.n {
-            self.params[s] = self.base[s].strings(heavy);
+            self.params[s] = self.base[s].strings(heavy).in_plane(&self.plane, s);
             self.voices[s].dirty = true;
         }
     }

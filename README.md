@@ -81,6 +81,10 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
   and settles in about a second: most on wound strings and hard notes (Wren 22 cents at full velocity,
   Rook 6, the basses 4 to 9; `pluck_glide_cents` in the instrument file). "Pitch Glide" (Feel tab)
   scales it; 0 % plays every note dead in tune from its first moment.
+- **String beating:** a real string swings in two planes, a little apart in pitch and decay, so its
+  partials beat slowly and a note fades fast at first and slowly later. "String Beating" (Feel tab,
+  100 % by default) sets how much of the second plane plays; at 0 % every partial fades in a straight
+  line, for about half the CPU.
 - **Strummer** ("Strummer" parameter):
   - *Strum Chords*: notes played together are strummed (down, up or alternating), with strum time, curve,
     level falloff and how many strings an up stroke reaches. Late notes of a chord join the stroke.
