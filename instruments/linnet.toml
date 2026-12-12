@@ -83,7 +83,7 @@ aperture_m = 0.006
 # Matched to Ample Guitar TC's bridge DI.
 resonance_hz = 2800
 resonance_q = 1.8
-output = 2.29
+output = 1.81
 
 [[pickups]]
 name = "Neck"
@@ -93,8 +93,8 @@ bass_m = 0.16
 aperture_m = 0.005
 resonance_hz = 2900
 resonance_q = 1.3
-output = 1.44
+output = 1.14
 
 [bridge]
 # Piezo level relative to the common gain, so it plays about as loud as the magnetic pickups.
-piezo_trim_db = 1.8
+piezo_trim_db = -0.2
