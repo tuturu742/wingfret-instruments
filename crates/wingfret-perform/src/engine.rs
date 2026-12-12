@@ -64,6 +64,13 @@ const GLIDE_SETTLE_S: f32 = 0.45;
 const GLIDE_END_CENTS: f32 = 0.2;
 const GLIDE_STEP_CENTS: f32 = 0.25;
 const GLIDE_STEP_MS: f32 = 3.0;
+/// A picked note's first tenth of a second is brighter than what rings on: on Ample's DI takes
+/// the band from 3 to 6 kHz starts 4 to 9 dB above Wingfret's and falls to it within 0.2 s
+/// (the string sheds the pick's snap fast). A shelf above this corner, opened by each picked
+/// note (more for hard notes and hard picks), closing with this time constant.
+const SNAP_CORNER_HZ: f32 = 2800.0;
+const SNAP_GAIN: f32 = 2.24;
+const SNAP_DECAY_S: f32 = 0.12;
 
 /// Timed string events (strums) waiting to happen.
 const STROKE_QUEUE: usize = 512;
@@ -231,6 +238,11 @@ pub struct Engine {
     /// Pitch rise left from the last pluck per string (cents), and the part of it in the bank.
     glide_cents: [f32; MAX_STRINGS],
     glide_applied_cents: [f32; MAX_STRINGS],
+    /// The pick's snap per string: shelf gain now, and the shelf's low-pass state.
+    snap_gain: [f32; MAX_STRINGS],
+    snap_lp: [f32; MAX_STRINGS],
+    /// The same shelf on the piezo (one signal for all strings: it follows the strongest snap).
+    snap_piezo_lp: f32,
     vib_depth: f32,
     vib_phase: f32,
     fret: [f32; MAX_STRINGS],
@@ -293,6 +305,9 @@ impl Engine {
             vib: [0.0; MAX_STRINGS],
             glide_cents: [0.0; MAX_STRINGS],
             glide_applied_cents: [0.0; MAX_STRINGS],
+            snap_gain: [0.0; MAX_STRINGS],
+            snap_lp: [0.0; MAX_STRINGS],
+            snap_piezo_lp: 0.0,
             vib_depth: 0.0,
             vib_phase: 0.0,
             fret: [0.0; MAX_STRINGS],
@@ -927,6 +942,12 @@ impl Engine {
             _ => {}
         }
         self.start_glide(s, e.velocity);
+        if let ExcitationKind::Pick { stiffness } = e.kind
+            && kind != PluckKind::Muted
+        {
+            let g = SNAP_GAIN * e.velocity.clamp(0.0, 1.0).sqrt() * (0.4 + 0.6 * stiffness);
+            self.snap_gain[s] = self.snap_gain[s].max(g);
+        }
         self.bank.excite(s, &e);
         self.pickups.string_excited(s);
         if kind == PluckKind::Muted {
@@ -1018,6 +1039,10 @@ impl Engine {
                 self.string_buf[s][..frames].fill(0.0);
             }
             self.piezo_buf[..frames].fill(0.0);
+            // Silence leaves nothing behind in the snap shelves.
+            self.snap_gain = [0.0; MAX_STRINGS];
+            self.snap_lp = [0.0; MAX_STRINGS];
+            self.snap_piezo_lp = 0.0;
             self.last_frames = frames;
             return frames;
         }
@@ -1034,6 +1059,9 @@ impl Engine {
         self.bank.process(&self.taps, &mut self.bank_out, frames);
         self.pickups.process(&self.bank_out, &mut self.string_buf);
         let gain = self.output.gain();
+        let snap_a = 1.0 - (-std::f32::consts::TAU * SNAP_CORNER_HZ / self.fs).exp();
+        let snap_k = (-1.0 / (SNAP_DECAY_S * self.fs)).exp();
+        let mut snap_piezo = self.snap_gain[..self.n].iter().fold(0.0f32, |a, &g| a.max(g));
         for s in 0..self.n {
             // A string that blew up this block (the bank resets it at the block's end) is
             // silenced here, with its pickup filters, so it cannot poison the mix or its output.
@@ -1045,6 +1073,16 @@ impl Engine {
             for x in self.string_buf[s][..frames].iter_mut() {
                 *x *= lvl;
             }
+            // The pick's snap (see SNAP_CORNER_HZ). The low-pass runs all the time, so the
+            // shelf opens on a settled state.
+            let (mut g, mut lp) = (self.snap_gain[s], self.snap_lp[s]);
+            for x in self.string_buf[s][..frames].iter_mut() {
+                lp += snap_a * (*x - lp);
+                *x += g * (*x - lp);
+                g *= snap_k;
+            }
+            self.snap_lp[s] = if lp.abs() < 1.0e-20 { 0.0 } else { lp };
+            self.snap_gain[s] = if g < 1.0e-3 { 0.0 } else { g };
         }
         let mut block_peak = 0.0f32;
         // Equal-power blend: the magnetic and piezo signals are mostly uncorrelated, so a
@@ -1069,6 +1107,9 @@ impl Engine {
                 self.piezo.reset();
                 pz = 0.0;
             }
+            self.snap_piezo_lp += snap_a * (pz - self.snap_piezo_lp);
+            pz += snap_piezo * (pz - self.snap_piezo_lp);
+            snap_piezo *= snap_k;
             self.piezo_buf[i] = flush(pz * gain);
             let mut y = self.output.process(g_mag * sum + g_pz * pz);
             if !y.is_finite() {
