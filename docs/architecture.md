@@ -288,7 +288,7 @@ Bidirectional waveguide (two delay lines) so excitation and taps at any position
 - **Length vs wave speed**: the stop sets the physical length; tension sets wave speed; the delay in samples = length / wave speed x sample rate. Tap and pick positions are converted to fractions of the current length, so they stay physically fixed through bends.
 - **Termination types**: hard fret (rigid reflection), finger (soft, lossy reflection; fretless "mwah"), open (nut).
 - **Tuning compensation**: subtract loop filters' phase delay from the delay length. Per-string intonation compensation (saddle compensation, stiffness sharpening, fretting-pressure sharpening).
-- **Nonlinear extras** (switchable, locally oversampled): string-fret/fingerboard collision (required for slap and fret buzz), tension modulation (pitch glide on hard plucks).
+- **Nonlinear extras** (switchable, locally oversampled): string-fret/fingerboard collision (required for slap and fret buzz), tension modulation (pitch glide on hard plucks; built as a decaying tension offset set by each pluck in the engine, the same for both string models).
 
 ### 8.2 Modal engine
 Bank of damped resonators with mode shapes; heavier but more accurate for slap, body coupling and inharmonic basses. Same `StringBank` interface (`ModalBank`; `Banks` holds both and switches at run time without allocating).

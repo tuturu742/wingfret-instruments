@@ -8,6 +8,7 @@ kind = "bass"
 body = "vesper"
 fret_count = 24
 action_mm = 2.5
+pluck_glide_cents = 9
 
 [[strings]]
 note = 43

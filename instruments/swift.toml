@@ -9,6 +9,7 @@ body = "wren"
 headstock = "wren"
 fret_count = 22
 action_mm = 1.8
+pluck_glide_cents = 15
 
 [[strings]]
 note = 64

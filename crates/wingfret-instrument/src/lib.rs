@@ -229,6 +229,10 @@ pub struct InstrumentDef {
     /// String height above the last fret at the 12th fret, millimetres.
     #[serde(default = "d_action")]
     pub action_mm: f32,
+    /// How many cents sharp a wound string starts when plucked at full velocity (it settles in
+    /// about a second). Thin plain strings get less.
+    #[serde(default = "d_pluck_glide")]
+    pub pluck_glide_cents: f32,
     pub strings: Vec<StringDef>,
     #[serde(default)]
     pub pickups: Vec<PickupDef>,
@@ -278,6 +282,9 @@ fn d_frets() -> u32 {
 }
 fn d_action() -> f32 {
     1.8
+}
+fn d_pluck_glide() -> f32 {
+    12.0
 }
 
 /// A loaded instrument plus any warnings produced while validating it.
@@ -371,6 +378,7 @@ pub fn validate(mut def: InstrumentDef) -> Result<Loaded, Error> {
     }
     c.f("neutral_fret", &mut def.neutral_fret, 0.0, 36.0);
     c.f("action_mm", &mut def.action_mm, 0.5, 6.0);
+    c.f("pluck_glide_cents", &mut def.pluck_glide_cents, 0.0, 50.0);
     let min_note = 12.0 * (MIN_OPEN_HZ / 440.0).log2() + 69.0;
     for (i, s) in def.strings.iter_mut().enumerate() {
         let n = i + 1;

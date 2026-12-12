@@ -8,6 +8,7 @@ body = "noctule"
 fret_count = 24
 neutral_fret = 7.0
 action_mm = 2.0
+pluck_glide_cents = 15
 
 [[strings]]
 note = 64

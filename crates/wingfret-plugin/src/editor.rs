@@ -364,7 +364,7 @@ impl NiceEguiApp for Editor {
                         slider(ui, &setter, n, "Noise", &p.noise);
                         slider(ui, &setter, n, "Fret buzz", &p.fret_buzz);
                         slider(ui, &setter, n, "Ghost velocity", &p.ghost_velocity);
-                        skip(ui, n);
+                        slider(ui, &setter, n, "Pitch glide", &p.pitch_glide);
                         slider(ui, &setter, n, "Humanize", &p.humanize);
                         slider(ui, &setter, n, "Humanize seed", &p.humanize_seed);
                         skip(ui, n);

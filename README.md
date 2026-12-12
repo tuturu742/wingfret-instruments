@@ -77,6 +77,10 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
   fully); "String Noise" sets pick scrape, finger squeak on wound strings and release noise; "Fret Buzz"
   lets hard notes hit the next fret; "Humanize" varies timing (late only), velocity and pick position,
   the same way at the same song position every time.
+- **Pitch glide:** a plucked string is stretched by its own swing, so each note starts a few cents sharp
+  and settles in about a second: most on wound strings and hard notes (Wren 22 cents at full velocity,
+  Rook 6, the basses 4 to 9; `pluck_glide_cents` in the instrument file). "Pitch Glide" (Feel tab)
+  scales it; 0 % plays every note dead in tune from its first moment.
 - **Strummer** ("Strummer" parameter):
   - *Strum Chords*: notes played together are strummed (down, up or alternating), with strum time, curve,
     level falloff and how many strings an up stroke reaches. Late notes of a chord join the stroke.
