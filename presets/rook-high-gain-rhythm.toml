@@ -1,0 +1,15 @@
+# Thick power chords: bridge humbucker, hard pick, high gain.
+name = "Rook High Gain Rhythm"
+entry = "guitars"
+instrument = "Rook"
+[values]
+pickup = "bridge"
+pick_position = 85.0
+pick_hardness = 0.85
+amp_on = true
+amp_voicing = "high_gain"
+amp_gain = 0.7
+amp_bass = 1.0
+amp_mid = -1.0
+cab_on = true
+cab_model = "closed_4x12"

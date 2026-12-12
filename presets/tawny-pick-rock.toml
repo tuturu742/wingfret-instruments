@@ -1,0 +1,14 @@
+# Picked, both pickups, bass amp just breaking up: rock and punk lines.
+name = "Tawny Pick Rock"
+entry = "bass"
+instrument = "Tawny"
+[values]
+pickup = "middle"
+plucking = "pick"
+pick_position = 110.0
+amp_on = true
+amp_voicing = "bass"
+amp_gain = 0.55
+amp_mid = 2.0
+cab_on = true
+cab_model = "bass_4x10"

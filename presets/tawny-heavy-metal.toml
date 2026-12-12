@@ -1,0 +1,17 @@
+# Heavy strings, hard pick on the bridge pickup, driven with a bright top: cuts through high-gain guitars.
+name = "Tawny Heavy Metal"
+entry = "bass"
+instrument = "Tawny"
+[values]
+pickup = "bridge"
+plucking = "pick"
+strings = "heavy"
+pick_position = 100.0
+pick_hardness = 0.9
+amp_on = true
+amp_voicing = "bass"
+amp_gain = 0.7
+amp_mid = 1.0
+amp_treble = 3.0
+cab_on = true
+cab_model = "bass_4x10"

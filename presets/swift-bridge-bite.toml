@@ -1,0 +1,12 @@
+# The bridge single coil into the crunch amp: cutting rhythm and riffs.
+name = "Swift Bridge Bite"
+entry = "guitars"
+instrument = "Swift"
+[values]
+pickup = "bridge"
+amp_on = true
+amp_voicing = "crunch"
+amp_gain = 0.55
+amp_treble = 1.0
+cab_on = true
+cab_model = "open_1x12"

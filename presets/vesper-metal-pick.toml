@@ -1,0 +1,16 @@
+# Hard pick on the bridge pickup, driven and bright, mids held back: low B that stays clear under seven and nine strings.
+name = "Vesper Metal Pick"
+entry = "bass"
+instrument = "Vesper"
+[values]
+pickup = "bridge"
+plucking = "pick"
+pick_position = 100.0
+pick_hardness = 0.9
+amp_on = true
+amp_voicing = "bass"
+amp_gain = 0.65
+amp_mid = -1.0
+amp_treble = 3.0
+cab_on = true
+cab_model = "bass_4x10"

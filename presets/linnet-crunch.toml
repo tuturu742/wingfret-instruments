@@ -1,0 +1,12 @@
+# The bridge pickup into a small crunch amp: raw rhythm with an edge.
+name = "Linnet Crunch"
+entry = "guitars"
+instrument = "Linnet"
+[values]
+pickup = "bridge"
+amp_on = true
+amp_voicing = "crunch"
+amp_gain = 0.6
+amp_mid = 2.0
+cab_on = true
+cab_model = "open_1x12"

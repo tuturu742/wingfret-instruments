@@ -1,0 +1,16 @@
+# Hold a chord: sixteenth-note funk strumming on the bridge and middle pickups, clean and bright.
+name = "Swift Funk Quack"
+entry = "guitars"
+instrument = "Swift"
+[values]
+pickup = "bridge_middle"
+strum_mode = "pattern"
+strum_voicing = "guitar"
+strum_pattern = "funk_16ths"
+humanize = 0.2
+amp_on = true
+amp_voicing = "clean"
+amp_gain = 0.25
+amp_treble = 2.0
+cab_on = true
+cab_model = "open_1x12"

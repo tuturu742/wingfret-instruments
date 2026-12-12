@@ -1,0 +1,6 @@
+# The plain seven-string DI: bridge humbucker, pick. For an external amp or capture plugin.
+name = "Kestrel DI"
+entry = "guitars"
+instrument = "Kestrel"
+[values]
+pickup = "bridge"

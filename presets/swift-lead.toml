@@ -1,0 +1,12 @@
+# Neck pickup into a pushed crunch amp: a thick, vocal lead.
+name = "Swift Lead"
+entry = "guitars"
+instrument = "Swift"
+[values]
+pickup = "neck"
+amp_on = true
+amp_voicing = "crunch"
+amp_gain = 0.75
+amp_mid = 3.0
+cab_on = true
+cab_model = "closed_4x12"

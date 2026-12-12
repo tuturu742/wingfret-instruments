@@ -1,0 +1,11 @@
+# Both humbuckers through the clean amp: full, even chords.
+name = "Rook Both Clean"
+entry = "guitars"
+instrument = "Rook"
+[values]
+pickup = "middle"
+amp_on = true
+amp_voicing = "clean"
+amp_gain = 0.3
+cab_on = true
+cab_model = "open_1x12"

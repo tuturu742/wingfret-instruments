@@ -1,0 +1,14 @@
+# Picked split coil into a driven bass amp with the mids up: eighth notes that push the band.
+name = "Serotine Pick Punk"
+entry = "bass"
+instrument = "Serotine"
+[values]
+plucking = "pick"
+pick_position = 100.0
+pick_hardness = 0.85
+amp_on = true
+amp_voicing = "bass"
+amp_gain = 0.7
+amp_mid = 3.0
+cab_on = true
+cab_model = "bass_4x10"

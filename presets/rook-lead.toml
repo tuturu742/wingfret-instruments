@@ -1,0 +1,13 @@
+# The neck humbucker with gain and mids, the top rolled off a little: a long, smooth lead.
+name = "Rook Lead"
+entry = "guitars"
+instrument = "Rook"
+[values]
+pickup = "neck"
+amp_on = true
+amp_voicing = "high_gain"
+amp_gain = 0.65
+amp_mid = 4.0
+amp_treble = -1.0
+cab_on = true
+cab_model = "closed_4x12"

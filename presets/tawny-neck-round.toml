@@ -1,0 +1,14 @@
+# Fingers over the end of the neck on the neck pickup, darkened a little, on a 1x15: round and deep.
+name = "Tawny Neck Round"
+entry = "bass"
+instrument = "Tawny"
+[values]
+pickup = "neck"
+plucking = "fingers"
+pick_position = 200.0
+di_tilt = -2.0
+amp_on = true
+amp_voicing = "bass"
+amp_gain = 0.25
+cab_on = true
+cab_model = "bass_1x15"

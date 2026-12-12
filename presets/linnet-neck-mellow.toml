@@ -1,0 +1,13 @@
+# The covered neck pickup, picked over the end of the neck: soft and dark, for chords and jazz lines.
+name = "Linnet Neck Mellow"
+entry = "guitars"
+instrument = "Linnet"
+[values]
+pickup = "neck"
+pick_position = 150.0
+amp_on = true
+amp_voicing = "clean"
+amp_gain = 0.25
+amp_treble = -2.0
+cab_on = true
+cab_model = "open_1x12"

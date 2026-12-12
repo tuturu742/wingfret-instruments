@@ -1,0 +1,14 @@
+# Wide clean chords over nine strings: neck pickup, clean amp, a little humanising.
+name = "Noctule Clean Neck"
+entry = "guitars"
+instrument = "Noctule"
+[values]
+pickup = "neck"
+humanize = 0.15
+amp_on = true
+amp_voicing = "clean"
+amp_gain = 0.2
+amp_treble = 1.0
+amp_level = -4.0
+cab_on = true
+cab_model = "open_1x12"

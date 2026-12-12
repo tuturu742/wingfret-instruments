@@ -1,0 +1,14 @@
+# Singing lead: neck humbucker, high gain with the mids pushed.
+name = "Kestrel Lead"
+entry = "guitars"
+instrument = "Kestrel"
+[values]
+pickup = "neck"
+pick_hardness = 0.8
+amp_on = true
+amp_voicing = "high_gain"
+amp_gain = 0.7
+amp_mid = 3.0
+amp_treble = 1.0
+cab_on = true
+cab_model = "closed_4x12"
