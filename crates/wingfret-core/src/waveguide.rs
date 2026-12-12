@@ -345,6 +345,7 @@ pub struct WaveguideBank {
     pending: bool,
     tap_frac: [[f32; MAX_TAPS]; MAX_STRINGS],
     action_mm: f32,
+    fretted_decay_per_khz: f32,
     bridge_def: wingfret_instrument::BridgeDef,
     impedance: [f32; MAX_STRINGS],
     /// Collision clearance at the next fret per mm of action; infinite = off.
@@ -376,6 +377,7 @@ impl WaveguideBank {
             pending: false,
             tap_frac: [[0.0; MAX_TAPS]; MAX_STRINGS],
             action_mm: 1.8,
+            fretted_decay_per_khz: 0.0,
             bridge_def: wingfret_instrument::BridgeDef {
                 admittance: 0.0,
                 modes: Vec::new(),
@@ -446,8 +448,15 @@ impl WaveguideBank {
         let semis = self.semis(s, v.stop.cur, v.bend.cur);
         let f1 = self.open_hz[s] as f64 * (semis as f64 / 12.0).exp2();
         let n_total = fs / f1;
-        let (t60_lo, t60_hi) =
-            decay_times(p.t60_low, p.t60_high, v.damping_amount(), v.termination, v.palm);
+        let stop_loss = fretted_loss(self.fretted_decay_per_khz, v.termination, f1 as f32);
+        let (t60_lo, t60_hi) = decay_times(
+            p.t60_low,
+            p.t60_high,
+            v.damping_amount(),
+            v.termination,
+            v.palm,
+            stop_loss,
+        );
         let loss = LossCoefs::design(t60_lo, t60_hi, p.loss_corner_hz as f64, f1, fs);
         let was_valid = v.disp_valid;
         let redesign = !v.disp_valid || (semis - v.disp_semis).abs() > DISPERSION_REDESIGN_SEMIS;
@@ -516,19 +525,28 @@ impl WaveguideBank {
     }
 }
 
+/// What a fretted note loses at the finger behind the fret, as 1 / T60 (per second): a little at
+/// every reflection, so it grows with the note's pitch (`per_khz` for each kHz of it). Open
+/// strings and fretless fingertips (which have their own loss) get none.
+pub(crate) fn fretted_loss(per_khz: f32, termination: Termination, f1_hz: f32) -> f32 {
+    if termination == Termination::HardFret { per_khz * f1_hz * 0.001 } else { 0.0 }
+}
+
 /// Decay times (60 dB) of low partials and of the highest partials, seconds, for a string with
-/// open-string decays `t60_low`/`t60_high` under extra damping `amount` (0..1), its stop and a
-/// palm mute (the palm's local loss is separate: it depends on where the palm rests).
+/// open-string decays `t60_low`/`t60_high` under extra damping `amount` (0..1), its stop (with
+/// `stop_loss`, see [`fretted_loss`]) and a palm mute (the palm's local loss is separate: it
+/// depends on where the palm rests).
 pub(crate) fn decay_times(
     t60_low: f32,
     t60_high: f32,
     amount: f32,
     termination: Termination,
     palm: f32,
+    stop_loss: f32,
 ) -> (f64, f64) {
     let amount = amount as f64;
-    let mut rate_lo = 1.0 / t60_low as f64 + amount * amount * 20.0;
-    let mut rate_hi = 1.0 / t60_high as f64 + amount * 60.0;
+    let mut rate_lo = 1.0 / t60_low as f64 + amount * amount * 20.0 + stop_loss as f64;
+    let mut rate_hi = 1.0 / t60_high as f64 + amount * 60.0 + stop_loss as f64;
     if termination == Termination::Finger {
         // The fingertip is a soft, slightly lossy stop: highs fade sooner, the fundamental
         // still sustains (a fretless bass keeps most of its sustain).
@@ -875,6 +893,7 @@ impl StringBank for WaveguideBank {
             self.params[s] = self.base[s].strings(self.heavy).in_plane(&self.plane, s);
         }
         self.action_mm = inst.action_mm;
+        self.fretted_decay_per_khz = inst.fretted_decay_per_khz;
         let mut imp = [1.0f32; MAX_STRINGS];
         for (s, d) in inst.strings.iter().take(self.n).enumerate() {
             // Wave impedance T / c with c = 2 L f.

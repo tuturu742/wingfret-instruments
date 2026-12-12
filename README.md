@@ -81,6 +81,8 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
   and settles in about a second: most on wound strings and hard notes (Wren 22 cents at full velocity,
   Rook 6, the basses 4 to 9; `pluck_glide_cents` in the instrument file). "Pitch Glide" (Feel tab)
   scales it; 0 % plays every note dead in tune from its first moment.
+- **Sustain:** every guitar has its own sustain per string, and on the Wren and the Swift notes high
+  up the neck fade sooner (`t60_low_s` per string and `fretted_decay_per_khz` in the instrument file).
 - **Pick snap:** a picked note's first tenth of a second is brighter than what rings on, more so the
   harder the note and the pick ("Pick Hardness"). Fingered notes have none.
 - **String beating:** a real string swings in two planes, a little apart in pitch and decay, so its

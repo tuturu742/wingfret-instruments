@@ -38,6 +38,10 @@ glibc 2.35 or newer).
 - Notes start a few cents sharp and settle in about a second, as on a real string stretched by
   its own swing: most on wound strings and hard notes, set per instrument from the sampled
   references (`pluck_glide_cents`), scaled by "Pitch Glide" (0 % = dead in tune from the start).
+- Each six- and seven-string guitar has its own sustain per string, fitted to its sampled
+  reference (how much a note fades in two seconds was 2.7 to 5.8 dB off across 14 notes, now 1.7
+  to 3.0 dB). Notes high up the neck fade sooner on the Wren and a little on the Swift
+  (`fretted_decay_per_khz`), as on Guitar VC and SC; the other references do not show it.
 - Picked notes start brighter than they ring on: above 3 kHz the first moments are up to 7 dB
   stronger and settle within 0.2 s, as on Ample's picked takes (4 to 9 dB over Wingfret before).
   Harder notes and harder picks snap more.
