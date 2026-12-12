@@ -19,8 +19,13 @@ use crate::params::{
     AmpVoicingParam, CabParam, PatternParam, PluckingParam, SelectorParam, StrumModeParam,
     VoicingParam, WingfretParams,
 };
-use nice_plug::prelude::{Enum, EnumParam, FloatParam, Param, ParamSetter};
+use nice_plug::plugin::ParamValue;
+use nice_plug::prelude::{
+    BoolParam, Enum, EnumParam, FloatParam, IntParam, Param, ParamPtr, ParamSetter, Params,
+    PluginState,
+};
 use serde::Deserialize;
+use std::collections::{BTreeMap, HashMap};
 
 /// Every factory preset file.
 pub const FACTORY: &[&str] = &[
@@ -130,6 +135,71 @@ fn enum_by_id<T: Enum>(id: &str) -> Option<T> {
     T::ids()?.iter().position(|i| *i == id).map(T::from_index)
 }
 
+/// Where a preset's values go: the host's parameters, or a saved state.
+trait Sink {
+    fn float(&mut self, param: &FloatParam, v: f32);
+    fn int(&mut self, param: &IntParam, v: i32);
+    fn boolean(&mut self, param: &BoolParam, v: bool);
+    fn choice<T: Enum + PartialEq + 'static>(&mut self, param: &EnumParam<T>, v: T);
+}
+
+struct Host<'a, 'b>(&'a ParamSetter<'b>);
+
+impl Host<'_, '_> {
+    fn set<P: Param>(&self, param: &P, value: P::Plain) {
+        self.0.begin_set_parameter(param);
+        self.0.set_parameter(param, value);
+        self.0.end_set_parameter(param);
+    }
+}
+
+impl Sink for Host<'_, '_> {
+    fn float(&mut self, param: &FloatParam, v: f32) {
+        self.set(param, v);
+    }
+    fn int(&mut self, param: &IntParam, v: i32) {
+        self.set(param, v);
+    }
+    fn boolean(&mut self, param: &BoolParam, v: bool) {
+        self.set(param, v);
+    }
+    fn choice<T: Enum + PartialEq + 'static>(&mut self, param: &EnumParam<T>, v: T) {
+        self.set(param, v);
+    }
+}
+
+struct State {
+    ids: HashMap<ParamPtr, String>,
+    params: BTreeMap<String, ParamValue>,
+}
+
+impl State {
+    fn put(&mut self, ptr: ParamPtr, v: ParamValue) {
+        let id = self.ids.get(&ptr).expect("a preset parameter is in the parameter map");
+        self.params.insert(id.clone(), v);
+    }
+}
+
+impl Sink for State {
+    fn float(&mut self, param: &FloatParam, v: f32) {
+        self.put(param.as_ptr(), ParamValue::F32(v));
+    }
+    fn int(&mut self, param: &IntParam, v: i32) {
+        self.put(param.as_ptr(), ParamValue::I32(v));
+    }
+    fn boolean(&mut self, param: &BoolParam, v: bool) {
+        self.put(param.as_ptr(), ParamValue::Bool(v));
+    }
+    fn choice<T: Enum + PartialEq + 'static>(&mut self, param: &EnumParam<T>, v: T) {
+        // Saved by the variant's id where it has one, as the plugin saves its own state.
+        let value = match T::ids() {
+            Some(ids) => ParamValue::String(ids[v.to_index()].to_string()),
+            None => ParamValue::I32(v.to_index() as i32),
+        };
+        self.put(param.as_ptr(), value);
+    }
+}
+
 impl Preset {
     /// Every enum value names a known variant.
     pub fn check(&self) -> Result<(), String> {
@@ -155,51 +225,61 @@ impl Preset {
     /// Sets the parameters through the host (each change is one automation gesture).
     /// `instruments`: the entry's instrument names in selector order.
     pub fn apply(&self, p: &WingfretParams, setter: &ParamSetter, instruments: &[&str]) {
-        fn set<P: Param>(setter: &ParamSetter, param: &P, value: P::Plain) {
-            setter.begin_set_parameter(param);
-            setter.set_parameter(param, value);
-            setter.end_set_parameter(param);
+        self.visit(p, instruments, &mut Host(setter));
+    }
+
+    /// The preset as plugin state, as a host saves it: the parameters the preset defines and
+    /// nothing else, so loading it leaves the performance settings and the rest alone, like
+    /// [`apply`](Self::apply). `version`: the plugin version.
+    pub fn state(&self, p: &WingfretParams, instruments: &[&str], version: &str) -> PluginState {
+        let ids = p.param_map().into_iter().map(|(id, ptr, _)| (ptr, id)).collect();
+        let mut out = State { ids, params: BTreeMap::new() };
+        self.visit(p, instruments, &mut out);
+        PluginState { version: version.to_string(), params: out.params, fields: BTreeMap::new() }
+    }
+
+    /// Every parameter a preset defines with its value: the preset's, or the default.
+    fn visit<S: Sink>(&self, p: &WingfretParams, instruments: &[&str], to: &mut S) {
+        fn float<S: Sink>(to: &mut S, param: &FloatParam, v: Option<f32>) {
+            to.float(param, v.unwrap_or(param.default_plain_value()));
         }
-        fn float(setter: &ParamSetter, param: &FloatParam, v: Option<f32>) {
-            set(setter, param, v.unwrap_or(param.default_plain_value()));
-        }
-        fn choice<T: Enum + PartialEq + 'static>(
-            setter: &ParamSetter,
+        fn choice<S: Sink, T: Enum + PartialEq + 'static>(
+            to: &mut S,
             param: &EnumParam<T>,
             id: &Option<String>,
         ) {
             let v = id.as_deref().and_then(enum_by_id::<T>).unwrap_or(param.default_plain_value());
-            set(setter, param, v);
+            to.choice(param, v);
         }
         if let Some(i) = instruments.iter().position(|n| n.eq_ignore_ascii_case(&self.instrument)) {
-            set(setter, &p.instrument, i as i32);
+            to.int(&p.instrument, i as i32);
         }
         let v = &self.values;
-        choice(setter, &p.pickup, &v.pickup);
-        float(setter, &p.pick_position, v.pick_position);
-        float(setter, &p.pick_hardness, v.pick_hardness);
-        choice(setter, &p.plucking, &v.plucking);
-        set(setter, &p.fretless, v.fretless.unwrap_or(false));
-        choice(setter, &p.string_set, &v.strings);
-        float(setter, &p.piezo_mix, v.piezo_mix);
-        float(setter, &p.noise, v.noise);
-        float(setter, &p.fret_buzz, v.fret_buzz);
-        float(setter, &p.humanize, v.humanize);
-        choice(setter, &p.strum_mode, &v.strum_mode);
-        choice(setter, &p.strum_voicing, &v.strum_voicing);
-        choice(setter, &p.strum_pattern, &v.strum_pattern);
-        float(setter, &p.output_trim, v.output_trim);
-        float(setter, &p.di_tilt, v.di_tilt);
-        set(setter, &p.amp_on, v.amp_on.unwrap_or(false));
-        choice(setter, &p.amp_voicing, &v.amp_voicing);
-        float(setter, &p.amp_gain, v.amp_gain);
-        float(setter, &p.amp_bass, v.amp_bass);
-        float(setter, &p.amp_mid, v.amp_mid);
-        float(setter, &p.amp_treble, v.amp_treble);
-        float(setter, &p.amp_level, v.amp_level);
-        set(setter, &p.cab_on, v.cab_on.unwrap_or(false));
-        choice(setter, &p.cab_model, &v.cab_model);
-        float(setter, &p.cab_mix, v.cab_mix);
+        choice(to, &p.pickup, &v.pickup);
+        float(to, &p.pick_position, v.pick_position);
+        float(to, &p.pick_hardness, v.pick_hardness);
+        choice(to, &p.plucking, &v.plucking);
+        to.boolean(&p.fretless, v.fretless.unwrap_or(false));
+        choice(to, &p.string_set, &v.strings);
+        float(to, &p.piezo_mix, v.piezo_mix);
+        float(to, &p.noise, v.noise);
+        float(to, &p.fret_buzz, v.fret_buzz);
+        float(to, &p.humanize, v.humanize);
+        choice(to, &p.strum_mode, &v.strum_mode);
+        choice(to, &p.strum_voicing, &v.strum_voicing);
+        choice(to, &p.strum_pattern, &v.strum_pattern);
+        float(to, &p.output_trim, v.output_trim);
+        float(to, &p.di_tilt, v.di_tilt);
+        to.boolean(&p.amp_on, v.amp_on.unwrap_or(false));
+        choice(to, &p.amp_voicing, &v.amp_voicing);
+        float(to, &p.amp_gain, v.amp_gain);
+        float(to, &p.amp_bass, v.amp_bass);
+        float(to, &p.amp_mid, v.amp_mid);
+        float(to, &p.amp_treble, v.amp_treble);
+        float(to, &p.amp_level, v.amp_level);
+        to.boolean(&p.cab_on, v.cab_on.unwrap_or(false));
+        choice(to, &p.cab_model, &v.cab_model);
+        float(to, &p.cab_mix, v.cab_mix);
     }
 
     /// Numeric values that the parameter would clamp (for tests and tools).

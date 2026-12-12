@@ -99,6 +99,11 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
 - **Presets:** the Preset menu in the window header loads a factory sound (instrument, pickups, plucking,
   strummer, amp and cabinet); anything a preset does not set goes back to its default. Presets are
   plain TOML files in `presets/`.
+  The same presets come as files in the download's `presets/` folder, for hosts that list presets
+  themselves: copy `presets/vst3/Wingfret` into `~/.vst3/presets/` for the VST 3 plugin (standard
+  `.vstpreset` files), or point a host that loads saved plugin state at `presets/clap/` (in Spinus:
+  right-click the channel's name, Preset files, Add a folder of its preset files). Loading one sets
+  the same parameters as the menu and leaves the rest alone.
 - **Piezo:** "Piezo Mix" blends the under-saddle piezo into the main output; it also has its own output.
 - **Outputs:** main (stereo or mono), one per string and the piezo, as auxiliary outputs.
 - **Controllers:** mod wheel (CC 1) = vibrato, CC 4 = palm mute amount, CC 64 = sustain (let notes ring), pitch wheel
