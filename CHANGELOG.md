@@ -53,6 +53,8 @@ glibc 2.35 or newer).
   lead or strummer sounds; Heavy-string presets for the Kestrel, Noctule and Tawny).
 
 ### Interface
+  They also come as preset files (`presets/` in the download): VST 3 `.vstpreset` files and CLAP
+  state files, for hosts that list presets themselves.
 - The instrument drawn to scale (wing bodies, feather headstocks), showing what is played where;
   left-handed view; every parameter in tabs.
 

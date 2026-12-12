@@ -9,6 +9,7 @@ pub mod editor;
 mod ir;
 pub mod palette;
 mod params;
+pub mod preset_files;
 pub mod presets;
 pub mod shared;
 pub mod state;
