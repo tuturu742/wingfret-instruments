@@ -153,6 +153,9 @@ pub struct EngineSettings {
     /// How much a plucked string starts sharp before it settles (1 = the instrument's own
     /// `pluck_glide_cents`, 0 = none, the default here: the plugin and scripts turn it on).
     pub pitch_glide: f32,
+    /// How much of the strings' second plane of vibration plays (0..1): partials beat slowly
+    /// and notes fade fast at first, slowly later. 0 (the default here) plays one plane.
+    pub string_beating: f32,
     /// Humaniser amount (0 = off): late timing, velocity and pick position variation.
     pub humanize: f32,
     /// Humaniser seed: the same seed plays the same variations at the same song positions.
@@ -194,6 +197,7 @@ impl Default for EngineSettings {
             noise: 0.5,
             fret_buzz: 0.0,
             pitch_glide: 0.0,
+            string_beating: 0.0,
             humanize: 0.0,
             humanize_seed: 1,
             lookahead_ms: 0.0,
@@ -374,6 +378,7 @@ impl Engine {
         self.performer.set_hand_lock(s.hand_lock);
         self.output.configure(&s.output);
         self.bank.set_fret_buzz(s.fret_buzz);
+        self.bank.set_beating(s.string_beating);
         for i in 0..self.n {
             self.bank.set_base_damping(i, (s.damping + s.string_damping[i]).min(1.0));
             self.bank.set_idle_damping(i, s.idle_mute && self.performer.sounding(i).is_none());
@@ -422,6 +427,9 @@ impl Engine {
         }
         if new.fret_buzz != old.fret_buzz {
             self.bank.set_fret_buzz(new.fret_buzz);
+        }
+        if new.string_beating != old.string_beating {
+            self.bank.set_beating(new.string_beating);
         }
         for i in 0..self.n {
             if new.damping != old.damping || new.string_damping[i] != old.string_damping[i] {

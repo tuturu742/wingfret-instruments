@@ -4,8 +4,16 @@
 //! stops, bends, damping, mutes) goes to both banks, so the other one is ready the moment it is
 //! chosen; sound (plucks, noise, processing) only to the active one. Switching resets the new
 //! bank's strings (what was ringing in the old one stops).
+//!
+//! Each model is there twice: the second copy plays the strings' other plane of vibration (see
+//! [`Plane`]), a little detuned and longer-lived, and is added to the first. It only runs while
+//! "string beating" is above 0.
 
-use crate::bank::{BankOutput, Damping, Excitation, Glide, NoiseBurst, Stop, StringBank, Taps};
+use crate::bank::{
+    BankOutput, Damping, Excitation, ExcitationKind, FIRST_PLANE_T60_SCALE, Glide, NoiseBurst,
+    Plane, SECOND_PLANE_DETUNE_HZ, SECOND_PLANE_INHARMONICITY_SCALE, SECOND_PLANE_LEVEL,
+    SECOND_PLANE_MAX_HZ, SECOND_PLANE_T60_SCALE, Stop, StringBank, Taps,
+};
 use crate::{Capacity, ModalBank, WaveguideBank};
 use wingfret_instrument::InstrumentDef;
 
@@ -24,13 +32,33 @@ pub struct Banks {
     kind: BankKind,
     wave: WaveguideBank,
     modal: ModalBank,
+    /// The strings' second plane, per model, and its block.
+    wave2: WaveguideBank,
+    modal2: ModalBank,
+    out2: Option<BankOutput>,
+    /// 0 = one plane only.
+    beating: f32,
 }
 
 macro_rules! both {
     ($self:ident . $f:ident ( $($a:expr),* )) => {{
         $self.wave.$f($($a),*);
         $self.modal.$f($($a),*);
+        $self.wave2.$f($($a),*);
+        $self.modal2.$f($($a),*);
     }};
+}
+
+/// The active model's second plane, while it plays.
+macro_rules! second {
+    ($self:ident . $f:ident ( $($a:expr),* )) => {
+        if $self.beating > 0.0 {
+            match $self.kind {
+                BankKind::Waveguide => $self.wave2.$f($($a),*),
+                BankKind::Modal => $self.modal2.$f($($a),*),
+            }
+        }
+    };
 }
 
 macro_rules! active {
@@ -60,6 +88,39 @@ impl Banks {
         let n = self.string_count();
         for s in 0..n {
             active!(self.reset(s));
+            second!(self.reset(s));
+        }
+    }
+
+    /// How much of the strings' second plane plays (0..1): slow beating of the partials and a
+    /// fade that is fast at first and slow later. 0 plays one plane, as before, at half the
+    /// cost. Real-time safe.
+    pub fn set_beating(&mut self, amount: f32) {
+        let amount = amount.clamp(0.0, 1.0);
+        if amount == self.beating {
+            return;
+        }
+        let was_off = self.beating == 0.0;
+        self.beating = amount;
+        // The first plane dies sooner as the second, longer one comes in.
+        let first =
+            Plane { t60_scale: 1.0 + (FIRST_PLANE_T60_SCALE - 1.0) * amount, ..Plane::default() };
+        self.wave.set_plane(first);
+        self.modal.set_plane(first);
+        let second = Plane {
+            t60_scale: SECOND_PLANE_T60_SCALE,
+            inharmonicity_scale: SECOND_PLANE_INHARMONICITY_SCALE,
+            detune_hz: SECOND_PLANE_DETUNE_HZ,
+            max_hz: SECOND_PLANE_MAX_HZ,
+        };
+        self.wave2.set_plane(second);
+        self.modal2.set_plane(second);
+        if was_off {
+            // It sat out while off: start it silent.
+            for s in 0..self.string_count() {
+                self.wave2.reset(s);
+                self.modal2.reset(s);
+            }
         }
     }
 
@@ -100,6 +161,7 @@ impl Banks {
 impl StringBank for Banks {
     fn prepare(&mut self, sample_rate: f32, caps: &Capacity) {
         both!(self.prepare(sample_rate, caps));
+        self.out2 = Some(BankOutput::new(caps));
     }
     fn set_instrument(&mut self, inst: &InstrumentDef) {
         both!(self.set_instrument(inst));
@@ -118,6 +180,12 @@ impl StringBank for Banks {
     }
     fn excite(&mut self, s: usize, e: &Excitation) {
         active!(self.excite(s, e));
+        // A pick or a finger sets the string swinging in both planes; a hammer, a tap, a
+        // thumb or a pop drives it straight at the frets.
+        if matches!(e.kind, ExcitationKind::Pick { .. } | ExcitationKind::Finger) {
+            let e2 = Excitation { velocity: e.velocity * SECOND_PLANE_LEVEL * self.beating, ..*e };
+            second!(self.excite(s, &e2));
+        }
     }
     fn damp(&mut self, s: usize, d: &Damping) {
         both!(self.damp(s, d));
@@ -130,18 +198,23 @@ impl StringBank for Banks {
     }
     fn touch(&mut self, s: usize, fraction: f32, amount: f32, hold_ms: f32) {
         active!(self.touch(s, fraction, amount, hold_ms));
+        second!(self.touch(s, fraction, amount, hold_ms));
     }
     fn retake(&mut self, s: usize, fade_ms: f32) {
         active!(self.retake(s, fade_ms));
+        second!(self.retake(s, fade_ms));
     }
     fn restart(&mut self, s: usize) {
         active!(self.restart(s));
+        second!(self.restart(s));
     }
     fn inject(&mut self, s: usize, burst: &NoiseBurst) {
         active!(self.inject(s, burst));
     }
     fn set_fret_buzz(&mut self, amount: f32) {
-        both!(self.set_fret_buzz(amount));
+        // The second plane swings along the frets, not into them.
+        self.wave.set_fret_buzz(amount);
+        self.modal.set_fret_buzz(amount);
     }
     fn set_heavy_strings(&mut self, heavy: bool) {
         both!(self.set_heavy_strings(heavy));
@@ -160,8 +233,25 @@ impl StringBank for Banks {
             BankKind::Waveguide => self.wave.process(taps, out, frames),
             BankKind::Modal => self.modal.process(taps, out, frames),
         }
+        if self.beating > 0.0
+            && let Some(out2) = self.out2.as_mut()
+        {
+            match self.kind {
+                BankKind::Waveguide => self.wave2.process(taps, out2, frames),
+                BankKind::Modal => self.modal2.process(taps, out2, frames),
+            }
+            // Both planes start in step, so their sum is scaled back to one plane's level.
+            let gain = 1.0 / (1.0 + SECOND_PLANE_LEVEL * self.beating);
+            let n = self.wave.string_count();
+            out.mix(out2, n, taps.count.min(crate::MAX_TAPS), gain);
+        }
     }
     fn is_silent(&self) -> bool {
         active!(self.is_silent())
+            && (self.beating == 0.0
+                || match self.kind {
+                    BankKind::Waveguide => self.wave2.is_silent(),
+                    BankKind::Modal => self.modal2.is_silent(),
+                })
     }
 }

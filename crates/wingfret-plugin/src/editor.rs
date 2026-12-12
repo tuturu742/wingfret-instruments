@@ -367,7 +367,7 @@ impl NiceEguiApp for Editor {
                         slider(ui, &setter, n, "Pitch glide", &p.pitch_glide);
                         slider(ui, &setter, n, "Humanize", &p.humanize);
                         slider(ui, &setter, n, "Humanize seed", &p.humanize_seed);
-                        skip(ui, n);
+                        slider(ui, &setter, n, "String beating", &p.string_beating);
                         skip(ui, n);
                         slider(ui, &setter, n, "Output trim", &p.output_trim);
                         slider(ui, &setter, n, "DI tilt", &p.di_tilt);

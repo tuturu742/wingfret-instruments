@@ -38,6 +38,9 @@ glibc 2.35 or newer).
 - Notes start a few cents sharp and settle in about a second, as on a real string stretched by
   its own swing: most on wound strings and hard notes, set per instrument from the sampled
   references (`pluck_glide_cents`), scaled by "Pitch Glide" (0 % = dead in tune from the start).
+- Strings swing in two planes (both string models): the second is quieter, a tenth of a hertz off
+  and longer-lived, so partials beat slowly and stray from a straight decay by about 1 dB, as on
+  Ample's takes (0.5 to 1.9 dB). "String Beating" sets how much of it plays; 0 % is one plane.
 
 ### Playing
 - Automatic fingering for single notes and chords, with a hand position that can be held from the

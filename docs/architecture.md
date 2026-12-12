@@ -289,6 +289,7 @@ Bidirectional waveguide (two delay lines) so excitation and taps at any position
 - **Termination types**: hard fret (rigid reflection), finger (soft, lossy reflection; fretless "mwah"), open (nut).
 - **Tuning compensation**: subtract loop filters' phase delay from the delay length. Per-string intonation compensation (saddle compensation, stiffness sharpening, fretting-pressure sharpening).
 - **Nonlinear extras** (switchable, locally oversampled): string-fret/fingerboard collision (required for slap and fret buzz), tension modulation (pitch glide on hard plucks; built as a decaying tension offset set by each pluck in the engine, the same for both string models).
+- **Two planes of vibration**: `Banks` runs each string model twice. The second copy is the plane along the frets: 0.15 of the first plane's level, detuned 0.1 Hz (open string, sign and size varied per string), 1.3 times the decay time, no fret contact, picks and fingers only. The planes are summed before the pickups and scaled back to one plane's level. Off (one plane) at "String Beating" 0.
 
 ### 8.2 Modal engine
 Bank of damped resonators with mode shapes; heavier but more accurate for slap, body coupling and inharmonic basses. Same `StringBank` interface (`ModalBank`; `Banks` holds both and switches at run time without allocating).

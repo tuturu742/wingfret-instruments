@@ -22,7 +22,7 @@
 
 use crate::bank::{
     BankOutput, Damping, Excitation, ExcitationKind, Glide, HEAVY_CORNER_SCALE, HEAVY_GAUGE_SCALE,
-    HEAVY_INHARMONICITY_SCALE, HEAVY_T60_LOW_SCALE, NoiseBurst, Stop, StringBank, Taps,
+    HEAVY_INHARMONICITY_SCALE, HEAVY_T60_LOW_SCALE, NoiseBurst, Plane, Stop, StringBank, Taps,
     Termination,
 };
 use crate::bridge::Bridge;
@@ -130,6 +130,17 @@ impl StringParams {
             t60_low: self.t60_low * HEAVY_T60_LOW_SCALE,
             loss_corner_hz: self.loss_corner_hz * HEAVY_CORNER_SCALE,
             gauge_m: self.gauge_m * HEAVY_GAUGE_SCALE,
+            ..self
+        }
+    }
+
+    /// String `s` as it swings in `plane`.
+    fn in_plane(self, plane: &Plane, s: usize) -> Self {
+        Self {
+            open_note: self.open_note + plane.detune_semis(s, midi_to_hz(self.open_note, 440.0)),
+            b_open: self.b_open * plane.inharmonicity_scale,
+            t60_low: self.t60_low * plane.t60_scale,
+            t60_high: self.t60_high * plane.t60_scale,
             ..self
         }
     }
@@ -326,6 +337,7 @@ pub struct WaveguideBank {
     /// The instrument's own strings; `params` are these or a heavier set.
     base: [StringParams; MAX_STRINGS],
     heavy: bool,
+    plane: Plane,
     open_hz: [f32; MAX_STRINGS],
     voices: Vec<Voice>,
     bridge: Bridge,
@@ -356,6 +368,7 @@ impl WaveguideBank {
             params: [StringParams::default(); MAX_STRINGS],
             base: [StringParams::default(); MAX_STRINGS],
             heavy: false,
+            plane: Plane::default(),
             open_hz: [0.0; MAX_STRINGS],
             voices: Vec::new(),
             bridge: Bridge::default(),
@@ -371,6 +384,21 @@ impl WaveguideBank {
             impedance: [1.0; MAX_STRINGS],
             buzz_clearance: BUZZ_CLEARANCE_MAX,
         }
+    }
+
+    /// Which plane of the strings this bank plays (see [`Plane`]). Real-time safe.
+    pub fn set_plane(&mut self, plane: Plane) {
+        if plane == self.plane {
+            return;
+        }
+        self.plane = plane;
+        for s in 0..self.n {
+            self.params[s] = self.base[s].strings(self.heavy).in_plane(&self.plane, s);
+            let v = &mut self.voices[s];
+            v.dirty = true;
+            v.disp_semis = f32::INFINITY;
+        }
+        self.set_reference_pitch(self.a4_hz);
     }
 
     pub fn string_count(&self) -> usize {
@@ -844,7 +872,7 @@ impl StringBank for WaveguideBank {
                 max_stages: stages,
                 gauge_m: d.gauge_in * 0.0254,
             };
-            self.params[s] = self.base[s].strings(self.heavy);
+            self.params[s] = self.base[s].strings(self.heavy).in_plane(&self.plane, s);
         }
         self.action_mm = inst.action_mm;
         let mut imp = [1.0f32; MAX_STRINGS];
@@ -1173,7 +1201,7 @@ impl StringBank for WaveguideBank {
         self.heavy = heavy;
         for s in 0..self.n {
             // The dispersion keeps its stage count (a change would jump on a sounding string).
-            self.params[s] = self.base[s].strings(heavy);
+            self.params[s] = self.base[s].strings(heavy).in_plane(&self.plane, s);
             let v = &mut self.voices[s];
             v.dirty = true;
             // Redesign the dispersion for the new stiffness, ramped like a fret change.
