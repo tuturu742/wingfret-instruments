@@ -9,6 +9,7 @@ headstock = "wren"
 fret_count = 24
 action_mm = 1.8
 pluck_glide_cents = 22
+fretted_decay_per_khz = 0.12
 
 [[strings]]
 note = 64
@@ -16,7 +17,7 @@ scale_length_m = 0.648
 gauge_in = 0.010
 tension_n = 72
 inharmonicity = 4.0e-5
-t60_low_s = 10.0
+t60_low_s = 15.6
 t60_high_s = 3.00
 loss_corner_hz = 1200
 
@@ -26,7 +27,7 @@ scale_length_m = 0.648
 gauge_in = 0.013
 tension_n = 68
 inharmonicity = 6.0e-5
-t60_low_s = 12.0
+t60_low_s = 19.2
 t60_high_s = 3.00
 loss_corner_hz = 1200
 
@@ -36,7 +37,7 @@ scale_length_m = 0.648
 gauge_in = 0.017
 tension_n = 74
 inharmonicity = 1.2e-4
-t60_low_s = 14.0
+t60_low_s = 22.4
 t60_high_s = 3.00
 loss_corner_hz = 1200
 
@@ -47,7 +48,7 @@ gauge_in = 0.026
 tension_n = 82
 wound = true
 inharmonicity = 4.0e-5
-t60_low_s = 16.0
+t60_low_s = 22.0
 t60_high_s = 3.00
 loss_corner_hz = 1200
 
@@ -58,7 +59,7 @@ gauge_in = 0.036
 tension_n = 87
 wound = true
 inharmonicity = 5.0e-5
-t60_low_s = 18.0
+t60_low_s = 28.8
 t60_high_s = 3.00
 loss_corner_hz = 1200
 
@@ -69,7 +70,7 @@ gauge_in = 0.046
 tension_n = 78
 wound = true
 inharmonicity = 6.0e-5
-t60_low_s = 20.0
+t60_low_s = 13.4
 t60_high_s = 3.00
 loss_corner_hz = 1200
 

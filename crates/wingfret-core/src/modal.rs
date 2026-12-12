@@ -29,7 +29,8 @@ use crate::pitch::{midi_to_hz, stop_length_m};
 use crate::waveguide::{
     BUZZ_CLEARANCE_MAX, CHUNK, DAMP_RAMP_MS, IDLE_MUTE_AMOUNT, NEXT_FRET_FRAC, RESET_LIMIT_MM,
     Ramp, SILENCE_MS, SLAP_CLEARANCE, SLAP_CONTACT_MS, TAIL_MIN_MS, contact, decay_times,
-    palm_resistance, pluck_rounding, strike_smoothing, strike_width, touch_resistance,
+    fretted_loss, palm_resistance, pluck_rounding, strike_smoothing, strike_width,
+    touch_resistance,
 };
 use crate::{Capacity, MAX_TAPS};
 use std::f32::consts::PI;
@@ -302,6 +303,7 @@ pub struct ModalBank {
     voices: Vec<Voice>,
     tap_frac: [[f32; MAX_TAPS]; MAX_STRINGS],
     action_mm: f32,
+    fretted_decay_per_khz: f32,
     buzz_clearance: f32,
     silent: bool,
     pending: bool,
@@ -332,6 +334,7 @@ impl ModalBank {
             voices: Vec::new(),
             tap_frac: [[0.0; MAX_TAPS]; MAX_STRINGS],
             action_mm: 1.8,
+            fretted_decay_per_khz: 0.0,
             buzz_clearance: BUZZ_CLEARANCE_MAX,
             silent: true,
             pending: false,
@@ -426,14 +429,16 @@ impl ModalBank {
         }
         let open_hz = self.open_hz[s];
         let capo = self.capo;
+        let per_khz = self.fretted_decay_per_khz;
         let v = &mut self.voices[s];
         let stop = if v.stop_stepped && v.stop.left > 0 { v.stop.cur.round() } else { v.stop.cur };
         let semis = capo + stop + v.bend.cur + p.intonation_cents * 0.01 * stop.clamp(0.0, 1.0);
         let f1 = open_hz * (semis / 12.0).exp2();
         let ratio = (v.bend.cur / 12.0).exp2();
         let b = p.b_open * ((capo + stop) / 6.0).exp2() / (ratio * ratio);
+        let stop_loss = fretted_loss(per_khz, v.termination, f1);
         let (t60_lo, t60_hi) =
-            decay_times(p.t60_low, p.t60_high, v.damping_cur, v.termination, v.palm);
+            decay_times(p.t60_low, p.t60_high, v.damping_cur, v.termination, v.palm, stop_loss);
         let loss = LossCoefs::design(t60_lo, t60_hi, p.loss_corner_hz as f64, f1 as f64, fs as f64);
         // Point dashpots: a mode decays at 2 r f1 sin^2 (r = resistance / wave impedance).
         let palm_frac = (v.palm_pos_m / len).clamp(0.0, 1.0);
@@ -519,6 +524,7 @@ impl StringBank for ModalBank {
             self.params[s] = self.base[s].strings(self.heavy).in_plane(&self.plane, s);
         }
         self.action_mm = inst.action_mm;
+        self.fretted_decay_per_khz = inst.fretted_decay_per_khz;
         // Wave impedance T / c with c = 2 L f, relative to the mean (as the waveguide's bridge).
         let mut z = [0.0f32; MAX_STRINGS];
         for (s, d) in inst.strings.iter().take(self.n).enumerate() {
