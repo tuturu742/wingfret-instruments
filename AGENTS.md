@@ -1,6 +1,7 @@
 # Rules for coding agents
 
 Read `docs/architecture.md` (the design) and `docs/implementation-plan.md` (the order of work) first.
+`docs/roadmap.md` lists what is still open; update it when an item is done or a new one is found.
 
 1. **Real-time safety.** Code reachable from `process()` must not allocate, lock, do I/O, log or make
    system calls. All buffers are sized in `prepare()` from `Capacity`.
