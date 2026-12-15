@@ -16,8 +16,8 @@
 //! ```
 
 use crate::params::{
-    AmpVoicingParam, CabParam, PatternParam, PluckingParam, SelectorParam, StrumModeParam,
-    VoicingParam, WingfretParams,
+    AmpVoicingParam, CabParam, PatternParam, PluckingParam, SelectorParam, StringsParam,
+    StrumModeParam, VoicingParam, WingfretParams,
 };
 use nice_plug::plugin::ParamValue;
 use nice_plug::prelude::{
@@ -214,6 +214,7 @@ impl Preset {
         }
         check_enum!(pickup, SelectorParam);
         check_enum!(plucking, PluckingParam);
+        check_enum!(strings, StringsParam);
         check_enum!(strum_mode, StrumModeParam);
         check_enum!(strum_voicing, VoicingParam);
         check_enum!(strum_pattern, PatternParam);
@@ -361,6 +362,8 @@ mod tests {
             "name = \"x\"\nentry = \"bass\"\ninstrument = \"Tawny\"\n[values]\npickup = \"nope\"\n";
         assert!(parse(t).is_err());
         let t = "name = \"x\"\nentry = \"bass\"\ninstrument = \"Tawny\"\n[values]\nwhat = 1\n";
+        assert!(parse(t).is_err());
+        let t = "name = \"x\"\nentry = \"bass\"\ninstrument = \"Tawny\"\n[values]\nstrings = \"bogus\"\n";
         assert!(parse(t).is_err());
     }
 }

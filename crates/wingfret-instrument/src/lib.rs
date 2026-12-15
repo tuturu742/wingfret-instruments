@@ -316,7 +316,18 @@ impl InstrumentDef {
 /// Parse and validate an instrument file from TOML text.
 pub fn parse(text: &str) -> Result<Loaded, Error> {
     let raw: toml::Table = toml::from_str(text)?;
-    let version = raw.get("schema_version").and_then(|v| v.as_integer()).unwrap_or(0) as u32;
+    let version = match raw.get("schema_version") {
+        None => 0u32,
+        Some(v) => match v.as_integer() {
+            Some(n) if n >= 0 && n <= u32::MAX as i64 => n as u32,
+            Some(n) if n > u32::MAX as i64 => return Err(Error::TooNew { found: u32::MAX }),
+            _ => {
+                // Let TOML deserialization produce a typed Parse error (or reject negative/non-int).
+                let _: u32 = v.clone().try_into()?;
+                return Err(Error::TooNew { found: u32::MAX });
+            }
+        },
+    };
     if version > SCHEMA_VERSION {
         return Err(Error::TooNew { found: version });
     }
@@ -439,6 +450,14 @@ pub fn validate(mut def: InstrumentDef) -> Result<Loaded, Error> {
     ] {
         c.f(&format!("fingering {name}"), v, 0.0, 1000.0);
     }
+    if def.midi.octave_offset < -4 || def.midi.octave_offset > 4 {
+        let orig = def.midi.octave_offset;
+        def.midi.octave_offset = orig.clamp(-4, 4);
+        c.warnings.push(format!(
+            "midi octave_offset: {orig} out of range [-4, 4], set to {}",
+            def.midi.octave_offset
+        ));
+    }
     Ok(Loaded { def, warnings })
 }
 
@@ -524,6 +543,16 @@ mod tests {
         let d = parse(text).unwrap().def;
         assert!((d.pickup_position_m(0, 0) - 0.04).abs() < 1e-6);
         assert!((d.pickup_position_m(0, 1) - 0.05).abs() < 1e-6);
+    }
+
+    #[test]
+    fn schema_version_rejects_bad_types_and_overflows() {
+        let s = MIN.replace("schema_version = 1", r#"schema_version = "99""#);
+        assert!(matches!(parse(&s), Err(Error::Parse(_))));
+        let neg = MIN.replace("schema_version = 1", "schema_version = -1");
+        assert!(matches!(parse(&neg), Err(Error::Parse(_))));
+        let big = MIN.replace("schema_version = 1", "schema_version = 4294967297");
+        assert!(matches!(parse(&big), Err(Error::TooNew { .. })));
     }
 
     #[test]

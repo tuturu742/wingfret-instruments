@@ -15,7 +15,7 @@
 //! and gives every mode a direct term, so the delay-free loop between the bridge and the strings
 //! is solved in closed form.
 
-use wingfret_instrument::{BridgeDef, MAX_STRINGS};
+use wingfret_instrument::{BridgeDef, BridgeMode, MAX_STRINGS};
 
 /// Most body modes.
 pub const MAX_MODES: usize = wingfret_instrument::MAX_BRIDGE_MODES;
@@ -157,6 +157,17 @@ impl Bridge {
     /// Configure from the instrument. `impedance[s]` is each string's wave impedance relative to
     /// the others (`T / c`); the admittance is scaled so their mean is 1.
     pub fn configure(&mut self, def: &BridgeDef, impedance: &[f32], fs: f32) {
+        self.configure_modes(def.admittance, &def.modes, impedance, fs);
+    }
+
+    /// Configure from fixed-slice bridge parameters without touching heap-owned definitions.
+    pub fn configure_modes(
+        &mut self,
+        admittance: f32,
+        modes: &[BridgeMode],
+        impedance: &[f32],
+        fs: f32,
+    ) {
         self.fs = fs;
         let n = impedance.len().min(MAX_STRINGS);
         let mean = impedance[..n].iter().sum::<f32>() / n.max(1) as f32;
@@ -165,10 +176,10 @@ impl Bridge {
             self.z[s] = if mean > 0.0 { z / mean } else { 1.0 };
         }
         self.z_total = self.z[..n].iter().sum();
-        self.count = def.modes.len().min(MAX_MODES);
+        self.count = modes.len().min(MAX_MODES);
         self.y0 = 0.0;
-        for (k, m) in def.modes.iter().take(self.count).enumerate() {
-            self.modes[k] = Mode::design(m.hz, m.q, def.admittance * m.weight, fs);
+        for (k, m) in modes.iter().take(self.count).enumerate() {
+            self.modes[k] = Mode::design(m.hz, m.q, admittance * m.weight, fs);
             self.y0 += self.modes[k].b0;
         }
         self.reset();
@@ -294,6 +305,15 @@ impl Bridge {
     pub fn string_excited(&mut self, s: usize, pluck: bool) {
         if s < MAX_STRINGS {
             self.fresh[s] = if pluck { 2 } else { 3 };
+        }
+    }
+
+    /// Clear per-string bridge state (when a single string is reset).
+    pub fn reset_string(&mut self, s: usize) {
+        if s < MAX_STRINGS {
+            self.prev_diff[s] = 0.0;
+            self.fresh[s] = 0;
+            self.preload[s].clear();
         }
     }
 

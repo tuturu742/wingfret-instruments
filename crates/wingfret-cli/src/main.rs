@@ -142,27 +142,32 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Cmd::Bench { instrument, sample_rate, seconds, rig, ir_ms, model } => {
             let inst = wingfret_instrument::load(&instrument).map_err(|e| e.to_string())?.def;
+            if sample_rate <= 0.0 || seconds <= 0.0 {
+                return Err("sample_rate and seconds must be positive".into());
+            }
             let n = inst.strings.len();
             let mut e = wingfret_perform::Engine::new(inst.clone(), sample_rate);
-            let settings = wingfret_perform::EngineSettings {
+            let mut settings = wingfret_perform::EngineSettings {
                 // As the plugin plays by default.
                 pitch_glide: 1.0,
                 string_beating: 1.0,
                 string_model: perform_script::string_model(&model).map_err(|e| e.to_string())?,
                 ..Default::default()
             };
+            // Disable keyswitches so extended-range instruments (Noctule) play all strings.
+            settings.performer.keyswitches = false;
             e.set_settings(&settings);
             let block = 256;
             let mut buf = vec![0.0f32; block];
             let mut right = vec![0.0f32; block];
-            let mut amp_cab = rig.then(|| {
+            let mut amp_cab = (rig || ir_ms.is_some()).then(|| {
                 use wingfret_core::cab::Cab;
                 use wingfret_core::rig::{CabChoice, Rig, RigSettings};
                 let mut r = Rig::new(sample_rate);
                 let mut set = RigSettings { amp_on: true, cab_on: true, ..Default::default() };
                 set.amp.voicing = wingfret_core::amp::Voicing::HighGain;
                 if let Some(ms) = ir_ms {
-                    let n = (ms * 0.001 * sample_rate) as usize;
+                    let n = (ms * 0.001 * sample_rate).max(1.0) as usize;
                     let ir: Vec<f32> = (0..n)
                         .map(|i| (-(i as f32) / (0.2 * n as f32)).exp() * ((i % 5) as f32 - 2.0))
                         .collect();
@@ -173,19 +178,22 @@ fn run(cli: Cli) -> Result<(), String> {
                 r
             });
             let total = (seconds * sample_rate) as usize;
-            let strum_every = (sample_rate * 0.5) as usize;
+            let strum_every = ((sample_rate * 0.5) as usize).max(1);
             let start = std::time::Instant::now();
             let mut pos = 0;
+            let mut prev_step: Option<u8> = None;
             while pos < total {
                 if pos % strum_every < block {
-                    for (s, d) in inst.strings.iter().enumerate().take(n) {
-                        let key = (d.note as u8).saturating_add(((pos / strum_every) % 5) as u8);
-                        e.handle(wingfret_perform::InputEvent::NoteOff {
-                            channel: 0,
-                            key: key.saturating_sub(1),
-                            voice_id: None,
-                        });
-                        let _ = s;
+                    let step = ((pos / strum_every) % 5) as u8;
+                    for d in inst.strings.iter().take(n) {
+                        if let Some(prev) = prev_step {
+                            e.handle(wingfret_perform::InputEvent::NoteOff {
+                                channel: 0,
+                                key: (d.note as u8).saturating_add(prev),
+                                voice_id: None,
+                            });
+                        }
+                        let key = (d.note as u8).saturating_add(step);
                         e.handle(wingfret_perform::InputEvent::NoteOn {
                             channel: 0,
                             key,
@@ -193,6 +201,7 @@ fn run(cli: Cli) -> Result<(), String> {
                             voice_id: None,
                         });
                     }
+                    prev_step = Some(step);
                 }
                 e.render(&mut buf);
                 if let Some(r) = amp_cab.as_mut() {

@@ -33,9 +33,11 @@ pub struct Shared {
     rate: AtomicU32,
     ir_status: RwLock<String>,
     /// Click-to-play from the instrument window: the last press, `(seq << 16) | (string << 8) |
-    /// fret` (0 = none yet), and the `seq` of the last released press.
+    /// fret` (0 = none yet), the `seq` of the last released press, and a monotonic counter that
+    /// survives editor close/reopen.
     audition_press: AtomicU32,
     audition_release: AtomicU32,
+    audition_next: AtomicU32,
 }
 
 impl Default for Shared {
@@ -57,6 +59,7 @@ impl Default for Shared {
             ir_status: RwLock::new(String::new()),
             audition_press: AtomicU32::new(0),
             audition_release: AtomicU32::new(0),
+            audition_next: AtomicU32::new(0),
         }
     }
 }
@@ -83,6 +86,16 @@ pub struct Audition {
 }
 
 impl Shared {
+    /// GUI: allocate a non-zero press sequence number that survives editor close/reopen.
+    pub fn next_audition_seq(&self) -> u16 {
+        loop {
+            let n = (self.audition_next.fetch_add(1, Ordering::AcqRel).wrapping_add(1)) as u16;
+            if n != 0 {
+                return n;
+            }
+        }
+    }
+
     /// GUI: a fret was pressed in the instrument window (`seq` counts presses, never 0).
     pub fn audition_press(&self, seq: u16, string: u8, fret: u8) {
         let word = ((seq as u32) << 16) | ((string as u32) << 8) | fret as u32;

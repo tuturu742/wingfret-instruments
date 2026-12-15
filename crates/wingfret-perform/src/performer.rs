@@ -176,6 +176,7 @@ pub struct Performer {
     board: Fretboard,
     n: usize,
     open: [f32; MAX_STRINGS],
+    capo: f32,
     octave_offset: i32,
     strings: [StringState; MAX_STRINGS],
     sustain: bool,
@@ -189,6 +190,7 @@ pub struct Performer {
     artic: Articulation,
     palm_cc: f32,
     palm_sent: f32,
+    vibrato_cc: f32,
     vibrato_sent: f32,
     /// Notes ignored because no string can play them.
     pub out_of_range: u32,
@@ -223,6 +225,7 @@ impl Performer {
             board: Fretboard::new(inst),
             n: 0,
             open: [0.0; MAX_STRINGS],
+            capo: 0.0,
             octave_offset: 0,
             strings: [StringState::default(); MAX_STRINGS],
             sustain: false,
@@ -236,6 +239,7 @@ impl Performer {
             artic: set.articulation,
             palm_cc: 0.0,
             palm_sent: 0.0,
+            vibrato_cc: 0.0,
             vibrato_sent: 0.0,
             out_of_range: 0,
             dropped: 0,
@@ -260,7 +264,9 @@ impl Performer {
             self.open[s] = d.note;
         }
         self.octave_offset = inst.midi.octave_offset;
+        self.board.set_capo(self.capo);
         self.voicings = VoicingLibrary::new(&self.open[..self.n], inst.fret_count.min(36) as u8);
+        self.voicings.set_capo(self.capo.round() as u8);
         self.strum_n = 0;
         self.shape = [None; MAX_STRINGS];
         self.strings = [StringState::default(); MAX_STRINGS];
@@ -269,17 +275,41 @@ impl Performer {
         self.hand = 1.0;
     }
 
-    /// Apply new settings; emits the palm mute change they cause.
+    /// Set the capo fret (0..=12). Real-time safe.
+    pub fn set_capo(&mut self, capo: f32) {
+        let capo = capo.clamp(0.0, 12.0);
+        if (capo - self.capo).abs() > 1e-4 {
+            self.capo = capo;
+            self.board.set_capo(capo);
+            self.voicings.set_capo(capo.round() as u8);
+            if self.strum_n > 0 {
+                self.update_shape();
+            }
+        }
+    }
+
+    /// Reset cached vibrato output after an engine reset so subsequent CC updates are not dropped.
+    pub fn reset_vibrato(&mut self) {
+        self.vibrato_cc = 0.0;
+        self.vibrato_sent = 0.0;
+    }
+
+    /// Apply new settings; emits the palm mute and vibrato changes they cause.
     pub fn set_settings(&mut self, set: PerformerSettings, out: &mut EventBuf) {
         if set.articulation != self.set.articulation {
             self.artic = set.articulation;
         }
+        let voicing_changed = set.strum.voicing != self.set.strum.voicing;
         if set.strum.mode != self.set.strum.mode && self.strum_n > 0 {
             self.strum_n = 0;
             self.mute_strum(out);
         }
         self.set = set;
+        if voicing_changed && self.strum_n > 0 {
+            self.update_shape();
+        }
         self.update_palm(out);
+        self.update_vibrato(out);
     }
 
     pub fn settings(&self) -> &PerformerSettings {
@@ -296,6 +326,9 @@ impl Performer {
         self.hand_lock = fret.map(|f| f.clamp(0.0, self.board.fret_count()));
         if let Some(f) = self.hand_lock {
             self.hand = f.max(1.0);
+        }
+        if self.strum_n > 0 {
+            self.update_shape();
         }
     }
 
@@ -332,17 +365,18 @@ impl Performer {
 
     /// Handle events that happen at the same instant. Keyswitches and controllers are applied
     /// first, so they affect notes in the same batch whatever order the host sent them in; then
-    /// simultaneous note-ons are fingered together as a chord.
+    /// simultaneous note-ons are fingered together as a chord; finally stroke keys trigger on the
+    /// newly updated chord shape.
     pub fn handle_batch(&mut self, evs: &[InputEvent], out: &mut EventBuf) {
         for &ev in evs {
-            if self.is_control(&ev) {
+            if self.is_pre_control(&ev) {
                 self.handle(ev, out);
             }
         }
         let mut chord = [(0u8, 0u8, 0.0f32, None::<i32>); MAX_BATCH];
         let mut k = 0;
         for &ev in evs {
-            if self.is_control(&ev) {
+            if self.is_pre_control(&ev) || self.is_stroke_event(&ev) {
                 continue;
             }
             match ev {
@@ -376,13 +410,34 @@ impl Performer {
         } else {
             self.flush_chord(&chord[..k], out);
         }
+        for &ev in evs {
+            if self.is_stroke_event(&ev) {
+                self.handle(ev, out);
+            }
+        }
     }
 
-    fn is_control(&self, ev: &InputEvent) -> bool {
+    fn is_pre_control(&self, ev: &InputEvent) -> bool {
         match *ev {
             InputEvent::Cc { .. } => true,
+            // In MPE, per-channel pitch bends arrive interleaved with chord notes; apply them
+            // first so the notes stay batched as one chord and start with their bend.
+            InputEvent::PitchBend { .. } | InputEvent::ChannelPressure { .. }
+                if self.set.mode == InputMode::Mpe =>
+            {
+                true
+            }
             InputEvent::NoteOn { key, .. } | InputEvent::NoteOff { key, .. } => {
-                self.keyswitch(key).is_some() || self.stroke_key(key).is_some()
+                self.keyswitch(key).is_some()
+            }
+            _ => false,
+        }
+    }
+
+    fn is_stroke_event(&self, ev: &InputEvent) -> bool {
+        match *ev {
+            InputEvent::NoteOn { key, .. } | InputEvent::NoteOff { key, .. } => {
+                self.stroke_key(key).is_some()
             }
             _ => false,
         }
@@ -465,11 +520,8 @@ impl Performer {
                         self.update_palm(out);
                     }
                     if cc != 0 && cc == self.set.vibrato_cc {
-                        let depth = value.clamp(0.0, 1.0) * self.set.vibrato_depth;
-                        if depth != self.vibrato_sent {
-                            self.vibrato_sent = depth;
-                            out.push(PerformanceEvent::Vibrato { depth });
-                        }
+                        self.vibrato_cc = value.clamp(0.0, 1.0);
+                        self.update_vibrato(out);
                     }
                 }
             },
@@ -498,6 +550,14 @@ impl Performer {
         }
     }
 
+    fn update_vibrato(&mut self, out: &mut EventBuf) {
+        let depth = self.vibrato_cc * self.set.vibrato_depth;
+        if depth != self.vibrato_sent {
+            self.vibrato_sent = depth;
+            out.push(PerformanceEvent::Vibrato { depth });
+        }
+    }
+
     fn pitch(&self, key: u8) -> f32 {
         key as f32 + self.octave_offset as f32
     }
@@ -509,7 +569,7 @@ impl Performer {
             return Some(p);
         }
         if self.set.out_of_range == OutOfRange::Fold {
-            let lowest = (0..self.n).map(|s| self.open[s]).fold(f32::MAX, f32::min);
+            let lowest = (0..self.n).map(|s| self.open[s] + self.capo).fold(f32::MAX, f32::min);
             for _ in 0..10 {
                 p += if p < lowest { 12.0 } else { -12.0 };
                 if self.board.playable(p) {
@@ -628,8 +688,14 @@ impl Performer {
             return;
         };
         let note = Note { channel, key, voice_id };
-        if self.artic != Articulation::Dead
-            && let Some((s, fret, kind)) = self.legato_target(channel, pitch)
+        if !matches!(
+            self.artic,
+            Articulation::Dead
+                | Articulation::Slap
+                | Articulation::Pop
+                | Articulation::Pinch
+                | Articulation::Tap
+        ) && let Some((s, fret, kind)) = self.legato_target(channel, pitch)
         {
             self.legato(s, fret, kind, note, velocity, out);
             return;
@@ -725,7 +791,7 @@ impl Performer {
             let interval = 12.0 * h.log2();
             let mut best: Option<usize> = None;
             for s in 0..self.n {
-                if (pitch - self.open[s] - interval).abs() < 0.5
+                if (pitch - (self.open[s] + self.capo) - interval).abs() < 0.5
                     && best.is_none_or(|b| free(s) && !free(b))
                 {
                     best = Some(s);
@@ -745,6 +811,7 @@ impl Performer {
             && matches!(self.artic, Articulation::Normal | Articulation::PalmMute);
         let kind = match self.artic {
             _ if ghost => PluckKind::Ghost,
+            Articulation::Harmonic => PluckKind::Harmonic { node: 0.5 },
             Articulation::Pinch => PluckKind::Pinch,
             Articulation::Tap => PluckKind::Tap,
             Articulation::Pop => PluckKind::Pop,
@@ -769,8 +836,8 @@ impl Performer {
         let dead = self.artic == Articulation::Dead;
         let ghost = kind == PluckKind::Ghost;
         self.strings[s] = StringState {
-            note: Some(note),
-            held: true,
+            note: if dead || ghost { None } else { Some(note) },
+            held: !dead && !ghost,
             ringing: !dead && !ghost,
             fret: p.fret,
             age: self.clock,
@@ -879,6 +946,10 @@ impl Performer {
         self.strings[s].held = false;
         if !self.sustain {
             self.release(s, ReleaseMode::Mute, out);
+        } else {
+            // Disassociate the released key so re-playing the same pitch on another string
+            // or reusing this MPE channel does not target the sustained string.
+            self.strings[s].note = None;
         }
     }
 
@@ -1015,6 +1086,8 @@ impl Performer {
         self.strings[string].held = false;
         if !self.sustain {
             self.release(string, ReleaseMode::Mute, out);
+        } else {
+            self.strings[string].note = None;
         }
     }
 
@@ -1106,8 +1179,9 @@ impl Performer {
             }
             Step::Mute => {
                 for s in 0..self.n {
-                    if self.strings[s].ringing {
+                    if self.strings[s].ringing || self.strings[s].held {
                         self.strings[s].ringing = false;
+                        self.strings[s].held = false;
                         out.push_at(
                             delay_ms,
                             PerformanceEvent::Release { string: s as u8, mode: ReleaseMode::Mute },
@@ -1233,7 +1307,7 @@ impl Performer {
             let fret = self.shape[s].unwrap_or(0.0);
             let muted = chuck || self.shape_muted[s] || self.shape[s].is_none();
             let st = &self.strings[s];
-            if join && st.ringing && st.fret == fret {
+            if join && st.ringing && st.fret == fret && !muted {
                 continue;
             }
             let t = delay_ms + set.offset_ms(k, m);
@@ -1619,5 +1693,44 @@ mod tests {
         p.set_hand_lock(Some(12.0));
         on(&mut p, 0, 64, &mut out);
         assert!(plucks(&out)[0].1 >= 9.0, "{:?}", plucks(&out));
+    }
+
+    #[test]
+    fn sustain_replay_never_hangs_and_capo_shifts_frets() {
+        let mut p = Performer::new(&inst(), PerformerSettings::default());
+        let mut out = EventBuf::default();
+        // Sustain ON, press+release C4, replay C4 (lands on a different string), release C4, sustain OFF.
+        p.handle(InputEvent::Cc { channel: 0, cc: 64, value: 1.0 }, &mut out);
+        on(&mut p, 0, 60, &mut out);
+        off(&mut p, 0, 60, &mut out);
+        on(&mut p, 0, 60, &mut out);
+        off(&mut p, 0, 60, &mut out);
+        p.handle(InputEvent::Cc { channel: 0, cc: 64, value: 0.0 }, &mut out);
+        assert!((0..6).all(|s| p.sounding(s).is_none()), "note hung after sustain release");
+
+        // Capo 2: playing F#2 (MIDI 42) is open string 5 (E2 = 40 + capo 2 -> fret 0).
+        p.set_capo(2.0);
+        out.clear();
+        on(&mut p, 0, 42, &mut out);
+        assert_eq!(plucks(&out), vec![(5, 0.0)]);
+    }
+
+    #[test]
+    fn stroke_key_with_chord_in_same_batch_strums_new_chord() {
+        let mut set = PerformerSettings::default();
+        set.strum.mode = crate::strum::StrumMode::Pattern;
+        let mut p = Performer::new(&inst(), set);
+        let mut out = EventBuf::default();
+        // Send E minor chord + Down stroke key (base 24 + 10 = 34) in the same batch.
+        p.handle_batch(
+            &[
+                InputEvent::NoteOn { channel: 0, key: 34, velocity: 0.8, voice_id: None },
+                InputEvent::NoteOn { channel: 0, key: 52, velocity: 0.8, voice_id: None },
+                InputEvent::NoteOn { channel: 0, key: 55, velocity: 0.8, voice_id: None },
+                InputEvent::NoteOn { channel: 0, key: 59, velocity: 0.8, voice_id: None },
+            ],
+            &mut out,
+        );
+        assert!(!plucks(&out).is_empty(), "stroke key should strum the chord in the same batch");
     }
 }

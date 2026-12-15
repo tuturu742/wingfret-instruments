@@ -369,13 +369,19 @@ impl Engine {
         self.step_clock.reset();
         self.events.clear();
         self.performer.handle(InputEvent::AllNotesOff, &mut self.events);
+        self.performer.reset_vibrato();
         self.events.clear();
         for s in 0..self.n {
             self.bank.reset(s);
             self.bend[s] = 0.0;
             self.vib[s] = 0.0;
+            self.glide_cents[s] = 0.0;
+            self.glide_applied_cents[s] = 0.0;
         }
         self.vib_depth = 0.0;
+        self.snap_gain = [0.0; MAX_STRINGS];
+        self.snap_lp = [0.0; MAX_STRINGS];
+        self.snap_piezo_lp = 0.0;
         self.pickups.reset();
         self.piezo.reset();
         self.output.reset();
@@ -387,6 +393,7 @@ impl Engine {
         self.bank.set_kind(s.string_model);
         self.bank.set_reference_pitch(s.reference_hz);
         self.bank.set_capo(s.capo);
+        self.performer.set_capo(s.capo);
         self.events.clear();
         self.performer.set_settings(s.performer, &mut self.events);
         self.apply_events();
@@ -418,15 +425,26 @@ impl Engine {
         }
         if new.capo != old.capo {
             self.bank.set_capo(new.capo);
+            self.performer.set_capo(new.capo);
         }
         if new.performer != old.performer {
             if new.performer.mode != old.performer.mode {
+                self.strokes.clear();
                 self.events.clear();
                 self.performer.handle(InputEvent::AllNotesOff, &mut self.events);
                 self.apply_events();
             }
+            if new.performer.strum.mode != old.performer.strum.mode {
+                self.strokes.clear();
+            }
             self.performer.set_settings(new.performer, &mut self.events);
             self.apply_events();
+            if new.performer.palm_position_m != old.performer.palm_position_m {
+                let palm = self.performer.palm();
+                for i in 0..self.n {
+                    self.bank.set_palm_mute(i, palm, new.performer.palm_position_m);
+                }
+            }
         }
         if new.hand_lock != old.hand_lock {
             self.performer.set_hand_lock(new.hand_lock);
@@ -472,6 +490,12 @@ impl Engine {
     /// Handle events that happen at the same instant (chords are fingered together).
     pub fn handle_batch(&mut self, evs: &[InputEvent]) {
         self.quiet = false;
+        if evs
+            .iter()
+            .any(|ev| matches!(ev, InputEvent::AllNotesOff | InputEvent::Cc { cc: 120 | 123, .. }))
+        {
+            self.strokes.clear();
+        }
         self.events.clear();
         self.performer.handle_batch(evs, &mut self.events);
         self.apply_events();
@@ -504,26 +528,37 @@ impl Engine {
                 (d, ev)
             }
             // A note ends as late as it started: a short note's end never comes before its start.
-            InputEvent::NoteOn { channel, key, .. } | InputEvent::NoteOff { channel, key, .. } => {
-                (self.human_delay[(channel & 15) as usize][(key & 127) as usize], ev)
+            InputEvent::NoteOn { channel, key, .. } | InputEvent::NoteOff { channel, key, .. }
+                if key < 128 =>
+            {
+                (self.human_delay[(channel & 15) as usize][key as usize], ev)
+            }
+            InputEvent::Choke { channel, key, .. } if key < 128 => {
+                (self.human_delay[(channel & 15) as usize][key as usize], ev)
             }
             _ => (0, ev),
         };
         // Every event moves by the same amount, so a chord change stays in order (old notes
         // off, then new notes on), whatever its kind.
+        let base_t = self.clock as i64 + offset as i64 + self.input_delay_samples() as i64;
         let at = offset as i64 + self.input_delay_samples() as i64 + delay as i64;
         let mut t = self.clock + at.max(0) as u64;
         // A note delayed less than the note before it on the same key must not start before that
         // note's (equally delayed) end: the end would cut the new note. Re-picking waits for the
-        // release, as a player's does.
+        // release, as a player's does. Update `human_delay` with the effective delay so this
+        // note's own NoteOff also stays at or after its clamped NoteOn.
         match ev {
             InputEvent::NoteOn { channel, key, velocity, .. } if velocity > 0.0 => {
-                t = t.max(
-                    self.off_at[(channel & 15) as usize][(key & 127) as usize].saturating_sub(1),
-                );
+                let ch = (channel & 15) as usize;
+                let k = (key & 127) as usize;
+                t = t.max(self.off_at[ch][k].saturating_sub(1));
+                self.human_delay[ch][k] =
+                    (t as i64 - base_t).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
             }
-            InputEvent::NoteOn { channel, key, .. } | InputEvent::NoteOff { channel, key, .. } => {
-                self.off_at[(channel & 15) as usize][(key & 127) as usize] = t + 1;
+            InputEvent::NoteOn { channel, key, .. } | InputEvent::NoteOff { channel, key, .. }
+                if key < 128 =>
+            {
+                self.off_at[(channel & 15) as usize][key as usize] = t + 1;
             }
             _ => {}
         }
@@ -559,7 +594,9 @@ impl Engine {
     /// samples per beat (`None` when the transport is stopped). Seeds the humaniser, so the same
     /// note at the same song position always gets the same variation.
     pub fn set_transport(&mut self, pos: Option<(f64, f64)>) {
-        let new = pos.map(|(b, spb)| (self.clock, b, spb));
+        let new = pos
+            .filter(|&(b, spb)| b.is_finite() && spb.is_finite() && spb > 0.0)
+            .map(|(b, spb)| (self.clock, b, spb));
         // A jump, loop or start/stop restarts the pattern grid.
         let continuous = match (self.transport, new) {
             (Some((c0, b0, spb0)), Some((c1, b1, _))) => {
@@ -647,7 +684,7 @@ impl Engine {
             let at = from_clock as f64 + (b - b0) * spb;
             let delay_ms = ((at - self.clock as f64).max(0.0) / self.fs as f64 * 1000.0) as f32;
             self.events.clear();
-            self.performer.pattern_step(pat.step(k as usize), delay_ms, &mut self.events);
+            self.performer.pattern_step(pat.step_signed(k), delay_ms, &mut self.events);
             self.apply_events();
         }
     }
@@ -674,9 +711,12 @@ impl Engine {
         let t = unit(hash(&[seed, tick as u32, (tick >> 32) as u32, 0x7417]));
         let v = unit(hash(&[seed, tick as u32, (tick >> 32) as u32, key as u32]));
         let range = amount * HUMAN_LATE_MS * 0.001 * self.fs;
-        // Live: late only. With lookahead the note can also come early (centred on the grid).
-        let look = self.lookahead_samples() as f32;
-        let delay = if look > 0.0 { ((t - 0.5) * range).max(-look) } else { t * range } as i32;
+        // Live: late only. With lookahead the note can also come early (centred on the grid),
+        // bounded by `input_delay_samples` so NoteOn never clips ahead of its NoteOff.
+        let early = self.input_delay_samples() as f32;
+        let delay =
+            if self.lookahead_samples() > 0 { ((t - 0.5) * range).max(-early) } else { t * range }
+                as i32;
         let velocity =
             (velocity * (1.0 + (v - 0.5) * 2.0 * HUMAN_VELOCITY * amount)).clamp(0.01, 1.0);
         (delay, InputEvent::NoteOn { channel, key, velocity, voice_id })
@@ -686,7 +726,14 @@ impl Engine {
     /// happen).
     pub fn transport_jump(&mut self) {
         self.scheduler.flush(self.clock, Flush::Resync);
-        self.strokes.clear();
+        self.off_at = [[0; 128]; 16];
+        // Deliver any already-scheduled releases right away and drop pending plucks so strings
+        // released by a pattern step or chord change never hang.
+        while let Some(ev) = self.strokes.pop_due(u64::MAX) {
+            if matches!(ev, PerformanceEvent::Release { .. }) {
+                self.apply_event(ev);
+            }
+        }
         self.step_clock.reset();
         self.pattern_until = self.clock;
     }
@@ -728,9 +775,15 @@ impl Engine {
         {
             match ev {
                 PerformanceEvent::Pluck { string, position, velocity, kind } => {
+                    self.quiet = false;
                     self.pluck(string as usize, position, velocity, kind);
                 }
                 PerformanceEvent::Release { string, mode } => {
+                    // Cancel any pending delayed pluck for this string (e.g. a strum interrupted
+                    // mid-stroke by releasing the chord or AllNotesOff).
+                    self.strokes.retain(|queued| {
+                        !matches!(*queued, PerformanceEvent::Pluck { string: ps, .. } if ps == string)
+                    });
                     let s = string as usize;
                     let amount = match mode {
                         ReleaseMode::Mute => self.settings.release_mute,
@@ -872,6 +925,8 @@ impl Engine {
         self.fret[s] = position;
         self.bank.set_stop(s, self.stop(position), Glide::INSTANT);
         self.bend[s] = 0.0;
+        self.glide_cents[s] = 0.0;
+        self.glide_applied_cents[s] = 0.0;
         self.apply_tension(s, Glide::INSTANT);
         self.bank.set_idle_damping(s, false);
         let len = self.bank.vibrating_length_m(s);
@@ -908,18 +963,18 @@ impl Engine {
                 kind: ExcitationKind::Pop,
                 contact_ms: 0.5,
             },
-            _ if fingers => Excitation {
-                position_m: pick_m,
-                velocity,
-                kind: ExcitationKind::Finger,
-                contact_ms: 2.0,
-            },
             PluckKind::Tap => Excitation {
                 // The fingertip hits right behind the fret.
                 position_m: len * 0.95,
                 velocity: velocity * TAP_LEVEL,
                 kind: ExcitationKind::Tap,
                 contact_ms: 1.0,
+            },
+            _ if fingers => Excitation {
+                position_m: pick_m,
+                velocity,
+                kind: ExcitationKind::Finger,
+                contact_ms: 2.0,
             },
             _ => Excitation {
                 position_m: pick_m,
@@ -963,6 +1018,9 @@ impl Engine {
                 200.0,
                 5000.0,
             ),
+            PluckKind::Tap => {
+                NoiseBurst::band(0.95, self.noise_mm(TAP_NOISE_MM) * velocity, 1.5, 100.0, 3000.0)
+            }
             _ if fingers => NoiseBurst::band(
                 (pick_m / len).clamp(0.02, 0.9),
                 self.noise_mm(PICK_NOISE_MM) * velocity * 0.3,
@@ -970,9 +1028,6 @@ impl Engine {
                 300.0,
                 3000.0,
             ),
-            PluckKind::Tap => {
-                NoiseBurst::band(0.95, self.noise_mm(TAP_NOISE_MM) * velocity, 1.5, 100.0, 3000.0)
-            }
             _ => {
                 let level = self.noise_mm(PICK_NOISE_MM)
                     * velocity
@@ -1001,9 +1056,23 @@ impl Engine {
             if n == 0 {
                 break;
             }
-            if gather > 0 && n < BATCH {
-                // Lookahead: notes of the same chord that arrive a little later join it.
-                n += self.scheduler.pop_note_ons_until(self.clock + gather, &mut self.batch[n..]);
+            if gather > 0
+                && n < BATCH
+                && self.batch[..n].iter().any(|ev| {
+                    matches!(*ev, InputEvent::NoteOn { key, velocity, .. }
+                        if velocity > 0.0 && !self.performer.is_keyswitch(key))
+                })
+            {
+                // Lookahead: notes of the same chord that arrive a little later join it,
+                // without pulling in keyswitches or stroke keys.
+                let performer = &self.performer;
+                n += self.scheduler.pop_note_ons_until(
+                    self.clock + gather,
+                    &mut self.batch[n..],
+                    |ev| {
+                        matches!(*ev, InputEvent::NoteOn { key, .. } if !performer.is_keyswitch(key))
+                    },
+                );
             }
             let batch = self.batch;
             self.handle_batch(&batch[..n]);
@@ -1110,7 +1179,9 @@ impl Engine {
             self.snap_piezo_lp += snap_a * (pz - self.snap_piezo_lp);
             pz += snap_piezo * (pz - self.snap_piezo_lp);
             snap_piezo *= snap_k;
-            self.piezo_buf[i] = flush(pz * gain);
+            let pz_out = flush(pz * gain);
+            self.piezo_buf[i] = pz_out;
+            block_peak = block_peak.max(pz_out.abs());
             let mut y = self.output.process(g_mag * sum + g_pz * pz);
             if !y.is_finite() {
                 // Never stay silent: clear the tone stage and go on.
@@ -1121,10 +1192,15 @@ impl Engine {
             block_peak = block_peak.max(y.abs());
             main[i] = y;
         }
+        if self.snap_piezo_lp.abs() < 1.0e-20 {
+            self.snap_piezo_lp = 0.0;
+        }
         // Per-string outputs carry the same calibration gain (no tone shaping or limiting).
         for s in 0..self.n {
             for x in self.string_buf[s][..frames].iter_mut() {
-                *x = flush(*x * gain);
+                let v = flush(*x * gain);
+                *x = v;
+                block_peak = block_peak.max(v.abs());
             }
         }
         // Once the strings are silent and the filters have rung out, stop processing and clear
@@ -1261,6 +1337,28 @@ mod tests {
         }
         let tail = buf.iter().fold(0.0f32, |a, &x| a.max(x.abs()));
         assert!(tail < peak * 1e-3, "tail {tail} vs peak {peak}");
+    }
+
+    #[test]
+    fn humanized_short_repeated_notes_never_hang() {
+        let mut e = Engine::new(wren(), 48_000.0);
+        let mut s = *e.settings();
+        s.humanize = 1.0;
+        e.set_settings(&s);
+        let mut buf = vec![0.0f32; 480];
+        for k in 0..20 {
+            let off_pos = if k % 2 == 0 { 240 } else { 120 };
+            e.queue(0, InputEvent::NoteOn { channel: 0, key: 57, velocity: 0.8, voice_id: None });
+            e.queue(off_pos, InputEvent::NoteOff { channel: 0, key: 57, voice_id: None });
+            e.render(&mut buf);
+        }
+        // After the last note-off, no string may remain held or ringing.
+        for _ in 0..10 {
+            e.render(&mut buf);
+        }
+        let v = e.view();
+        assert!(v.held.iter().all(|&h| !h), "hung note: {:?}", v.held);
+        assert!(v.frets.iter().all(|f| f.is_none()), "still ringing: {:?}", v.frets);
     }
 
     #[test]

@@ -82,6 +82,17 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
 3. **Dispersion-aware waveguide excitation** (the Waveguide is 2 to 6 dB brighter than Modal on
    guitars, 9 to 15 dB on basses; the owner accepted this as each model's character, so optional).
 4. **Compare the DI level with real NAM and TONE3000 capture input levels** (open since M1).
+5. **Waveguide slap/pop polarity and plane-2 contact width:** `WaveguideBank` strikes currently
+   displace away from the frets on sample 0 (opposite polarity to `ModalBank`, delaying initial
+   fret impact by half a period), and `Banks` scales plane 2's excitation velocity rather than its
+   output gain (widening plane 2's contact time and attenuating single-plane excitations by up to
+   1.2 dB). Measure and re-check slap/level calibration before changing either.
+6. **Recursive-filter denormal flushing and slow-parameter smoothing** in `wingfret-core` /
+   `wingfret-perform` (`architecture.md` §8.8, §10), plus `design_dispersion` Nyquist guard on
+   extreme high-stiffness / high-fret strings.
+7. **Remaining `architecture.md` playing features:** Whammy control, tremolo picking, MIDI learn,
+   MPE/CLAP per-note pressure & CC74/brightness, oldest-ringing string stealing (`StringState.age`
+   is tracked but unused), and keyboard pre-bends / `WheelMode::LastNote` bend cleanup.
 
 ## 4. Plugin and presets
 
@@ -92,6 +103,14 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
 3. **Draw the outlines of Swift, Rook, Linnet and Serotine** (they use the Wren's and Tawny's).
 4. **Slide is easy to miss:** it is a keyswitch (base + 3). Consider showing the keyswitches on the
    editor's keyboard strip.
+5. **Default guitar keyswitch base (`24`) overlaps Noctule and Kestrel low strings** (MIDI 25, 30,
+   35) and `keyswitch_base` max (`123`) can push keys past MIDI 127. Consider per-instrument default
+   keyswitch base or moving the guitar default below C#1.
+6. **Preset reset completeness & idle-host fretboard refresh:** `Preset::visit()` leaves several
+   sound-shaping parameters (`coil_split`, `pu_*`, `damping`, `pitch_glide`, `string_beating`,
+   `strum_*`, per-string slots) untouched, and changing Instrument/Preset while host audio is
+   paused does not update the fretboard until `process()` runs. Also surface instrument validation
+   warnings in the GUI (`architecture.md` §5.4).
 
 ## 5. Demos and listening material
 

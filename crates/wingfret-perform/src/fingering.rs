@@ -54,6 +54,7 @@ pub struct Fretboard {
     open: [f32; MAX_STRINGS],
     scale_mm: [f32; MAX_STRINGS],
     frets: f32,
+    capo: f32,
     w: FingeringWeights,
 }
 
@@ -79,7 +80,15 @@ impl Fretboard {
             scale_mm[s] = d.scale_length_m * 1000.0;
         }
         let frets = if inst.fret_count == 0 { 24.0 } else { inst.fret_count as f32 };
-        Self { n, open, scale_mm, frets, w: inst.fingering }
+        Self { n, open, scale_mm, frets, capo: 0.0, w: inst.fingering }
+    }
+
+    pub fn set_capo(&mut self, capo: f32) {
+        self.capo = capo.clamp(0.0, 12.0);
+    }
+
+    pub fn capo(&self) -> f32 {
+        self.capo
     }
 
     pub fn string_count(&self) -> usize {
@@ -87,13 +96,14 @@ impl Fretboard {
     }
 
     pub fn fret_count(&self) -> f32 {
-        self.frets
+        (self.frets - self.capo).max(0.0)
     }
 
-    /// Fret needed on string `s` for `pitch`, if it is on the neck.
+    /// Fret needed on string `s` for `pitch` (relative to the capo), if it is on the neck.
     pub fn fret_for(&self, s: usize, pitch: f32) -> Option<f32> {
-        let f = pitch - self.open[s];
-        (f > -0.01 && f < self.frets + 0.01).then_some(f.max(0.0))
+        let f = pitch - (self.open[s] + self.capo);
+        let max_fret = self.fret_count();
+        (f > -0.01 && f < max_fret + 0.01).then_some(f.max(0.0))
     }
 
     /// Is `pitch` playable on any string?
@@ -101,9 +111,9 @@ impl Fretboard {
         (0..self.n).any(|s| self.fret_for(s, pitch).is_some())
     }
 
-    /// Distance of a fret wire from the nut, millimetres.
+    /// Distance of a fret wire (relative to the capo) from the nut, millimetres.
     fn wire_mm(&self, s: usize, f: f32) -> f32 {
-        self.scale_mm[s] * (1.0 - (-f / 12.0).exp2())
+        self.scale_mm[s] * (1.0 - (-(f + self.capo) / 12.0).exp2())
     }
 
     /// Cost of the hand reaching fret `f` from `hand`.
@@ -213,7 +223,7 @@ impl Fretboard {
         for (i, o) in order.iter_mut().enumerate().take(k) {
             *o = i;
         }
-        order[..k].sort_by(|&a, &b| pitches[a].total_cmp(&pitches[b]));
+        order[..k].sort_unstable_by(|&a, &b| pitches[a].total_cmp(&pitches[b]));
 
         let mut search = Search {
             board: self,
@@ -276,6 +286,8 @@ impl Fretboard {
         let mut cost = self.stretch_cost(span);
         if min_fret < f32::MAX {
             cost += self.move_cost(st, min_fret);
+        } else if st.hand_lock.is_some() {
+            cost += self.move_cost(st, 0.0);
         }
         if lo_s < hi_s {
             for s in lo_s + 1..hi_s {

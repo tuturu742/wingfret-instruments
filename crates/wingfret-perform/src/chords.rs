@@ -116,6 +116,7 @@ pub struct VoicingLibrary {
     open: [f32; MAX_STRINGS],
     n: usize,
     frets: u8,
+    capo: u8,
     cache: Vec<Option<Shape>>,
     done: Vec<bool>,
 }
@@ -126,8 +127,22 @@ impl VoicingLibrary {
         let n = open.len().min(MAX_STRINGS);
         let mut o = [0.0; MAX_STRINGS];
         o[..n].copy_from_slice(&open[..n]);
+        let frets = if fret_count == 0 { 24 } else { fret_count };
         let size = 12 * QUALITIES.len() * REGIONS;
-        Self { open: o, n, frets: fret_count, cache: vec![None; size], done: vec![false; size] }
+        Self { open: o, n, frets, capo: 0, cache: vec![None; size], done: vec![false; size] }
+    }
+
+    /// Set the capo fret (0..=12). Real-time safe (clears cached lookup flags without allocating).
+    pub fn set_capo(&mut self, capo: u8) {
+        let capo = capo.min(12);
+        if capo != self.capo {
+            self.capo = capo;
+            self.done.fill(false);
+        }
+    }
+
+    fn effective_frets(&self) -> u8 {
+        self.frets.saturating_sub(self.capo)
     }
 
     /// The voicing of `chord` in `region` (0 = open position). Real-time safe: the first call
@@ -148,7 +163,7 @@ impl VoicingLibrary {
     fn search(&self, chord: Chord, region: usize) -> Option<Shape> {
         let (lo, hi) = REGION_WINDOWS[region];
         let mut best: Option<(i32, Shape)> = None;
-        for w in lo..=hi.min(self.frets.saturating_sub(HAND_FRETS)) {
+        for w in lo..=hi.min(self.effective_frets().saturating_sub(HAND_FRETS)) {
             if let Some((score, shape)) = self.best_at(chord, w, region == 0)
                 && best.is_none_or(|(b, _)| score > b)
             {
@@ -161,18 +176,20 @@ impl VoicingLibrary {
     /// Best shape with the hand covering frets `w..w+HAND_FRETS` (and open strings if allowed).
     fn best_at(&self, chord: Chord, w: u8, open_ok: bool) -> Option<(i32, Shape)> {
         let m = chord.mask();
-        let first = self.n.saturating_sub(MAX_VOICED);
-        // Per string: candidate frets (muted is always a candidate).
+        let max_fret = self.effective_frets();
+        // Per string: candidate frets (muted is always a candidate). Strings are ordered highest
+        // pitch first (index 0 = high E), so on >6-string guitars we voice the 6 highest strings.
         let mut cand = [[None::<u8>; 6]; MAX_STRINGS];
         let mut count = [0usize; MAX_STRINGS];
         for s in 0..self.n {
             cand[s][0] = None;
             count[s] = 1;
-            if s < first {
+            if s >= MAX_VOICED {
                 continue;
             }
+            let open = self.open[s] + self.capo as f32;
             let mut push = |f: u8| {
-                let pc = ((self.open[s].round() as i32 + f as i32).rem_euclid(12)) as u16;
+                let pc = ((open.round() as i32 + f as i32).rem_euclid(12)) as u16;
                 if m & (1 << pc) != 0 && count[s] < 6 {
                     cand[s][count[s]] = Some(f);
                     count[s] += 1;
@@ -181,7 +198,7 @@ impl VoicingLibrary {
             if open_ok {
                 push(0);
             }
-            for f in w.max(1)..=(w + HAND_FRETS).min(self.frets) {
+            for f in w.max(1)..=(w + HAND_FRETS).min(max_fret) {
                 push(f);
             }
         }
@@ -224,7 +241,7 @@ impl VoicingLibrary {
         let (mut first_s, mut last_s) = (usize::MAX, 0usize);
         for s in 0..self.n {
             let Some(f) = shape[s] else { continue };
-            let p = self.open[s] + f as f32;
+            let p = self.open[s] + self.capo as f32 + f as f32;
             let pc = 1u16 << ((p.round() as i32).rem_euclid(12));
             covered |= pc;
             sounding += 1;
@@ -339,7 +356,20 @@ mod tests {
         let seven = [64.0, 59.0, 55.0, 50.0, 45.0, 40.0, 35.0];
         let mut lib = VoicingLibrary::new(&seven, 24);
         let s = lib.voicing(Chord { root: 7, quality: 0 }, 0).unwrap();
-        // Only the six highest strings are voiced.
+        // Only the six highest strings (indices 0..6) are voiced; string 6 (low B) is muted,
+        // and string 0 (high E) is used.
         assert_eq!(s[6], None);
+        assert!(s[0].is_some(), "high E should be voiced: {s:?}");
+        let nine = [64.0, 59.0, 55.0, 50.0, 45.0, 40.0, 35.0, 30.0, 25.0];
+        let mut lib9 = VoicingLibrary::new(&nine, 24);
+        let s9 = lib9.voicing(Chord { root: 4, quality: 0 }, 0).unwrap();
+        assert_eq!(&s9[6..9], &[None, None, None]);
+        assert!(s9[0].is_some(), "high E should be voiced on 9-string: {s9:?}");
+        // Capo shifts open pitches so an A major chord with capo 2 uses the open G shape.
+        let mut cap = VoicingLibrary::new(&STANDARD, 24);
+        cap.set_capo(2);
+        let a_capo2 = cap.voicing(Chord { root: 9, quality: 0 }, 0).unwrap();
+        assert_eq!(a_capo2[0], Some(3));
+        assert_eq!(a_capo2[5], Some(3));
     }
 }

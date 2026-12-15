@@ -3,7 +3,7 @@
 use std::path::Path;
 
 pub fn write_mono(path: &Path, fs: u32, samples: &[f32]) -> Result<(), hound::Error> {
-    if let Some(dir) = path.parent() {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
     let spec = hound::WavSpec {
@@ -23,11 +23,11 @@ pub fn write_mono(path: &Path, fs: u32, samples: &[f32]) -> Result<(), hound::Er
 pub fn read_mono(path: &Path) -> Result<(u32, Vec<f32>), hound::Error> {
     let mut r = hound::WavReader::open(path)?;
     let spec = r.spec();
-    let ch = spec.channels as usize;
+    let ch = spec.channels.max(1) as usize;
     let data: Vec<f32> = match spec.sample_format {
         hound::SampleFormat::Float => r.samples::<f32>().collect::<Result<_, _>>()?,
         hound::SampleFormat::Int => {
-            let scale = 1.0 / (1u64 << (spec.bits_per_sample - 1)) as f32;
+            let scale = 1.0 / (1u64 << (spec.bits_per_sample.clamp(1, 32) - 1)) as f32;
             r.samples::<i32>().map(|s| s.map(|v| v as f32 * scale)).collect::<Result<_, _>>()?
         }
     };

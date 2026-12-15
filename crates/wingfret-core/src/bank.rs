@@ -150,6 +150,7 @@ impl Taps {
 /// Bank output buffers, allocated once.
 #[derive(Debug, Clone)]
 pub struct BankOutput {
+    max_taps: usize,
     max_frames: usize,
     frames: usize,
     /// Displacement (mm) at each tap: `[string][tap][frame]`.
@@ -161,6 +162,7 @@ pub struct BankOutput {
 impl BankOutput {
     pub fn new(caps: &Capacity) -> Self {
         Self {
+            max_taps: caps.max_taps,
             max_frames: caps.max_block,
             frames: 0,
             taps: vec![0.0; caps.max_strings * caps.max_taps * caps.max_block],
@@ -178,7 +180,7 @@ impl BankOutput {
 
     #[inline]
     fn offset(&self, s: usize, t: usize) -> usize {
-        (s * MAX_TAPS + t) * self.max_frames
+        (s * self.max_taps + t) * self.max_frames
     }
 
     pub fn tap(&self, s: usize, t: usize) -> &[f32] {

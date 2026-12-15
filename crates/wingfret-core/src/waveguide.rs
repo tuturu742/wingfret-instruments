@@ -306,6 +306,7 @@ impl Voice {
         self.disp_valid = false;
         self.level = 0.0;
         self.touch_left = 0;
+        self.slap_left = 0;
         self.palm_damper = Damper::default();
         self.touch_damper = Damper::default();
         for n in self.noise.iter_mut() {
@@ -346,7 +347,9 @@ pub struct WaveguideBank {
     tap_frac: [[f32; MAX_TAPS]; MAX_STRINGS],
     action_mm: f32,
     fretted_decay_per_khz: f32,
-    bridge_def: wingfret_instrument::BridgeDef,
+    bridge_admittance: f32,
+    bridge_modes: [wingfret_instrument::BridgeMode; wingfret_instrument::MAX_BRIDGE_MODES],
+    bridge_mode_count: usize,
     impedance: [f32; MAX_STRINGS],
     /// Collision clearance at the next fret per mm of action; infinite = off.
     buzz_clearance: f32,
@@ -378,14 +381,23 @@ impl WaveguideBank {
             tap_frac: [[0.0; MAX_TAPS]; MAX_STRINGS],
             action_mm: 1.8,
             fretted_decay_per_khz: 0.0,
-            bridge_def: wingfret_instrument::BridgeDef {
-                admittance: 0.0,
-                modes: Vec::new(),
-                piezo_trim_db: 0.0,
-            },
+            bridge_admittance: 0.0,
+            bridge_modes: [wingfret_instrument::BridgeMode { hz: 200.0, q: 10.0, weight: 0.0 };
+                wingfret_instrument::MAX_BRIDGE_MODES],
+            bridge_mode_count: 0,
             impedance: [1.0; MAX_STRINGS],
             buzz_clearance: BUZZ_CLEARANCE_MAX,
         }
+    }
+
+    /// Clear bridge resonator state (used when switching models or restarting a plane).
+    pub(crate) fn reset_bridge(&mut self) {
+        self.bridge.reset();
+    }
+
+    /// Disable fret buzz collisions (used for the second vibration plane, which swings along the frets).
+    pub(crate) fn disable_fret_buzz(&mut self) {
+        self.buzz_clearance = f32::INFINITY;
     }
 
     /// Which plane of the strings this bank plays (see [`Plane`]). Real-time safe.
@@ -870,7 +882,12 @@ impl StringBank for WaveguideBank {
         self.fs = sample_rate;
         self.delay_len = caps.delay_len();
         self.voices = (0..caps.max_strings).map(|_| Voice::new(self.delay_len)).collect();
-        self.bridge.configure(&self.bridge_def, &self.impedance[..self.n.max(1)], self.fs);
+        self.bridge.configure_modes(
+            self.bridge_admittance,
+            &self.bridge_modes[..self.bridge_mode_count],
+            &self.impedance[..self.n.max(1)],
+            self.fs,
+        );
         self.silent = true;
         self.pending = false;
     }
@@ -900,9 +917,18 @@ impl StringBank for WaveguideBank {
             let f = midi_to_hz(d.note, 440.0);
             imp[s] = d.tension_n / (2.0 * d.scale_length_m * f);
         }
-        self.bridge_def = inst.bridge.clone();
+        self.bridge_admittance = inst.bridge.admittance;
+        self.bridge_mode_count = inst.bridge.modes.len().min(wingfret_instrument::MAX_BRIDGE_MODES);
+        for (dst, &src) in self.bridge_modes.iter_mut().zip(inst.bridge.modes.iter()) {
+            *dst = src;
+        }
         self.impedance = imp;
-        self.bridge.configure(&self.bridge_def, &self.impedance[..self.n.max(1)], self.fs);
+        self.bridge.configure_modes(
+            self.bridge_admittance,
+            &self.bridge_modes[..self.bridge_mode_count],
+            &self.impedance[..self.n.max(1)],
+            self.fs,
+        );
         self.set_reference_pitch(self.a4_hz);
         for s in 0..self.voices.len() {
             self.reset(s);
@@ -912,9 +938,11 @@ impl StringBank for WaveguideBank {
             v.termination = Termination::Open;
             v.damping = 0.0;
             v.damping_cur = 0.0;
+            v.base_damping = 0.0;
             v.palm = 0.0;
             v.palm_alpha = 1.0;
             v.idle_muted = false;
+            v.resets = 0;
         }
         self.silent = true;
     }
@@ -966,24 +994,22 @@ impl StringBank for WaveguideBank {
         // Release damping is lifted when the string is played again, at once: a new note
         // starts from a retaken, quiet string.
         let v = &mut self.voices[s];
-        v.damping_cur = {
-            let old = v.damping;
-            v.damping = 0.0;
-            let t = v.target_damping();
-            v.damping = old;
-            t
-        };
-        if self.voices[s].damping > 0.0 {
-            self.voices[s].damping = 0.0;
-            self.voices[s].dirty = true;
+        let old_damping = v.damping;
+        let old_cur = v.damping_cur;
+        v.damping = 0.0;
+        v.damping_cur = v.target_damping();
+        if old_damping > 0.0 || v.damping_cur != old_cur {
+            v.dirty = true;
         }
         let n_line = self.current_n_line(s);
         let len = self.vibrating_length_m(s);
         let c = contact(e, self.params[s].gauge_m);
-        // A quiet string takes the fold of its new loop at once (nothing has crossed it).
+        // A quiet string takes the fold and loop length of its new note at once so initial
+        // attack noise and collision cells land at the right positions on sample 0.
         let v = &mut self.voices[s];
         if v.fold == 0 || v.level < TAIL_MIN_MS {
             v.fold = fold_index(n_line);
+            v.n_line = n_line;
         }
         let map = LoopMap::new(n_line, v.bridge_delay, v.fold_delay, v.fold);
         // A hammer-on right behind the fret strikes at the edge of the represented string.
@@ -1156,6 +1182,8 @@ impl StringBank for WaveguideBank {
         }
         let max_loop = self.max_loop();
         let v = &mut self.voices[s];
+        v.touch_left = 0;
+        v.touch_damper = Damper::default();
         if v.level < TAIL_MIN_MS || fade_ms <= 0.0 {
             return;
         }
@@ -1192,6 +1220,7 @@ impl StringBank for WaveguideBank {
         v.loss.reset();
         v.level = 0.0;
         v.slap_left = 0;
+        v.touch_left = 0;
         v.palm_damper = Damper::default();
         v.touch_damper = Damper::default();
         for n in v.noise.iter_mut() {
@@ -1248,6 +1277,7 @@ impl StringBank for WaveguideBank {
         if let Some(v) = self.voices.get_mut(s) {
             v.clear();
         }
+        self.bridge.reset_string(s);
     }
 
     fn process(&mut self, taps: &Taps, out: &mut BankOutput, frames: usize) {
@@ -1476,7 +1506,11 @@ impl StringBank for WaveguideBank {
                     let (right, left) = map.cells_of(self.tap_frac[s][t]);
                     // After the push every cell is one sample older.
                     let y = v.line.read(1.0 + right) - v.line.read(1.0 + left);
-                    out.set_tap(s, t, i, y + ty);
+                    let sum = y + ty;
+                    if !sum.is_finite() {
+                        energy[s] = f32::NAN;
+                    }
+                    out.set_tap(s, t, i, sum);
                 }
             }
         }
@@ -1490,6 +1524,11 @@ impl StringBank for WaveguideBank {
             if !energy[s].is_finite() || peak[s] > RESET_LIMIT_MM {
                 self.reset(s);
                 self.voices[s].resets += 1;
+                for t in 0..ntaps {
+                    for i in 0..frames {
+                        out.set_tap(s, t, i, 0.0);
+                    }
+                }
                 continue;
             }
             let v = &mut self.voices[s];
@@ -1709,6 +1748,25 @@ mod tests {
         }
         assert_eq!(b.voices[0].tail.left, 0);
         assert!(out.tap(0, 0).iter().all(|x| x.abs() < 1e-9));
+    }
+
+    #[test]
+    fn nan_block_is_zeroed_immediately_and_touch_clears_on_retake() {
+        let mut b = bank();
+        let caps = Capacity::standard(128);
+        let mut out = BankOutput::new(&caps);
+        let taps = Taps::single(0.1);
+        b.excite(0, &Excitation::pick(0.12, 0.8));
+        b.touch(0, 0.5, 1.0, 80.0);
+        b.process(&taps, &mut out, 128);
+        assert!(b.voices[0].touch_left > 0);
+        b.retake(0, 8.0);
+        assert_eq!(b.voices[0].touch_left, 0);
+        b.excite(0, &Excitation::pick(0.12, 0.8));
+        b.poke(0, f32::NAN);
+        b.process(&taps, &mut out, 128);
+        assert_eq!(b.resets(0), 1);
+        assert!(out.tap(0, 0).iter().all(|x| x.is_finite() && *x == 0.0));
     }
 
     #[test]

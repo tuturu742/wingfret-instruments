@@ -19,7 +19,10 @@ impl Spectrum {
     /// Spectrum of `x[start..start+len]` zero-padded to at least `pad` times its length.
     pub fn new(x: &[f32], fs: f64, start: usize, len: usize, pad: usize) -> Self {
         let len = len.min(x.len().saturating_sub(start));
-        let n = (len * pad).next_power_of_two();
+        if len < 2 {
+            return Self { fs, bin_hz: fs.max(1.0), mag: Vec::new() };
+        }
+        let n = (len * pad.max(1)).next_power_of_two();
         let mut buf: Vec<Complex<f64>> = vec![Complex::new(0.0, 0.0); n];
         let (a0, a1, a2, a3) = (0.35875, 0.48829, 0.14128, 0.01168);
         let mut wsum = 0.0;
@@ -38,6 +41,9 @@ impl Spectrum {
     /// Strongest peak between `lo_hz` and `hi_hz`: (frequency, amplitude), with Gaussian
     /// (log-parabolic) interpolation.
     pub fn peak(&self, lo_hz: f64, hi_hz: f64) -> Option<(f64, f64)> {
+        if self.mag.len() < 3 || self.bin_hz <= 0.0 {
+            return None;
+        }
         let lo = ((lo_hz / self.bin_hz).floor() as usize).max(1);
         let hi = ((hi_hz / self.bin_hz).ceil() as usize).min(self.mag.len() - 2);
         if lo >= hi {
@@ -188,9 +194,16 @@ pub fn t60(x: &[f32], fs: f64, from_s: f64, to_s: f64) -> Option<f64> {
         .filter(|&i| env[i] > 0.0)
         .map(|i| (i as f64 * win as f64 / fs, 20.0 * env[i].log10()))
         .collect();
+    if pts.len() < 2 {
+        return None;
+    }
     let n = pts.len() as f64;
     let (sx, sy) = pts.iter().fold((0.0, 0.0), |(a, b), p| (a + p.0, b + p.1));
     let (sxx, sxy) = pts.iter().fold((0.0, 0.0), |(a, b), p| (a + p.0 * p.0, b + p.0 * p.1));
-    let slope = (n * sxy - sx * sy) / (n * sxx - sx * sx);
-    if slope >= 0.0 { None } else { Some(-60.0 / slope) }
+    let denom = n * sxx - sx * sx;
+    if denom.abs() < 1e-12 {
+        return None;
+    }
+    let slope = (n * sxy - sx * sy) / denom;
+    if !slope.is_finite() || slope >= 0.0 { None } else { Some(-60.0 / slope) }
 }

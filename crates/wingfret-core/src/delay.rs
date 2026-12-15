@@ -60,7 +60,11 @@ impl DelayLine {
     /// third-order Lagrange interpolation has gain <= 1 at every frequency (passive in a loop).
     #[inline]
     pub fn read(&self, d: f32) -> f32 {
-        let k = d as usize; // d >= 2 so truncation == floor
+        if !d.is_finite() {
+            return 0.0;
+        }
+        let d = d.max(1.0);
+        let k = d as usize; // d >= 1 so truncation == floor and k - 1 >= 0
         let t = 1.0 + (d - k as f32);
         let x0 = self.get(k - 1);
         let x1 = self.get(k);

@@ -52,6 +52,7 @@ pub struct Rig {
     builtin: [Cab; 4],
     user: Option<Box<Cab>>,
     set: RigSettings,
+    amp_in_use: bool,
     cab_in_use: Option<CabChoice>,
 }
 
@@ -63,6 +64,7 @@ impl Rig {
             builtin: CAB_MODELS.map(|m| Cab::builtin(m, fs)),
             user: None,
             set: RigSettings::default(),
+            amp_in_use: false,
             cab_in_use: None,
         }
     }
@@ -99,9 +101,15 @@ impl Rig {
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         let n = left.len().min(right.len());
         if self.set.is_bypassed() {
+            self.amp_in_use = false;
+            self.cab_in_use = None;
             right[..n].copy_from_slice(&left[..n]);
             return;
         }
+        if self.set.amp_on && !self.amp_in_use {
+            self.amp.reset();
+        }
+        self.amp_in_use = self.set.amp_on;
         let choice = self.set.cab_on.then_some(self.set.cab);
         if choice != self.cab_in_use {
             // A cabinet switched in starts from silence, not from stale history.
@@ -132,8 +140,14 @@ impl Rig {
                 }
                 None => (a, a),
             };
-            left[i] = limit(if l.is_finite() { l } else { 0.0 });
-            right[i] = limit(if r.is_finite() { r } else { 0.0 });
+            if !l.is_finite() || !r.is_finite() {
+                self.reset();
+                left[i] = 0.0;
+                right[i] = 0.0;
+            } else {
+                left[i] = limit(l);
+                right[i] = limit(r);
+            }
         }
     }
 }
@@ -177,6 +191,34 @@ mod tests {
         rig.process(&mut l, &mut r);
         assert!(l.iter().all(|v| v.abs() <= 1.0));
         assert_eq!(l, r);
+    }
+
+    #[test]
+    fn bypass_and_nan_reset_rig_state() {
+        let mut rig = Rig::new(48_000.0);
+        rig.configure(&RigSettings { amp_on: true, cab_on: true, ..Default::default() });
+        let mut l = vec![0.5; 256];
+        let mut r = vec![0.0; 256];
+        rig.process(&mut l, &mut r);
+        // Bypass then re-enable: stale cab tail must be cleared.
+        rig.configure(&RigSettings::default());
+        let mut l = vec![0.0; 64];
+        let mut r = vec![0.0; 64];
+        rig.process(&mut l, &mut r);
+        rig.configure(&RigSettings { amp_on: true, cab_on: true, ..Default::default() });
+        let mut l = vec![0.0; 64];
+        let mut r = vec![0.0; 64];
+        rig.process(&mut l, &mut r);
+        assert!(l.iter().all(|&v| v.abs() < 1e-6), "stale tail after bypass");
+        // Inject NaN: rig resets and recovers to finite output on the next block.
+        let mut l = vec![f32::NAN; 16];
+        let mut r = vec![0.0; 16];
+        rig.process(&mut l, &mut r);
+        assert!(l.iter().all(|v| v.is_finite()));
+        let mut l = vec![0.1; 64];
+        let mut r = vec![0.0; 64];
+        rig.process(&mut l, &mut r);
+        assert!(l.iter().all(|v| v.is_finite()) && l.iter().any(|&v| v.abs() > 1e-4));
     }
 
     #[test]

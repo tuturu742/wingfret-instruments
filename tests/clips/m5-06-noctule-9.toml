@@ -1,6 +1,10 @@
 # Noctule (9-string, multiscale): all nine open strings rolled from C#1 up.
 instrument = "../../instruments/noctule.toml"
 duration_s = 5.0
+
+[settings]
+keyswitch_base = 0
+
 [[events]]
 t = 0.0
 note = "C#1"

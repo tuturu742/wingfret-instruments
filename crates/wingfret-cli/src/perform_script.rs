@@ -433,6 +433,13 @@ pub fn render(script: &PlayScript) -> Vec<f32> {
     let mut pos = 0usize;
     let mut next = 0;
     while pos < total {
+        // Set transport before queueing so the humaniser sees song beats even in the first second.
+        if let Some(bpm) = script.bpm
+            && bpm > 0.0
+        {
+            let spb = script.sample_rate as f64 * 60.0 / bpm;
+            e.set_transport(Some((pos as f64 / spb, spb)));
+        }
         // Queue the events of the next second; the engine places them sample-accurately.
         let horizon = pos + script.sample_rate as usize;
         while next < evs.len() && (evs[next].0 * script.sample_rate) as usize <= horizon {
@@ -441,7 +448,9 @@ pub fn render(script: &PlayScript) -> Vec<f32> {
             next += 1;
         }
         let end = horizon.min(total);
-        if let Some(bpm) = script.bpm {
+        if let Some(bpm) = script.bpm
+            && bpm > 0.0
+        {
             // A host plays in blocks and reports its position at each one.
             let spb = script.sample_rate as f64 * 60.0 / bpm;
             let mut p = pos;

@@ -143,10 +143,11 @@ pub struct Wingfret<E: Entry> {
     /// Transport position expected at the start of the next block (to detect jumps and loops).
     expected_pos: Option<i64>,
     was_playing: bool,
-    /// Lookahead in use since the last activation: latency may only change in `activate`.
+    /// Lookahead in use since the last latency notification.
     active_lookahead_ms: f32,
-    /// The lookahead parameter changed and a restart was requested.
-    restart_requested: bool,
+    /// Generation of the current activation; background engine builds from older generations are
+    /// discarded.
+    build_gen: u64,
     /// How many times the host had set the saved state and the user IR path when they were
     /// last applied (a project or preset load, undo, A/B: the instrument and IR follow).
     state_sets: u32,
@@ -165,13 +166,13 @@ impl<E: Entry> Default for Wingfret<E> {
             let (ir_params, ir_shared, ir_cabs) = (params.clone(), shared.clone(), cabs.clone());
             Builder::spawn(
                 swap.clone(),
-                move |index, sample_rate| {
+                move |index, sample_rate, generation| {
                     let index = index.min(E::INSTRUMENTS.len() - 1);
                     let def = resolve_instrument::<E>(&params, index);
                     let mut engine = Engine::new(def.clone(), sample_rate);
                     engine.set_settings(&params.settings());
                     shared.set_instrument(&def);
-                    Box::new(Built { index, engine, def })
+                    Box::new(Built { index, generation, engine, def })
                 },
                 move || {
                     ir_cabs.collect();
@@ -215,7 +216,7 @@ impl<E: Entry> Default for Wingfret<E> {
             expected_pos: None,
             was_playing: false,
             active_lookahead_ms: 0.0,
-            restart_requested: false,
+            build_gen: 0,
             state_sets: 0,
             ir_sets: 0,
             _entry: PhantomData,
@@ -224,7 +225,12 @@ impl<E: Entry> Default for Wingfret<E> {
 }
 
 /// Convert a framework note event to an engine input event.
+///
+/// CLAP hosts may target an active voice by `voice_id` with wildcard `key = -1`. Those use
+/// sentinel key `254` (distinct from MIDI `0..=127` and audition `255`) so `Performer` matches
+/// strictly by `voice_id`.
 fn to_input(ev: &NoteEvent<()>) -> Option<InputEvent> {
+    const WILDCARD_KEY: u8 = 254;
     let ch = |c: &Channel| c.number().unwrap_or(0);
     Some(match *ev {
         NoteEvent::NoteOn { channel, key, velocity, voice_id, .. } => InputEvent::NoteOn {
@@ -233,21 +239,36 @@ fn to_input(ev: &NoteEvent<()>) -> Option<InputEvent> {
             velocity,
             voice_id: voice_id.id(),
         },
-        NoteEvent::NoteOff { channel, key, voice_id, .. } => InputEvent::NoteOff {
-            channel: ch(&channel),
-            key: key.number()?,
-            voice_id: voice_id.id(),
+        NoteEvent::NoteOff { channel, key, voice_id, .. } => {
+            let vid = voice_id.id();
+            let k = match (key.number(), vid) {
+                (Some(k), _) => k,
+                (None, Some(_)) => WILDCARD_KEY,
+                (None, None) => return None,
+            };
+            InputEvent::NoteOff { channel: ch(&channel), key: k, voice_id: vid }
+        }
+        NoteEvent::Choke { channel, key, voice_id, .. } => match (key.number(), voice_id.id()) {
+            (Some(k), vid) => InputEvent::Choke { channel: ch(&channel), key: k, voice_id: vid },
+            (None, Some(vid)) => {
+                InputEvent::Choke { channel: ch(&channel), key: WILDCARD_KEY, voice_id: Some(vid) }
+            }
+            (None, None) => InputEvent::AllNotesOff,
         },
-        NoteEvent::Choke { channel, key, voice_id, .. } => match key.number() {
-            Some(k) => InputEvent::Choke { channel: ch(&channel), key: k, voice_id: voice_id.id() },
-            None => InputEvent::AllNotesOff,
-        },
-        NoteEvent::PolyTuning { channel, key, voice_id, tuning, .. } => InputEvent::NoteTuning {
-            channel: ch(&channel),
-            key: key.number()?,
-            voice_id: voice_id.id(),
-            semitones: tuning,
-        },
+        NoteEvent::PolyTuning { channel, key, voice_id, tuning, .. } => {
+            let vid = voice_id.id();
+            let k = match (key.number(), vid) {
+                (Some(k), _) => k,
+                (None, Some(_)) => WILDCARD_KEY,
+                (None, None) => return None,
+            };
+            InputEvent::NoteTuning {
+                channel: ch(&channel),
+                key: k,
+                voice_id: vid,
+                semitones: tuning,
+            }
+        }
         NoteEvent::MidiPitchBend { channel, value, .. } => {
             InputEvent::PitchBend { channel, value: (value - 0.5) * 2.0 }
         }
@@ -356,7 +377,9 @@ impl<E: Entry> Plugin for Wingfret<E> {
         // file is used when it matches, so a project keeps the instrument it was made with.
         let index = self.wanted_index();
         self.state_sets = self.params.state.sets();
-        self.ir_sets = self.params.user_ir.sets();
+        let ir_sets_now = self.params.user_ir.sets();
+        let ir_changed = ir_sets_now != self.ir_sets;
+        self.ir_sets = ir_sets_now;
         let def = resolve_instrument::<E>(&self.params, index);
         if def != self.instrument || index != self.index {
             self.instrument = def;
@@ -364,28 +387,39 @@ impl<E: Entry> Plugin for Wingfret<E> {
             self.engine = None;
             self.shared.set_instrument(&self.instrument);
         }
-        // A build started before deactivation is for the old state: drop it.
+        // A build started before deactivation is for the old state: cancel and drop it.
         self.pending = None;
+        self.build_gen = self.builder.cancel();
         self.swap.collect();
         while let Some(b) = self.swap.take() {
             drop(b);
         }
+        self.cabs.collect();
+        while let Some(c) = self.cabs.take() {
+            drop(c);
+        }
         self.sample_rate = config.sample_rate;
         // The rig (built-in cabinets) and the user IR for this rate, loaded here so even an
         // offline render starts with them; the builder thread takes over later changes.
-        if self.rig.as_ref().is_none_or(|_| self.shared.rate() != config.sample_rate) {
-            let mut rig = Rig::new(config.sample_rate);
-            // The builder thread loads it only when the generation or the rate changes after this.
+        let need_rig = self.rig.is_none() || self.shared.rate() != config.sample_rate;
+        if need_rig {
+            self.rig = Some(Rig::new(config.sample_rate));
+        }
+        if need_rig || ir_changed {
             self.shared.set_ir_loaded(self.shared.ir_generation(), config.sample_rate);
             let path = self.params.user_ir.read().map(|p| p.clone()).unwrap_or_default();
-            match ir::load_cab(&path, config.sample_rate) {
-                Ok((cab, status)) => {
-                    rig.set_user_cab(Some(Box::new(cab)));
-                    self.shared.set_ir_status(status);
+            if let Some(rig) = self.rig.as_mut() {
+                match ir::load_cab(&path, config.sample_rate) {
+                    Ok((cab, status)) => {
+                        let _ = rig.set_user_cab(Some(Box::new(cab)));
+                        self.shared.set_ir_status(status);
+                    }
+                    Err(e) => {
+                        let _ = rig.set_user_cab(None);
+                        self.shared.set_ir_status(e);
+                    }
                 }
-                Err(e) => self.shared.set_ir_status(e),
             }
-            self.rig = Some(rig);
         }
         self.shared.set_rate(config.sample_rate);
         self.scratch = vec![0.0; config.max_buffer_size as usize];
@@ -394,12 +428,11 @@ impl<E: Entry> Plugin for Wingfret<E> {
         if rebuild {
             let engine = Engine::new(self.instrument.clone(), config.sample_rate);
             let def = self.instrument.clone();
-            self.engine = Some(Box::new(Built { index, engine, def }));
+            self.engine = Some(Box::new(Built { index, generation: self.build_gen, engine, def }));
         }
         if let Some(b) = self.engine.as_mut() {
             let settings = self.params.settings();
             self.active_lookahead_ms = settings.lookahead_ms;
-            self.restart_requested = false;
             b.engine.set_settings(&settings);
             context.set_latency_samples(b.engine.latency_samples());
         }
@@ -424,7 +457,7 @@ impl<E: Entry> Plugin for Wingfret<E> {
         // Instrument switching: build the new engine in the background, swap it in when ready.
         let want = self.wanted_index();
         if let Some(mut new) = self.swap.take() {
-            if new.engine.sample_rate() == self.sample_rate {
+            if new.generation == self.build_gen && new.engine.sample_rate() == self.sample_rate {
                 self.index = new.index;
                 // The new engine's instrument becomes this instance's; the old one moves into
                 // the new box (dropped with it later, never here: freeing is not real-time safe).
@@ -434,10 +467,10 @@ impl<E: Entry> Plugin for Wingfret<E> {
                     self.swap.retire(old);
                 }
                 self.last_view = None;
+                self.pending = None;
             } else {
                 self.swap.retire(new);
             }
-            self.pending = None;
         }
         // The host loaded a project or preset (or undid, or switched A/B) while running: build
         // the instrument it saved, and load its IR. nice-plug does not activate the plugin again
@@ -458,14 +491,14 @@ impl<E: Entry> Plugin for Wingfret<E> {
             return ProcessStatus::Error("not activated");
         };
         let engine = &mut built.engine;
-        let mut settings = self.params.settings();
-        if settings.lookahead_ms != self.active_lookahead_ms && !self.restart_requested {
-            // Lookahead switched: latency can only change while the plugin is reactivated.
-            context.request_restart();
-            self.restart_requested = true;
-        }
-        settings.lookahead_ms = self.active_lookahead_ms;
+        let settings = self.params.settings();
         engine.set_settings(&settings);
+        if settings.lookahead_ms != self.active_lookahead_ms {
+            self.active_lookahead_ms = settings.lookahead_ms;
+            // Updates the wrapper's reported latency immediately (required for VST3) and notifies
+            // the host (CLAP requests a restart, VST3 fires kLatencyChanged).
+            context.set_latency_samples(engine.latency_samples());
+        }
 
         let frames = buffer.samples();
 
@@ -489,7 +522,9 @@ impl<E: Entry> Plugin for Wingfret<E> {
         // Song position seeds the humaniser: the same note at the same beat gets the same
         // variation, however playback started.
         let song = match (t.pos_beats(), t.tempo) {
-            (Some(beats), Some(bpm)) if t.playing && bpm > 0.0 => {
+            (Some(beats), Some(bpm))
+                if t.playing && beats.is_finite() && bpm.is_finite() && bpm > 0.0 =>
+            {
                 Some((beats, t.sample_rate as f64 * 60.0 / bpm))
             }
             _ => None,
@@ -503,8 +538,14 @@ impl<E: Entry> Plugin for Wingfret<E> {
             && self.audition_seen != Some(a.seq)
         {
             self.audition_seen = Some(a.seq);
-            engine.audition(a.string as usize, Some(a.fret as f32), AUDITION_VELOCITY);
-            self.audition_held = Some((a.seq, a.string as usize, 0));
+            let next_s = a.string as usize;
+            if let Some((_, prev_s, _)) = self.audition_held
+                && prev_s != next_s
+            {
+                engine.audition(prev_s, None, 0.0);
+            }
+            engine.audition(next_s, Some(a.fret as f32), AUDITION_VELOCITY);
+            self.audition_held = Some((a.seq, next_s, 0));
         }
         if let Some((seq, s, age)) = self.audition_held {
             let min = (AUDITION_MIN_S * self.sample_rate) as u32;
@@ -562,8 +603,15 @@ impl<E: Entry> Plugin for Wingfret<E> {
             match outs {
                 [left, right, ..] => rig.process(&mut left[..frames], &mut right[..frames]),
                 [mono] => {
-                    let n = frames.min(self.scratch.len());
-                    rig.process(&mut mono[..n], &mut self.scratch[..n]);
+                    let chunk = self.scratch.len();
+                    if chunk > 0 {
+                        let mut off = 0;
+                        while off < frames {
+                            let n = (frames - off).min(chunk);
+                            rig.process(&mut mono[off..off + n], &mut self.scratch[..n]);
+                            off += n;
+                        }
+                    }
                 }
                 [] => {}
             }
@@ -639,5 +687,54 @@ mod tests {
         assert_eq!(&Guitars::VST3_ID, b"WingfretGuitars1");
         assert_ne!(Bass::CLAP_ID, Guitars::CLAP_ID);
         assert_ne!(Bass::VST3_ID, Guitars::VST3_ID);
+    }
+
+    #[test]
+    fn clap_wildcard_key_with_voice_id_is_preserved() {
+        use nice_plug::midi::{Key, VoiceID};
+        let off = NoteEvent::NoteOff {
+            timing: 0,
+            voice_id: VoiceID::ID(42),
+            channel: Channel::Number(0),
+            key: Key::Wildcard,
+            velocity: 0.0,
+        };
+        assert_eq!(
+            to_input(&off),
+            Some(InputEvent::NoteOff { channel: 0, key: 254, voice_id: Some(42) })
+        );
+        let choke = NoteEvent::Choke {
+            timing: 0,
+            voice_id: VoiceID::ID(42),
+            channel: Channel::Number(0),
+            key: Key::Wildcard,
+        };
+        assert_eq!(
+            to_input(&choke),
+            Some(InputEvent::Choke { channel: 0, key: 254, voice_id: Some(42) })
+        );
+        let choke_all = NoteEvent::Choke {
+            timing: 0,
+            voice_id: VoiceID::Wildcard,
+            channel: Channel::Wildcard,
+            key: Key::Wildcard,
+        };
+        assert_eq!(to_input(&choke_all), Some(InputEvent::AllNotesOff));
+        let tune = NoteEvent::PolyTuning {
+            timing: 0,
+            voice_id: VoiceID::ID(42),
+            channel: Channel::Number(0),
+            key: Key::Wildcard,
+            tuning: 1.5,
+        };
+        assert_eq!(
+            to_input(&tune),
+            Some(InputEvent::NoteTuning {
+                channel: 0,
+                key: 254,
+                voice_id: Some(42),
+                semitones: 1.5,
+            })
+        );
     }
 }
