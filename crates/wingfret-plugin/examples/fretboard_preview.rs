@@ -48,6 +48,7 @@ fn main() {
 
     let (w, h) = (if bass { BASS_WINDOW_W } else { WINDOW_W }, 470.0);
     let ctx = egui::Context::default();
+    ctx.set_fonts(wingfret_plugin::editor::fonts());
     let input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
         ..Default::default()

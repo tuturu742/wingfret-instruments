@@ -47,16 +47,16 @@ pub struct Editor {
     inst: InstrumentDef,
     inst_gen: u32,
     gui: Option<GuiContext>,
-    /// User IR path being typed.
+    /// User IR path being typed, and the watched-state counter when it was last synced.
     ir_text: String,
+    ir_sets: u32,
     presets: Vec<Preset>,
     instruments: &'static [&'static str],
     /// Last preset chosen in this window (presets are not stored: the parameters are).
     preset: Option<usize>,
     logo: Option<egui::TextureHandle>,
     tab: Tab,
-    /// Click-to-play: the last press number, and the press still held down.
-    audition_seq: u16,
+    /// Click-to-play: the press still held down (sequence numbers live on `Shared`).
     audition_down: Option<u16>,
 }
 
@@ -154,7 +154,7 @@ const FREE_SANS: &[u8] = include_bytes!("../assets/fonts/FreeSans.ttf");
 const FREE_MONO: &[u8] = include_bytes!("../assets/fonts/FreeMono.ttf");
 
 /// The editor's fonts: FreeSans for text, FreeMono for numbers set in columns.
-fn fonts() -> egui::FontDefinitions {
+pub fn fonts() -> egui::FontDefinitions {
     use std::sync::Arc;
     let mut f = egui::FontDefinitions::empty();
     f.font_data.insert("FreeSans".into(), Arc::new(egui::FontData::from_static(FREE_SANS)));
@@ -178,6 +178,7 @@ impl Editor {
         instruments: &'static [&'static str],
     ) -> Self {
         let ir_text = params.user_ir.read().map(|p| p.clone()).unwrap_or_default();
+        let ir_sets = params.user_ir.sets();
         Self {
             params,
             shared,
@@ -185,12 +186,12 @@ impl Editor {
             inst_gen: 0,
             gui: None,
             ir_text,
+            ir_sets,
             presets,
             instruments,
             preset: None,
             logo: None,
             tab: Tab::Play,
-            audition_seq: 0,
             audition_down: None,
         }
     }
@@ -214,6 +215,7 @@ impl NiceEguiApp for Editor {
 
     fn editor_closed(&mut self) {
         self.gui = None;
+        self.logo = None;
         if let Some(seq) = self.audition_down.take() {
             self.shared.audition_release(seq);
         }
@@ -228,6 +230,11 @@ impl NiceEguiApp for Editor {
             self.inst_gen = g;
         }
         let p = &self.params;
+        let ir_sets = p.user_ir.sets();
+        if ir_sets != self.ir_sets {
+            self.ir_sets = ir_sets;
+            self.ir_text = p.user_ir.read().map(|s| s.clone()).unwrap_or_default();
+        }
 
         egui::Frame::new().fill(col::BG).inner_margin(10.0).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
@@ -281,8 +288,7 @@ impl NiceEguiApp for Editor {
                     if let Some(seq) = self.audition_down.take() {
                         self.shared.audition_release(seq);
                     }
-                    self.audition_seq = self.audition_seq.wrapping_add(1).max(1);
-                    let seq = self.audition_seq;
+                    let seq = self.shared.next_audition_seq();
                     self.shared.audition_press(seq, string as u8, fret.clamp(0, 255) as u8);
                     self.audition_down = Some(seq);
                 }
@@ -630,9 +636,10 @@ pub fn draw_fretboard(
         sh.push(text(&painter, pos2(x, y), Align2::CENTER_CENTER, f.to_string(), 11.0, col::DIM));
     }
 
-    // Hand position band (follows the fan).
-    let hand = snap.hand.max(1.0);
-    let top = hand - 1.0;
+    // Hand position band (follows the fan, offset by the capo).
+    let capo = p.capo.value().clamp(0, 12) as f32;
+    let hand = snap.hand.max(1.0) + capo;
+    let top = (hand - 1.0).min(frets);
     let bot = (hand + 3.0).min(frets);
     let [ta, tb] = g.across(Some(top), m);
     let [ba, bb] = g.across(Some(bot), m);
@@ -642,7 +649,7 @@ pub fn draw_fretboard(
         if snap.hand_locked { Stroke::new(1.5, col::ACCENT) } else { Stroke::NONE },
     ));
 
-    // Fret wires (or fret lines on a fretless board) and nut.
+    // Fret wires (or fret lines on a fretless board), nut and capo.
     for f in 1..=frets as u32 {
         let line = g.across(Some(f as f32), m);
         let stroke = if fretless {
@@ -653,11 +660,32 @@ pub fn draw_fretboard(
         sh.push(Shape::line_segment(line, stroke));
     }
     sh.push(Shape::line_segment([nut_a, nut_b], Stroke::new(3.0 * px_per_mm.max(1.0), col::NUT)));
+    if capo > 0.0 && capo <= frets {
+        let [ca, cb] = g.across(Some(capo), m + 2.5 * px_per_mm);
+        sh.push(Shape::line_segment([ca, cb], Stroke::new(4.0 * px_per_mm.max(1.0), col::ACCENT)));
+    }
 
-    // Pickups (angled: treble and bass ends at their own distances from the bridge).
+    // Pickups (angled: treble and bass ends at their own distances from the bridge, plus user shifts).
+    let mag_count = inst.pickups.iter().filter(|pu| pu.kind != PickupKind::Piezo).count();
+    let pu_shifts = [
+        p.pu_bridge_shift.value() * 1e-3,
+        p.pu_middle_shift.value() * 1e-3,
+        p.pu_neck_shift.value() * 1e-3,
+    ];
+    let mut mag_rank = 0usize;
     for pu in &inst.pickups {
-        let x_t = g.bridge_dist_x(0, pu.treble_m);
-        let x_b = g.bridge_dist_x(last, pu.bass_m);
+        let shift = if pu.kind == PickupKind::Piezo {
+            0.0
+        } else {
+            let role = match (mag_count, mag_rank) {
+                (2, 1) => 2,
+                (_, r) => r.min(2),
+            };
+            mag_rank += 1;
+            pu_shifts[role]
+        };
+        let x_t = g.bridge_dist_x(0, (pu.treble_m + shift).max(0.01));
+        let x_b = g.bridge_dist_x(last, (pu.bass_m + shift).max(0.01));
         let half_w = 0.5 * pu.aperture_m.max(0.008) * 1000.0 * px_per_mm;
         let coils: &[f32] = match pu.kind {
             PickupKind::Humbucker => &[-0.5, 0.5],
@@ -724,14 +752,18 @@ pub fn draw_fretboard(
         ));
         if let Some(f) = snap.frets[s] {
             let held = snap.held[s];
-            let x = if f <= 0.0 {
+            let abs_f = (f + capo).min(frets);
+            let x = if abs_f <= 0.0 {
                 nut_x - 0.5 * gap_at(nut_x) - 3.0
+            } else if f <= 0.0 {
+                // Open string against a capo: ring right on the capo bar.
+                g.fret_x(s, capo)
             } else if fretless {
                 // On a fretless neck the fingertip sits on the line.
-                g.fret_x(s, f)
+                g.fret_x(s, abs_f)
             } else {
                 // Fingers sit just behind the fret wire.
-                g.fret_x(s, f) - 0.35 * (g.fret_x(s, f) - g.fret_x(s, f - 1.0))
+                g.fret_x(s, abs_f) - 0.35 * (g.fret_x(s, abs_f) - g.fret_x(s, abs_f - 1.0))
             };
             let r = (0.42 * gap_at(x)).clamp(2.5, 8.0);
             let pos = pos2(x, g.string_y(s, x));
@@ -761,11 +793,14 @@ pub fn draw_fretboard(
         if left_handed {
             pos.x = axis2 - pos.x;
         }
+        let capo_i = capo as i32;
         if let Some((string, fret)) = string_at(&g, pos, frets) {
-            return Some(FretboardAction::Play { string, fret });
+            return Some(FretboardAction::Play { string, fret: (fret - capo_i).max(0) });
         }
         if pos.x <= g.wire_x(frets) {
-            return Some(FretboardAction::Hand(fret_at(&g, pos, frets)));
+            let f = fret_at(&g, pos, frets);
+            let rel = if f <= capo_i { 0 } else { f - capo_i };
+            return Some(FretboardAction::Hand(rel));
         }
     }
     None

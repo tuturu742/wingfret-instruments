@@ -90,6 +90,8 @@ impl Banks {
             active!(self.reset(s));
             second!(self.reset(s));
         }
+        self.wave.reset_bridge();
+        self.wave2.reset_bridge();
     }
 
     /// How much of the strings' second plane plays (0..1): slow beating of the partials and a
@@ -121,6 +123,7 @@ impl Banks {
                 self.wave2.reset(s);
                 self.modal2.reset(s);
             }
+            self.wave2.reset_bridge();
         }
     }
 
@@ -161,6 +164,8 @@ impl Banks {
 impl StringBank for Banks {
     fn prepare(&mut self, sample_rate: f32, caps: &Capacity) {
         both!(self.prepare(sample_rate, caps));
+        self.wave2.disable_fret_buzz();
+        self.modal2.disable_fret_buzz();
         self.out2 = Some(BankOutput::new(caps));
     }
     fn set_instrument(&mut self, inst: &InstrumentDef) {

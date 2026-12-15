@@ -276,8 +276,12 @@ mod tests {
             crate::WREN_TOML,
             crate::KESTREL_TOML,
             crate::NOCTULE_TOML,
+            crate::SWIFT_TOML,
+            crate::ROOK_TOML,
+            crate::LINNET_TOML,
             crate::TAWNY_TOML,
             crate::VESPER_TOML,
+            crate::SEROTINE_TOML,
         ] {
             let def = wingfret_instrument::parse(text).unwrap().def;
             assert!(body(&def.body).is_some(), "body {}", def.body);

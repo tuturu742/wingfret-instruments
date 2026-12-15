@@ -14,6 +14,7 @@ use wingfret_perform::Engine;
 /// An engine, the instrument it plays and that instrument's selector index.
 pub struct Built {
     pub index: usize,
+    pub generation: u64,
     pub engine: Engine,
     pub def: wingfret_instrument::InstrumentDef,
 }
@@ -82,6 +83,8 @@ pub struct Builder {
 struct BuilderShared {
     /// `(sample rate bits << 32) | (index + 1)`; 0 = nothing requested.
     request: AtomicU64,
+    /// Bumped on activation to invalidate any build started before deactivation.
+    generation: AtomicU64,
     stop: AtomicBool,
 }
 
@@ -89,25 +92,29 @@ struct BuilderShared {
 const POLL: Duration = Duration::from_millis(5);
 
 impl Builder {
-    /// Starts the thread; `build(index, sample_rate)` runs on it when asked, `poll` every few
-    /// milliseconds (other loading work).
+    /// Starts the thread; `build(index, sample_rate, generation)` runs on it when asked, `poll`
+    /// every few milliseconds (other loading work).
     pub fn spawn(
         swap: Arc<EngineSwap>,
-        build: impl Fn(usize, f32) -> Box<Built> + Send + 'static,
+        build: impl Fn(usize, f32, u64) -> Box<Built> + Send + 'static,
         mut poll: impl FnMut() + Send + 'static,
     ) -> Self {
-        let shared =
-            Arc::new(BuilderShared { request: AtomicU64::new(0), stop: AtomicBool::new(false) });
+        let shared = Arc::new(BuilderShared {
+            request: AtomicU64::new(0),
+            generation: AtomicU64::new(0),
+            stop: AtomicBool::new(false),
+        });
         let s = shared.clone();
         let handle = std::thread::Builder::new()
             .name("wingfret-builder".into())
             .spawn(move || {
                 while !s.stop.load(Ordering::Acquire) {
+                    let generation = s.generation.load(Ordering::Acquire);
                     let r = s.request.swap(0, Ordering::AcqRel);
                     if r != 0 {
                         let index = (r & 0xffff_ffff) as usize - 1;
                         let sample_rate = f32::from_bits((r >> 32) as u32);
-                        swap.offer(build(index, sample_rate));
+                        swap.offer(build(index, sample_rate, generation));
                     }
                     swap.collect();
                     poll();
@@ -124,6 +131,13 @@ impl Builder {
     pub fn request(&self, index: usize, sample_rate: f32) {
         let r = ((sample_rate.to_bits() as u64) << 32) | (index as u64 + 1);
         self.shared.request.store(r, Ordering::Release);
+    }
+
+    /// Main thread (activation): clear any unstarted request and bump the generation so any
+    /// in-flight build from before deactivation is discarded when it finishes.
+    pub fn cancel(&self) -> u64 {
+        self.shared.request.store(0, Ordering::Release);
+        self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1
     }
 }
 
@@ -148,9 +162,10 @@ mod tests {
         let def = crate::builtin_instrument();
         let b = Builder::spawn(
             swap.clone(),
-            move |index, sample_rate| {
+            move |index, sample_rate, generation| {
                 Box::new(Built {
                     index,
+                    generation,
                     engine: Engine::new(def.clone(), sample_rate),
                     def: def.clone(),
                 })

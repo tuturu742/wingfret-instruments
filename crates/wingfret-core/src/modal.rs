@@ -170,6 +170,7 @@ fn shapes(u: f32, count: usize, out: &mut [f32; MAX_MODES]) {
 struct Tail {
     modes: Modes,
     phi: [[f32; MAX_MODES]; MAX_TAPS],
+    f1: f32,
     left: u32,
     len: u32,
 }
@@ -207,6 +208,8 @@ struct Voice {
     dirty: bool,
     /// Samples since the last pole update (poles follow glides every [`CHUNK`] samples).
     ctr: u32,
+    /// Separate counter for damping ramps so frequent pole updates do not stall them.
+    ramp_ctr: u32,
     pole_semis: f32,
     /// Fundamental at the last pole update, Hz.
     f1: f32,
@@ -243,6 +246,7 @@ impl Voice {
             slap_left: 0,
             dirty: true,
             ctr: 0,
+            ramp_ctr: 0,
             pole_semis: 0.0,
             f1: 100.0,
             noise: [NoiseVoice::default(); NOISE_VOICES],
@@ -253,6 +257,7 @@ impl Voice {
             tail: Box::new(Tail {
                 modes: Modes::new(),
                 phi: [[0.0; MAX_MODES]; MAX_TAPS],
+                f1: 100.0,
                 left: 0,
                 len: 1,
             }),
@@ -408,6 +413,11 @@ impl ModalBank {
     }
 
     #[inline]
+    /// Disable fret buzz collisions (used for the second vibration plane, which swings along the frets).
+    pub(crate) fn disable_fret_buzz(&mut self) {
+        self.buzz_clearance = f32::INFINITY;
+    }
+
     fn semis(&self, s: usize, stop: f32, bend: f32) -> f32 {
         let p = &self.params[s];
         self.capo + stop + bend + p.intonation_cents * 0.01 * stop.clamp(0.0, 1.0)
@@ -543,8 +553,10 @@ impl StringBank for ModalBank {
             v.termination = Termination::Open;
             v.damping = 0.0;
             v.damping_cur = 0.0;
+            v.base_damping = 0.0;
             v.palm = 0.0;
             v.idle_muted = false;
+            v.resets = 0;
         }
         self.silent = true;
     }
@@ -605,11 +617,12 @@ impl StringBank for ModalBank {
         let v = &mut self.voices[s];
         v.slap_frac = if c.strike { u0 } else { 0.0 };
         v.slap_left = if c.strike { (SLAP_CONTACT_MS * 0.001 * self.fs) as u32 } else { 0 };
+        let count = v.modes.count;
         let mut phi = [0.0f32; MAX_MODES];
-        shapes(u0, MAX_MODES, &mut phi);
+        shapes(u0, count, &mut phi);
         let denom = PI * PI * u0 * (1.0 - u0);
         let slope_before = v.modes.bridge_slope();
-        for k in 0..MAX_MODES {
+        for k in 0..count {
             let kk = (k + 1) as f32;
             // A strike's contact: a box average over its width. A pluck's apex: the triangle
             // kernel of the contact and the release (sinc squared), as in the waveguide.
@@ -685,12 +698,18 @@ impl StringBank for ModalBank {
         }
         let fs = self.fs;
         let v = &mut self.voices[s];
+        if v.touch_left > 0 {
+            v.touch_left = 0;
+            v.dirty = true;
+        }
+        v.preload.clear();
         if v.level < TAIL_MIN_MS || fade_ms <= 0.0 {
             return;
         }
         let t = &mut *v.tail;
         t.modes.clone_from(&v.modes);
         t.phi = *v.tap_phi;
+        t.f1 = v.f1;
         t.len = ((fade_ms * 0.001 * fs) as u32).max(1);
         t.left = t.len;
         v.modes.clear();
@@ -705,8 +724,13 @@ impl StringBank for ModalBank {
         }
         let v = &mut self.voices[s];
         v.modes.clear();
+        v.preload.clear();
         v.level = 0.0;
         v.slap_left = 0;
+        if v.touch_left > 0 {
+            v.touch_left = 0;
+            v.dirty = true;
+        }
         for n in v.noise.iter_mut() {
             n.stop();
         }
@@ -822,13 +846,18 @@ impl StringBank for ModalBank {
                     };
                     let v = &mut self.voices[s];
                     let target = v.target_damping();
-                    if v.damping_cur != target && v.ctr.is_multiple_of(CHUNK as u32) {
-                        v.damping_cur = if (target - v.damping_cur).abs() <= ramp_step {
-                            target
-                        } else {
-                            v.damping_cur + ramp_step.copysign(target - v.damping_cur)
-                        };
-                        v.dirty = true;
+                    if v.damping_cur != target {
+                        if v.ramp_ctr.is_multiple_of(CHUNK as u32) {
+                            v.damping_cur = if (target - v.damping_cur).abs() <= ramp_step {
+                                target
+                            } else {
+                                v.damping_cur + ramp_step.copysign(target - v.damping_cur)
+                            };
+                            v.dirty = true;
+                        }
+                        v.ramp_ctr += 1;
+                    } else {
+                        v.ramp_ctr = 0;
                     }
                     if !v.dirty && v.ctr >= CHUNK as u32 {
                         if (semis - v.pole_semis).abs() > REPOLE_SEMIS
@@ -872,7 +901,10 @@ impl StringBank for ModalBank {
                 // least change of potential energy (never adds energy).
                 let collide = if v.slap_left > 0 && v.palm <= 0.0 {
                     Some((v.slap_frac, SLAP_CLEARANCE * action_mm * 2.0 * (1.0 - v.slap_frac), 1.0))
-                } else if v.termination == Termination::HardFret && v.palm <= 0.0 {
+                } else if v.termination == Termination::HardFret
+                    && v.palm <= 0.0
+                    && buzz_clearance.is_finite()
+                {
                     Some((
                         1.0 - NEXT_FRET_FRAC,
                         buzz_clearance * action_mm * 2.0 * NEXT_FRET_FRAC,
@@ -886,6 +918,7 @@ impl StringBank for ModalBank {
                     collide_at(&mut v.modes, &v.weight, u, clear, bounce);
                 }
                 let mut tail_y = [0.0f32; MAX_TAPS];
+                let mut tail_force = 0.0f32;
                 if v.tail.left > 0 {
                     let t = &mut *v.tail;
                     let g = t.gain();
@@ -894,15 +927,20 @@ impl StringBank for ModalBank {
                     for (k, ty) in tail_y.iter_mut().enumerate().take(ntaps) {
                         *ty = g * t.modes.at(&t.phi[k]);
                     }
+                    tail_force = g * t.modes.bridge_slope() * bridge_scale(t.f1, fs) * z_rel;
                 }
                 for (t, ty) in tail_y.iter().enumerate().take(ntaps) {
                     let y = v.modes.at(&v.tap_phi[t]);
                     out.set_tap(s, t, i, y + ty);
                 }
                 // Bridge force: string slope at the bridge times the wave travel per sample
-                // (the waveguide's units).
-                let force = v.modes.bridge_slope() * bridge_scale(v.f1, fs) * z_rel;
-                out.add_bridge(i, force - v.preload.take());
+                // (the waveguide's units). Guard against non-finite values so a blown-up string
+                // cannot poison the shared bridge output for the other strings.
+                let force = v.modes.bridge_slope() * bridge_scale(v.f1, fs) * z_rel + tail_force;
+                let bf = force - v.preload.take();
+                if bf.is_finite() {
+                    out.add_bridge(i, bf);
+                }
                 energy_peak = energy_peak.max(v.modes.re[0].abs());
             }
             let v = &mut self.voices[s];
@@ -1084,6 +1122,27 @@ mod tests {
         // firm touch reflects more than it absorbs.
         assert!(amp(0) < 1e-2 * amp(1), "partial 1 {} vs partial 2 {}", amp(0), amp(1));
         assert!(amp(2) < 1e-2 * amp(3));
+    }
+
+    #[test]
+    fn inactive_modes_stay_zero_and_damping_ramp_advances_under_frequent_updates() {
+        let mut b = test6();
+        let mut out = BankOutput::new(&Capacity::standard(64));
+        let taps = Taps::single(0.1);
+        // Fret high so active mode count < MAX_MODES.
+        b.set_stop(0, Stop::fret(15.0), Glide::INSTANT);
+        b.excite(0, &Excitation::pick(0.1, 0.9));
+        let c = b.mode_count(0);
+        assert!(c < MAX_MODES);
+        assert!(b.voices[0].modes.re[c..].iter().all(|&x| x == 0.0));
+        assert!(b.voices[0].modes.im[c..].iter().all(|&x| x == 0.0));
+        // Release while calling set_tension every 16 samples (< CHUNK): damping must still ramp.
+        b.damp(0, &Damping { amount: 1.0 });
+        for _ in 0..80 {
+            b.set_tension(0, 1.001, Glide::INSTANT);
+            b.process(&taps, &mut out, 16);
+        }
+        assert!(b.voices[0].damping_cur > 0.9, "damping stalled: {}", b.voices[0].damping_cur);
     }
 
     #[test]

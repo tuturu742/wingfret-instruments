@@ -138,6 +138,11 @@ impl Pattern {
         }
     }
 
+    /// Step for a signed beat index (handles pre-roll / negative beats cleanly).
+    pub fn step_signed(&self, k: i64) -> Step {
+        self.step(k.rem_euclid(self.steps.len() as i64) as usize)
+    }
+
     /// Beat of step `k` (steps counted from beat 0) with swing on every second step.
     pub fn step_beat(&self, k: i64, swing: f32) -> f64 {
         let base = k as f64 * self.step_beats;
@@ -188,7 +193,7 @@ impl StepClock {
         to: f64,
         mut f: impl FnMut(i64, f64),
     ) {
-        if to <= from {
+        if !from.is_finite() || !to.is_finite() || to <= from || p.step_beats <= 0.0 {
             return;
         }
         if self.end.is_none_or(|e| (e - from).abs() > 1e-6 * (1.0 + from.abs())) {
@@ -196,7 +201,11 @@ impl StepClock {
         }
         self.end = Some(to);
         // First candidate step (swing moves steps later by less than one step).
-        let mut k = (from / p.step_beats).floor() as i64 - 1;
+        let start = (from / p.step_beats).floor();
+        if !start.is_finite() || start.abs() > 1.0e12 {
+            return;
+        }
+        let mut k = start as i64 - 1;
         loop {
             let b = p.step_beat(k, swing);
             if b >= to {
@@ -275,5 +284,17 @@ mod tests {
         let p = &PATTERNS[0];
         assert_eq!(p.step_beat(2, 1.0), 1.0);
         assert!((p.step_beat(1, 1.0) - (0.5 + 0.5 / 3.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn step_clock_ignores_non_finite_and_wraps_negative_steps() {
+        let mut clock = StepClock::default();
+        let waltz = &PATTERNS[7]; // len 6
+        let mut fired = Vec::new();
+        clock.steps(waltz, 0.0, f64::NAN, 1.0, |k, _| fired.push(k));
+        clock.steps(waltz, 0.0, 0.0, f64::INFINITY, |k, _| fired.push(k));
+        assert!(fired.is_empty());
+        assert_eq!(waltz.step_signed(-1), waltz.step(5));
+        assert_eq!(waltz.step_signed(-6), waltz.step(0));
     }
 }

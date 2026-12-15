@@ -15,12 +15,14 @@ pub const CONTROLLER_CAPACITY: usize = SCHEDULER_CAPACITY * 3 / 4;
 
 /// What a controller event sets; two events with the same target at the same time: only the
 /// later one matters.
-fn controller_target(ev: &InputEvent) -> Option<(u8, u8, u16)> {
+fn controller_target(ev: &InputEvent) -> Option<(u8, u8, u16, Option<i32>)> {
     match *ev {
-        InputEvent::PitchBend { channel, .. } => Some((0, channel, 0)),
-        InputEvent::ChannelPressure { channel, .. } => Some((1, channel, 0)),
-        InputEvent::Cc { channel, cc, .. } => Some((2, channel, cc as u16)),
-        InputEvent::NoteTuning { channel, key, .. } => Some((3, channel, key as u16)),
+        InputEvent::PitchBend { channel, .. } => Some((0, channel, 0, None)),
+        InputEvent::ChannelPressure { channel, .. } => Some((1, channel, 0, None)),
+        InputEvent::Cc { channel, cc, .. } => Some((2, channel, cc as u16, None)),
+        InputEvent::NoteTuning { channel, key, voice_id, .. } => {
+            Some((3, channel, key as u16, voice_id))
+        }
         _ => None,
     }
 }
@@ -76,10 +78,12 @@ impl Scheduler {
         // After every entry at or before `at`: equal times keep queue order.
         let i = self.items.partition_point(|e| e.at <= at);
         if let Some(target) = controller_target(&ev) {
+            // Only coalesce across adjacent controllers at the same timestamp so a controller
+            // arriving after a note-on at `at` is never moved ahead of that note-on.
             let same = self.items[..i]
                 .iter()
                 .rev()
-                .take_while(|e| e.at == at)
+                .take_while(|e| e.at == at && controller_target(&e.ev).is_some())
                 .position(|e| controller_target(&e.ev) == Some(target));
             if let Some(back) = same {
                 self.items[i - 1 - back].ev = ev;
@@ -114,14 +118,20 @@ impl Scheduler {
     }
 
     /// After a batch was popped at `now`: also pop note-ons queued up to `until` that come next
-    /// in the queue (lookahead mode gathers a chord played slightly apart). Stops at the first
-    /// event that is not a note-on.
-    pub fn pop_note_ons_until(&mut self, until: u64, out: &mut [InputEvent]) -> usize {
+    /// in the queue and satisfy `allow` (lookahead mode gathers a chord played slightly apart,
+    /// without pulling in keyswitches or stroke keys). Stops at the first non-matching event.
+    pub fn pop_note_ons_until(
+        &mut self,
+        until: u64,
+        out: &mut [InputEvent],
+        mut allow: impl FnMut(&InputEvent) -> bool,
+    ) -> usize {
         let mut n = 0;
         while n < out.len()
             && self.items.get(n).is_some_and(|e| {
                 e.at <= until
                     && matches!(e.ev, InputEvent::NoteOn { velocity, .. } if velocity > 0.0)
+                    && allow(&e.ev)
             })
         {
             n += 1;
@@ -190,6 +200,10 @@ impl<T: Copy> TimedQueue<T> {
 
     pub fn clear(&mut self) {
         self.items.clear();
+    }
+
+    pub fn retain(&mut self, mut f: impl FnMut(&T) -> bool) {
+        self.items.retain(|(_, v)| f(v));
     }
 
     pub fn len(&self) -> usize {
