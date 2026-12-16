@@ -1,7 +1,7 @@
 # Wingfret Guitars: roadmap
 
 What is still to do, most useful first within each part. `docs/implementation-plan.md` records how the
-milestones were built. Last updated 2026-12-16 after the three bass calibrations,
+milestones were built. Last updated 2026-12-16 after the bass and Noctule sustain fits,
 version 0.1.0, no release tag.
 
 ## 1. Where the sound stands
@@ -148,6 +148,28 @@ python3 scripts/compare-basses.py --order --metal-r "$work/stems/01 Metal R.wav"
 
 Omit `--order` from both Python commands for the original 14 notes, which start at E1.
 
+### Noctule against Metal Hellrazer
+
+All nine instruments now have per-string sustain fits. Noctule’s three lowest strings
+fade faster and the upper strings ring longer. Reducing bridge admittance from 0.005
+to 0.003 kept the worst measured fundamental error under 0.90 cents across 225 positions
+with the moving bridge, using the pitch test in `instruments.rs` at every fret from 0 to 24.
+The [before](../tests/renders/noctule/sustain-before.wav) and
+[after](../tests/renders/noctule/sustain-after.wav) clips play C♯1, B1, G3 and E4
+through Waveguide at velocity 0.8 with identical gain.
+
+| Metal Hellrazer comparison | Waveguide fade error (dB) | Modal fade error (dB) |
+|---|---|---|
+| Original 22 notes | 3.35 → 1.88 | 3.08 → 1.60 |
+| Ascending and shuffled C♯1–E5 (104 notes) | 4.58 → 2.23 | 4.34 → 2.37 |
+
+Use the same note lengths, spacing and RMS windows as the bass comparison. Set the
+reference to the DI preset with capo zero. Send the actual pitches without transposition.
+Use a pick at 90 mm and the bridge pickup in Wingfret. For the original sequence play MIDI
+25, 30, 35, 40, 45, 50, 55, 59, 64, 32, 37, 42, 47, 52, 57, 62 and 69 at velocity 0.8,
+then the first five at 0.5. For the wider check play keys 25–76 at 0.65, then shuffle
+the ascending list with Python’s `random.Random(45).shuffle(keys)` and play it at 0.8.
+
 ### Earlier measurements
 
 The following measurements were taken on 2026-12-12 through the installed plugin.
@@ -180,8 +202,9 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
    D3 itself varies with the pass (§1).
    Revisit Tawny's strong 640–1250 Hz band and Serotine's soft attacks. Vesper still has
    excess energy at 2.5–5 kHz in the tail, particularly in Modal.
-5. **Noctule still needs a per-string sustain fit** (#54). Check the wound-string
-   highs (#55) separately on Noctule and the basses.
+5. **Fretted low notes on Noctule often ring longer than the reference.** Check
+   string choice and fret losses around F♯1 before increasing open-string damping.
+   Check the wound-string highs (#55) separately on Noctule and the basses.
    The Noctule's attack at 2.5 to 5 kHz reads +8 to +10 dB as a median
    over notes (−2 dB as a power mean), so some notes are far off.
 6. **Kestrel's tail is 10 dB too strong from 1.2 kHz up;** it has its own sustain per string but not
