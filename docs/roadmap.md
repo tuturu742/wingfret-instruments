@@ -100,13 +100,12 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
    loaded in one. In Spinus the folder must first be added under the channel's Preset files.
 2. **Re-check preset levels.** The guitars are about 2 dB lower in RMS for the same peak since #53,
    so every amp preset is driven a little less.
-3. **Draw the outlines of Swift, Rook, Linnet and Serotine** (they use the Wren's and Tawny's).
-4. **Slide is easy to miss:** it is a keyswitch (base + 3). Consider showing the keyswitches on the
+3. **Slide is easy to miss:** it is a keyswitch (base + 3). Consider showing the keyswitches on the
    editor's keyboard strip.
-5. **Default guitar keyswitch base (`24`) overlaps Noctule and Kestrel low strings** (MIDI 25, 30,
+4. **Default guitar keyswitch base (`24`) overlaps Noctule and Kestrel low strings** (MIDI 25, 30,
    35) and `keyswitch_base` max (`123`) can push keys past MIDI 127. Consider per-instrument default
    keyswitch base or moving the guitar default below C#1.
-6. **Preset reset completeness & idle-host fretboard refresh:** `Preset::visit()` leaves several
+5. **Preset reset completeness & idle-host fretboard refresh:** `Preset::visit()` leaves several
    sound-shaping parameters (`coil_split`, `pu_*`, `damping`, `pitch_glide`, `string_beating`,
    `strum_*`, per-string slots) untouched, and changing Instrument/Preset while host audio is
    paused does not update the fretboard until `process()` runs. Also surface instrument validation

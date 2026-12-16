@@ -1,12 +1,11 @@
 # Swift: 6-string guitar, three single coils.
 # 25.5" scale, 10-46 strings, standard tuning. Slanted bridge, middle and neck single coils: glassy
 # cleans, and the in-between selector positions (bridge+middle, middle+neck) for the hollow "quack".
-# Outline: borrows the Wren body and headstock until its own are drawn.
 schema_version = 1
 name = "Swift"
 kind = "guitar"
-body = "wren"
-headstock = "wren"
+body = "swift"
+headstock = "swift"
 fret_count = 22
 action_mm = 1.8
 pluck_glide_cents = 15

@@ -12,21 +12,31 @@ use egui::{Vec2, vec2};
 use std::sync::OnceLock;
 
 /// Body names an instrument file may use.
-pub const BODIES: [&str; 5] = ["wren", "kestrel", "noctule", "tawny", "vesper"];
-/// Headstock names (the bat-wing instruments are headless).
-pub const HEADSTOCKS: [&str; 3] = ["wren", "kestrel", "tawny"];
+pub const BODIES: [&str; 9] =
+    ["wren", "kestrel", "noctule", "tawny", "vesper", "rook", "swift", "linnet", "serotine"];
+/// Headstock names (Noctule and Vesper are headless).
+pub const HEADSTOCKS: [&str; 7] =
+    ["wren", "kestrel", "tawny", "rook", "swift", "linnet", "serotine"];
 
-const BODY_SVG: [&str; 5] = [
+const BODY_SVG: [&str; BODIES.len()] = [
     include_str!("../assets/bodies/wren.svg"),
     include_str!("../assets/bodies/kestrel.svg"),
     include_str!("../assets/bodies/noctule.svg"),
     include_str!("../assets/bodies/tawny.svg"),
     include_str!("../assets/bodies/vesper.svg"),
+    include_str!("../assets/bodies/rook.svg"),
+    include_str!("../assets/bodies/swift.svg"),
+    include_str!("../assets/bodies/linnet.svg"),
+    include_str!("../assets/bodies/serotine.svg"),
 ];
-const HEADSTOCK_SVG: [&str; 3] = [
+const HEADSTOCK_SVG: [&str; HEADSTOCKS.len()] = [
     include_str!("../assets/headstocks/wren.svg"),
     include_str!("../assets/headstocks/kestrel.svg"),
     include_str!("../assets/headstocks/tawny.svg"),
+    include_str!("../assets/headstocks/rook.svg"),
+    include_str!("../assets/headstocks/swift.svg"),
+    include_str!("../assets/headstocks/linnet.svg"),
+    include_str!("../assets/headstocks/serotine.svg"),
 ];
 
 /// A closed outline in millimetres with its triangulation.
@@ -42,13 +52,15 @@ pub struct Outline {
 }
 
 pub fn body(name: &str) -> Option<&'static Outline> {
-    static CACHE: [OnceLock<Option<Outline>>; 5] = [const { OnceLock::new() }; 5];
+    static CACHE: [OnceLock<Option<Outline>>; BODIES.len()] =
+        [const { OnceLock::new() }; BODIES.len()];
     let i = BODIES.iter().position(|n| *n == name)?;
     CACHE[i].get_or_init(|| Outline::from_svg(BODY_SVG[i])).as_ref()
 }
 
 pub fn headstock(name: &str) -> Option<&'static Outline> {
-    static CACHE: [OnceLock<Option<Outline>>; 3] = [const { OnceLock::new() }; 3];
+    static CACHE: [OnceLock<Option<Outline>>; HEADSTOCKS.len()] =
+        [const { OnceLock::new() }; HEADSTOCKS.len()];
     let i = HEADSTOCKS.iter().position(|n| *n == name)?;
     CACHE[i].get_or_init(|| Outline::from_svg(HEADSTOCK_SVG[i])).as_ref()
 }
@@ -260,7 +272,15 @@ mod tests {
             assert!((380.0..650.0).contains(&size.x), "{name}: {} mm long", size.x);
             assert!((250.0..450.0).contains(&size.y), "{name}: {} mm wide", size.y);
             assert!(o.min.x < -150.0 && o.max.x > 20.0, "{name}: bridge outside the body");
-            assert!(o.min.y < -100.0 && o.max.y > 100.0, "{name}: strings off the body");
+            // Check the two ends of the bridge on the mesh itself. A swept wing
+            // can have much less wood on the bass side than on the treble side.
+            for y_mm in [-30.0, 30.0] {
+                let covered = o.triangles.as_chunks::<3>().0.iter().any(|tri| {
+                    let [a, b, c] = tri.map(|i| o.points[i as usize]);
+                    inside(vec2(0.0, y_mm), a, b, c)
+                });
+                assert!(covered, "{name}: bridge outside the wing at y = {y_mm} mm");
+            }
             let j = o.neck_join_mm.expect("neck joint");
             assert!(j > o.min.x && j < -150.0, "{name}: neck joint at {j} mm");
         }
@@ -284,8 +304,10 @@ mod tests {
             crate::SEROTINE_TOML,
         ] {
             let def = wingfret_instrument::parse(text).unwrap().def;
+            assert_eq!(def.body, def.name.to_lowercase());
             assert!(body(&def.body).is_some(), "body {}", def.body);
             if let Some(h) = &def.headstock {
+                assert_eq!(h, &def.body);
                 assert!(headstock(h).is_some(), "headstock {h}");
             }
         }

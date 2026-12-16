@@ -29,6 +29,7 @@ const MAX_DRAWING_H_PX: f32 = 400.0;
 /// Neck dimensions not (yet) in the instrument file, millimetres.
 const NUT_SPREAD_MM: f32 = 35.0;
 const BRIDGE_SPREAD_MM: f32 = 52.0;
+const BOARD_OVERHANG_FRETS: f32 = 0.3;
 const BOARD_MARGIN_MM: f32 = 3.5;
 /// Without a body asset: how far a plain body extends past the bridge.
 const BODY_TAIL_MM: f32 = 60.0;
@@ -576,7 +577,7 @@ pub fn draw_fretboard(
     let mut sh: Vec<Shape> = Vec::with_capacity(256);
     sh.push(Shape::rect_filled(rect, 6.0, col::PANEL));
     let m = BOARD_MARGIN_MM * px_per_mm;
-    let end = frets + 0.3;
+    let end = frets + BOARD_OVERHANG_FRETS;
 
     // Body at the bridge (the middle of a slanted bridge), headstock at the nut.
     let bridge = pos2(0.5 * (g.bridge_x(0) + g.bridge_x(last)), g.mid_y);
@@ -887,7 +888,27 @@ fn mirror(shape: &mut Shape, axis2: f32) {
 }
 
 #[cfg(test)]
-mod logo_tests {
+mod tests {
+    #[test]
+    fn noctule_pickups_clear_the_board_and_each_other_at_full_shift() {
+        let inst = wingfret_instrument::parse(crate::NOCTULE_TOML).unwrap().def;
+        let g = super::Geo::new(&inst, 1.0, 0.0, 0.0);
+        let end = inst.fret_count as f32 + super::BOARD_OVERHANG_FRETS;
+        let bridge = &inst.pickups[0];
+        let neck = &inst.pickups[1];
+        let shift_m = 0.020;
+        for i in 0..g.n {
+            let t = i as f32 / (g.n - 1) as f32;
+            let edge = |pu: &wingfret_instrument::PickupDef, sign: f32| {
+                let centre_m = pu.treble_m + t * (pu.bass_m - pu.treble_m);
+                let half_m = 0.5 * (pu.coil_spacing_m + pu.aperture_m.max(0.008));
+                g.bridge_dist_x(i, centre_m + sign * (shift_m + half_m))
+            };
+            assert!(edge(neck, 1.0) - g.fret_x(i, end) > 6.0);
+            assert!(edge(bridge, 1.0) - edge(neck, -1.0) > 7.9);
+        }
+    }
+
     #[test]
     fn logo_bitmap_matches_its_size() {
         assert_eq!(super::LOGO_RGBA.len(), super::LOGO_PX[0] * super::LOGO_PX[1] * 4);

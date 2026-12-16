@@ -214,7 +214,7 @@ pub struct InstrumentDef {
     pub name: String,
     #[serde(default)]
     pub kind: Kind,
-    /// Body vector asset name (wren, kestrel, noctule, tawny, vesper).
+    /// Body vector asset name, such as `wren` or `swift`.
     #[serde(default)]
     pub body: String,
     /// Headstock vector asset name; `None` for headless instruments.

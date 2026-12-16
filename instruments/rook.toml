@@ -1,12 +1,11 @@
 # Rook: 6-string guitar, two humbuckers.
 # 24.75" scale, 10-46 strings, standard tuning: slacker strings than the 25.5" guitars. Bridge and
 # neck humbuckers: thick, warm rock tones.
-# Outline: borrows the Wren body and headstock until its own are drawn.
 schema_version = 1
 name = "Rook"
 kind = "guitar"
-body = "wren"
-headstock = "wren"
+body = "rook"
+headstock = "rook"
 fret_count = 22
 action_mm = 1.8
 pluck_glide_cents = 6
