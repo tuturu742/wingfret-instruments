@@ -5,7 +5,7 @@
 
 use crate::event::{EventBuf, InputEvent, LegatoKind, PerformanceEvent, PluckKind, ReleaseMode};
 use crate::performer::{FingeringView, Performer, PerformerSettings, slide_ms};
-use crate::scheduler::{Flush, Scheduler, TimedQueue};
+use crate::scheduler::{Flush, SCHEDULER_CAPACITY, Scheduler, TimedQueue};
 use crate::strum::{PATTERNS, StepClock, StrumMode};
 use wingfret_core::noise::hash;
 use wingfret_core::output::{OutputSettings, OutputStage};
@@ -266,6 +266,10 @@ pub struct Engine {
     /// The humaniser's delay of each sounding note (channel, key), samples: its note-off gets
     /// the same, so a note keeps its length.
     human_delay: [[i32; 128]; 16],
+    /// CLAP releases may omit both key and channel. Each ID keeps its own timing.
+    voice_delays: Vec<(i32, i32)>,
+    /// Earliest time a note following a queued keyswitch or CC may start.
+    control_at: u64,
     /// Where each key's last note-off was queued, plus one (clock samples; 0: none): a later
     /// note-on of the key is never scheduled before it (at the same sample it is queued after
     /// it, so it still comes second).
@@ -324,6 +328,8 @@ impl Engine {
             pattern_until: 0,
             free_start: None,
             human_delay: [[0; 128]; 16],
+            voice_delays: Vec::with_capacity(SCHEDULER_CAPACITY),
+            control_at: 0,
             off_at: [[0; 128]; 16],
             last_spb: 0.0,
             pluck_log: [(0, 0, false); PLUCK_LOG],
@@ -364,7 +370,7 @@ impl Engine {
     /// Silence everything and clear filter state.
     pub fn reset(&mut self) {
         self.scheduler.flush(self.clock, Flush::All);
-        self.off_at = [[0; 128]; 16];
+        self.reset_timing();
         self.strokes.clear();
         self.step_clock.reset();
         self.events.clear();
@@ -428,13 +434,9 @@ impl Engine {
             self.performer.set_capo(new.capo);
         }
         if new.performer != old.performer {
-            if new.performer.mode != old.performer.mode {
-                self.strokes.clear();
-                self.events.clear();
-                self.performer.handle(InputEvent::AllNotesOff, &mut self.events);
-                self.apply_events();
-            }
-            if new.performer.strum.mode != old.performer.strum.mode {
+            if new.performer.mode != old.performer.mode
+                || new.performer.strum.mode != old.performer.strum.mode
+            {
                 self.strokes.clear();
             }
             self.performer.set_settings(new.performer, &mut self.events);
@@ -489,11 +491,16 @@ impl Engine {
 
     /// Handle events that happen at the same instant (chords are fingered together).
     pub fn handle_batch(&mut self, evs: &[InputEvent]) {
+        if evs.iter().any(InputEvent::is_panic) {
+            self.scheduler.cancel_notes(self.clock, self.clock);
+            self.reset_timing();
+        }
+        self.dispatch(evs);
+    }
+
+    fn dispatch(&mut self, evs: &[InputEvent]) {
         self.quiet = false;
-        if evs
-            .iter()
-            .any(|ev| matches!(ev, InputEvent::AllNotesOff | InputEvent::Cc { cc: 120 | 123, .. }))
-        {
+        if evs.iter().any(InputEvent::is_panic) {
             self.strokes.clear();
         }
         self.events.clear();
@@ -513,56 +520,83 @@ impl Engine {
         self.apply_events();
     }
 
-    /// Queue an event `offset` samples after the start of the next rendered frame. Events are
-    /// dispatched sample-accurately by [`Engine::render_block`]. Returns false if the queue is full.
+    fn reset_timing(&mut self) {
+        self.off_at = [[0; 128]; 16];
+        self.human_delay = [[0; 128]; 16];
+        self.voice_delays.clear();
+        self.control_at = 0;
+    }
+
+    /// Queue host events in timestamp order. Offsets are relative to the next rendered frame.
+    /// Returns false if the fixed queue is full.
     pub fn queue(&mut self, offset: u32, ev: InputEvent) -> bool {
-        if matches!(ev, InputEvent::AllNotesOff) {
-            self.scheduler.flush(self.clock, Flush::All);
-            self.off_at = [[0; 128]; 16];
-            self.strokes.clear();
-        }
-        let (delay, ev) = match ev {
-            InputEvent::NoteOn { channel, key, velocity, .. } if velocity > 0.0 => {
-                let (d, ev) = self.humanize(offset, ev);
-                self.human_delay[(channel & 15) as usize][(key & 127) as usize] = d;
-                (d, ev)
-            }
-            // A note ends as late as it started: a short note's end never comes before its start.
-            InputEvent::NoteOn { channel, key, .. } | InputEvent::NoteOff { channel, key, .. }
-                if key < 128 =>
-            {
-                (self.human_delay[(channel & 15) as usize][key as usize], ev)
-            }
-            InputEvent::Choke { channel, key, .. } if key < 128 => {
-                (self.human_delay[(channel & 15) as usize][key as usize], ev)
-            }
-            _ => (0, ev),
-        };
-        // Every event moves by the same amount, so a chord change stays in order (old notes
-        // off, then new notes on), whatever its kind.
-        let base_t = self.clock as i64 + offset as i64 + self.input_delay_samples() as i64;
-        let at = offset as i64 + self.input_delay_samples() as i64 + delay as i64;
-        let mut t = self.clock + at.max(0) as u64;
-        // A note delayed less than the note before it on the same key must not start before that
-        // note's (equally delayed) end: the end would cut the new note. Re-picking waits for the
-        // release, as a player's does. Update `human_delay` with the effective delay so this
-        // note's own NoteOff also stays at or after its clamped NoteOn.
+        let source = self.clock + offset as u64;
+        let base = source + self.input_delay_samples() as u64;
+        let mut at = base;
+        let mut event = ev;
         match ev {
-            InputEvent::NoteOn { channel, key, velocity, .. } if velocity > 0.0 => {
+            _ if ev.is_panic() => {
+                // Leave strokes alone until dispatch, so the part before the panic still plays.
+                self.scheduler.cancel_notes(source, base);
+                self.reset_timing();
+                self.control_at = base;
+                event = InputEvent::AllNotesOff;
+            }
+            InputEvent::Cc { .. } => {
+                at = self.scheduler.control_time(source, base).max(self.control_at);
+                self.control_at = at;
+            }
+            InputEvent::NoteOn { key, velocity, .. }
+                if velocity > 0.0 && self.performer.is_keyswitch(key) =>
+            {
+                at = self.scheduler.control_time(source, base).max(self.control_at);
+                self.control_at = at;
+            }
+            InputEvent::NoteOn { channel, key, velocity, voice_id } if velocity > 0.0 => {
+                let (delay, varied) = self.humanize(offset, ev);
+                event = varied;
                 let ch = (channel & 15) as usize;
                 let k = (key & 127) as usize;
-                t = t.max(self.off_at[ch][k].saturating_sub(1));
-                self.human_delay[ch][k] =
-                    (t as i64 - base_t).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+                // A re-pick waits for its previous release. Keep the effective delay
+                // for this note's release, including any wait for a control.
+                at = base
+                    .saturating_add_signed(delay as i64)
+                    .max(self.control_at)
+                    .max(self.off_at[ch][k].saturating_sub(1));
+                let effective =
+                    (at as i64 - base as i64).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+                self.human_delay[ch][k] = effective;
+                if let Some(id) = voice_id {
+                    self.voice_delays.retain(|&(old, _)| old != id);
+                    if self.voice_delays.len() == SCHEDULER_CAPACITY {
+                        self.voice_delays.remove(0);
+                    }
+                    self.voice_delays.push((id, effective));
+                }
             }
-            InputEvent::NoteOn { channel, key, .. } | InputEvent::NoteOff { channel, key, .. }
-                if key < 128 =>
-            {
-                self.off_at[(channel & 15) as usize][key as usize] = t + 1;
+            InputEvent::NoteOn { channel, key, voice_id, .. }
+            | InputEvent::NoteOff { channel, key, voice_id }
+            | InputEvent::Choke { channel, key, voice_id }
+            | InputEvent::NoteTuning { channel, key, voice_id, .. } => {
+                let release = !matches!(ev, InputEvent::NoteTuning { .. });
+                let ch = (channel & 15) as usize;
+                let mut delay = self.human_delay[ch].get(key as usize).copied().unwrap_or(0);
+                if let Some(id) = voice_id
+                    && let Some(i) = self.voice_delays.iter().position(|&(v, _)| v == id)
+                {
+                    delay = self.voice_delays[i].1;
+                    if release {
+                        self.voice_delays.swap_remove(i);
+                    }
+                }
+                at = base.saturating_add_signed(delay as i64).max(self.clock).max(self.control_at);
+                if release && key < 128 {
+                    self.off_at[ch][key as usize] = at + 1;
+                }
             }
             _ => {}
         }
-        self.scheduler.push(t, ev)
+        self.scheduler.schedule(source, at, event)
     }
 
     /// Latency the host must compensate (lookahead mode), samples.
@@ -689,7 +723,7 @@ impl Engine {
         }
     }
 
-    /// Humaniser for a queued event: extra delay in samples (notes only, late only) and the
+    /// Humaniser for a queued note: timing offset in samples and the
     /// event with its velocity varied. Notes at the same song position share one delay, so
     /// chords stay chords.
     fn humanize(&self, offset: u32, ev: InputEvent) -> (i32, InputEvent) {
@@ -726,7 +760,7 @@ impl Engine {
     /// happen).
     pub fn transport_jump(&mut self) {
         self.scheduler.flush(self.clock, Flush::Resync);
-        self.off_at = [[0; 128]; 16];
+        self.reset_timing();
         // Deliver any already-scheduled releases right away and drop pending plucks so strings
         // released by a pattern step or chord change never hang.
         while let Some(ev) = self.strokes.pop_due(u64::MAX) {
@@ -1047,7 +1081,12 @@ impl Engine {
         let gather = if self.settings.lookahead_ms > 0.0
             && self.settings.performer.strum.mode == StrumMode::Strum
         {
-            (self.settings.performer.strum.window_ms * 0.001 * self.fs) as u64
+            // The host can only guarantee input through the current sample. A large
+            // buffer may already contain later notes. Never peek into that extra time.
+            let window = (self.settings.performer.strum.window_ms * 0.001 * self.fs) as u64;
+            let early = (self.settings.humanize.clamp(0.0, 1.0) * HUMAN_LATE_MS * 0.0005 * self.fs)
+                .ceil() as u64;
+            window.min((self.input_delay_samples() as u64).saturating_sub(early))
         } else {
             0
         };
@@ -1075,7 +1114,7 @@ impl Engine {
                 );
             }
             let batch = self.batch;
-            self.handle_batch(&batch[..n]);
+            self.dispatch(&batch[..n]);
         }
         // Pattern steps are scheduled only up to the next queued event: a chord change there
         // must be in place before the steps after it are made.
@@ -1130,6 +1169,11 @@ impl Engine {
         let gain = self.output.gain();
         let snap_a = 1.0 - (-std::f32::consts::TAU * SNAP_CORNER_HZ / self.fs).exp();
         let snap_k = (-1.0 / (SNAP_DECAY_S * self.fs)).exp();
+        // End the shelf on the same sample regardless of host block boundaries.
+        let decay_snap = |gain: f32| {
+            let next = gain * snap_k;
+            if next < 1.0e-3 { 0.0 } else { next }
+        };
         let mut snap_piezo = self.snap_gain[..self.n].iter().fold(0.0f32, |a, &g| a.max(g));
         for s in 0..self.n {
             // A string that blew up this block (the bank resets it at the block's end) is
@@ -1148,10 +1192,10 @@ impl Engine {
             for x in self.string_buf[s][..frames].iter_mut() {
                 lp += snap_a * (*x - lp);
                 *x += g * (*x - lp);
-                g *= snap_k;
+                g = decay_snap(g);
             }
             self.snap_lp[s] = if lp.abs() < 1.0e-20 { 0.0 } else { lp };
-            self.snap_gain[s] = if g < 1.0e-3 { 0.0 } else { g };
+            self.snap_gain[s] = g;
         }
         let mut block_peak = 0.0f32;
         // Equal-power blend: the magnetic and piezo signals are mostly uncorrelated, so a
@@ -1178,7 +1222,7 @@ impl Engine {
             }
             self.snap_piezo_lp += snap_a * (pz - self.snap_piezo_lp);
             pz += snap_piezo * (pz - self.snap_piezo_lp);
-            snap_piezo *= snap_k;
+            snap_piezo = decay_snap(snap_piezo);
             let pz_out = flush(pz * gain);
             self.piezo_buf[i] = pz_out;
             block_peak = block_peak.max(pz_out.abs());

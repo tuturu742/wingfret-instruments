@@ -30,6 +30,8 @@ fn controller_target(ev: &InputEvent) -> Option<(u8, u8, u16, Option<i32>)> {
 #[derive(Debug, Clone, Copy)]
 struct Entry {
     at: u64,
+    /// Host timestamp before latency and humanisation.
+    source: u64,
     ev: InputEvent,
 }
 
@@ -75,6 +77,10 @@ impl Scheduler {
     /// A controller replaces one queued for the same target at the same time (only the last
     /// value counts), and is refused once controllers would take the room kept for notes.
     pub fn push(&mut self, at: u64, ev: InputEvent) -> bool {
+        self.schedule(at, at, ev)
+    }
+
+    pub(crate) fn schedule(&mut self, source: u64, at: u64, ev: InputEvent) -> bool {
         // After every entry at or before `at`: equal times keep queue order.
         let i = self.items.partition_point(|e| e.at <= at);
         if let Some(target) = controller_target(&ev) {
@@ -98,8 +104,56 @@ impl Scheduler {
             self.overflow += 1;
             return false;
         }
-        self.items.insert(i, Entry { at, ev });
+        self.items.insert(i, Entry { at, source, ev });
         true
+    }
+
+    /// Do not let a later control overtake an earlier delayed note. Equal-source
+    /// controls still belong to the same chord and run before its notes.
+    pub(crate) fn control_time(&mut self, source: u64, base: u64) -> u64 {
+        // With lookahead a note already queued for this timestamp can be early.
+        let mut at = base;
+        for e in self.items.iter().rev().take_while(|e| e.at >= source) {
+            if matches!(e.ev, InputEvent::NoteOn { velocity, .. } if velocity > 0.0) {
+                if e.source < source {
+                    at = at.max(e.at + 1);
+                    break;
+                }
+                if e.source == source {
+                    at = at.min(e.at);
+                }
+            }
+        }
+        // An early note can arrive before its own keyswitch in the same host
+        // sample. If a previous delayed pluck held the switch back, move that
+        // note with it. Keep the order of the group and use the reserved space.
+        let mut i = self.items.partition_point(|e| e.at < source);
+        while i < self.items.len() && self.items[i].at < at {
+            if self.items[i].source == source {
+                let mut entry = self.items.remove(i);
+                entry.at = at;
+                let dest = self.items.partition_point(|e| e.at <= at);
+                self.items.insert(dest, entry);
+            } else {
+                i += 1;
+            }
+        }
+        at
+    }
+
+    /// Cancel late events from before a panic, preserving earlier audio and later input.
+    pub(crate) fn cancel_notes(&mut self, source: u64, at: u64) {
+        self.items.retain(|e| {
+            e.source > source
+                || e.at < at
+                || !matches!(
+                    e.ev,
+                    InputEvent::NoteOn { .. }
+                        | InputEvent::NoteOff { .. }
+                        | InputEvent::Choke { .. }
+                        | InputEvent::NoteTuning { .. }
+                )
+        });
     }
 
     /// Time of the earliest queued event.

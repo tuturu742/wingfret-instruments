@@ -79,6 +79,13 @@ fn exercise(model: BankKind) {
         e.handle(InputEvent::NoteOff { channel: 1 + round % 4, key, voice_id: None });
         e.render(&mut buf);
     }
+    // The CLAP voice-ID timing table and panic cancellation stay allocation free.
+    for id in 0..32 {
+        e.queue(0, InputEvent::NoteOn { channel: 1, key: 52, velocity: 0.8, voice_id: Some(id) });
+        e.queue(80, InputEvent::NoteOff { channel: 0, key: 254, voice_id: Some(id) });
+        e.queue(120, InputEvent::AllNotesOff);
+        e.render(&mut buf);
+    }
     // M2 and M3 paths: queued chords across blocks, keyswitches, legato, slides, palm mute, vibrato,
     // transport jumps, hand lock.
     let mut m3 = EngineSettings { humanize: 1.0, fret_buzz: 1.0, noise: 1.0, ..Default::default() };

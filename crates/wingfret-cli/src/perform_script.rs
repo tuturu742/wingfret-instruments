@@ -225,6 +225,9 @@ pub fn load(path: &Path) -> Result<PlayScript, PlayError> {
         settings.plucking = Plucking::Fingers;
         settings.pick_position_m = 0.14;
         settings.pickups.selector = Selector::Middle;
+    }
+    // Preserve the original script mapping on instruments where it fits.
+    if inst.strings.iter().any(|s| s.note < 38.0) {
         settings.performer.keyswitch_base = 0;
     }
     if let Some(p) = &raw.settings.plucking {
@@ -256,7 +259,7 @@ pub fn load(path: &Path) -> Result<PlayScript, PlayError> {
         settings.string_model = string_model(m)?;
     }
     if let Some(k) = raw.settings.keyswitch_base {
-        settings.performer.keyswitch_base = k.min(123);
+        settings.performer.keyswitch_base = k.min(wingfret_perform::performer::MAX_KEYSWITCH_BASE);
     }
     if let Some(p) = &raw.settings.pickup {
         settings.pickups.selector = match p.as_str() {

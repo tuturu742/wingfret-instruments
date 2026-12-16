@@ -337,3 +337,53 @@ fn a_chord_forming_in_the_strum_window_plucks_each_string_once() {
         }
     }
 }
+
+/// Supply only events whose timestamps are inside this host buffer.
+#[test]
+fn lookahead_uses_the_same_chord_at_every_host_buffer_size() {
+    let run = |block: usize, humanize: f32| {
+        let mut e = engine(|s| {
+            s.lookahead_ms = 30.0;
+            s.humanize = humanize;
+        });
+        let mut audio = vec![0.0; 48_000];
+        for chunk in audio.chunks_mut(block) {
+            let start = e.clock() as usize;
+            for (i, &key) in C_MAJOR.iter().rev().enumerate() {
+                let t = i * 240;
+                if (start..start + chunk.len()).contains(&t) {
+                    assert!(e.queue((t - start) as u32, on(key, 0.8)));
+                }
+            }
+            e.render(chunk);
+        }
+        (e.pluck_log().collect::<Vec<_>>(), audio)
+    };
+    for amount in [0.0, 1.0] {
+        let (expected, reference) = run(64, amount);
+        assert_eq!(expected.len(), C_MAJOR.len());
+        for block in [37, 256, 1024, 4096] {
+            let (plucks, audio) = run(block, amount);
+            assert_eq!(plucks, expected, "buffer {block}, humanize {amount}");
+            let peak_error =
+                audio.iter().zip(&reference).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
+            assert!(
+                peak_error < 1e-7,
+                "buffer {block}, humanize {amount}, peak error {peak_error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn starting_strummer_releases_the_previous_keyboard_note() {
+    let mut e = engine(|s| s.performer.strum.mode = StrumMode::Off);
+    e.handle(on(52, 0.8));
+    e.render(&mut [0.0; 500]);
+    assert!(e.view().held.contains(&true));
+    let mut settings = *e.settings();
+    settings.performer.strum.mode = StrumMode::Strum;
+    e.set_settings(&settings);
+    e.handle(off(52));
+    assert!(!e.view().held.contains(&true));
+}

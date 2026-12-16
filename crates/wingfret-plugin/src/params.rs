@@ -9,6 +9,7 @@ use wingfret_core::cab::CabModel;
 use wingfret_core::pickup::Selector;
 use wingfret_core::rig::{CabChoice, RigSettings};
 use wingfret_instrument::MAX_STRINGS;
+use wingfret_perform::performer::MAX_KEYSWITCH_BASE;
 use wingfret_perform::strum::{StrumDirection, StrumMode, VoicingMode};
 use wingfret_perform::{
     Articulation, EngineSettings, InputMode, LegatoMode, NotePriority, OutOfRange, PickupRoles,
@@ -235,7 +236,7 @@ pub struct EntryDefaults {
 impl EntryDefaults {
     pub const GUITARS: EntryDefaults = EntryDefaults {
         instruments: &["Wren", "Kestrel", "Noctule", "Swift", "Rook", "Linnet"],
-        keyswitch_base: 24,
+        keyswitch_base: 0,
         plucking: PluckingParam::Pick,
         pick_position_mm: 90.0,
         pickup: SelectorParam::Bridge,
@@ -661,7 +662,7 @@ impl WingfretParams {
             keyswitch_base: IntParam::new(
                 "Keyswitch Base Key",
                 d.keyswitch_base,
-                IntRange::Linear { min: 0, max: 123 },
+                IntRange::Linear { min: 0, max: MAX_KEYSWITCH_BASE as i32 },
             )
             .non_automatable(),
             palm_cc: IntParam::new("Palm Mute CC", 4, IntRange::Linear { min: 0, max: 119 })
@@ -788,7 +789,8 @@ impl WingfretParams {
         let hand = self.hand_position.value();
         s.hand_lock = (hand > 0).then_some(hand as f32);
         s.performer.keyswitches = self.keyswitches.value();
-        s.performer.keyswitch_base = self.keyswitch_base.value().clamp(0, 123) as u8;
+        s.performer.keyswitch_base =
+            self.keyswitch_base.value().clamp(0, MAX_KEYSWITCH_BASE as i32) as u8;
         s.performer.palm_cc = self.palm_cc.value().clamp(0, 119) as u8;
         s.performer.vibrato_cc = self.vibrato_cc.value().clamp(0, 119) as u8;
         s.performer.wheel_mode = match self.wheel_mode.value() {

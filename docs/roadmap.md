@@ -102,10 +102,7 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
    so every amp preset is driven a little less.
 3. **Slide is easy to miss:** it is a keyswitch (base + 3). Consider showing the keyswitches on the
    editor's keyboard strip.
-4. **Default guitar keyswitch base (`24`) overlaps Noctule and Kestrel low strings** (MIDI 25, 30,
-   35) and `keyswitch_base` max (`123`) can push keys past MIDI 127. Consider per-instrument default
-   keyswitch base or moving the guitar default below C#1.
-5. **Preset reset completeness & idle-host fretboard refresh:** `Preset::visit()` leaves several
+4. **Preset reset completeness & idle-host fretboard refresh:** `Preset::visit()` leaves several
    sound-shaping parameters (`coil_split`, `pu_*`, `damping`, `pitch_glide`, `string_beating`,
    `strum_*`, per-string slots) untouched, and changing Instrument/Preset while host audio is
    paused does not update the fretboard until `process()` runs. Also surface instrument validation

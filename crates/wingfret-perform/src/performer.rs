@@ -34,6 +34,8 @@ const MAX_BATCH: usize = 32;
 const MAX_HELD: usize = 16;
 /// Stroke keys after the articulation keyswitches: down, up, chuck, mute.
 const STROKE_KEYS: u8 = 4;
+/// Highest base that leaves space for every articulation and stroke key.
+pub const MAX_KEYSWITCH_BASE: u8 = 128 - Articulation::KEYSWITCHES.len() as u8 - STROKE_KEYS;
 /// Level of soft pattern strokes relative to accented ones.
 const SOFT_STROKE: f32 = 0.6;
 /// Natural harmonics tried, strongest first (harmonic number).
@@ -300,9 +302,14 @@ impl Performer {
             self.artic = set.articulation;
         }
         let voicing_changed = set.strum.voicing != self.set.strum.voicing;
-        if set.strum.mode != self.set.strum.mode && self.strum_n > 0 {
-            self.strum_n = 0;
-            self.mute_strum(out);
+        if set.mode != self.set.mode {
+            self.all_off(out);
+        } else if set.mode == InputMode::Keyboard && set.strum.mode != self.set.strum.mode {
+            // Held keys and strummed chords have different release paths. Finish
+            // the old voices before switching, keeping the physical pedal state.
+            let sustain = self.sustain;
+            self.all_off(out);
+            self.sustain = sustain;
         }
         self.set = set;
         if voicing_changed && self.strum_n > 0 {
@@ -984,6 +991,7 @@ impl Performer {
 
     fn all_off(&mut self, out: &mut EventBuf) {
         self.sustain = false;
+        self.stroke_ms = f64::NEG_INFINITY;
         self.strum_n = 0;
         self.shape = [None; MAX_STRINGS];
         for s in 0..self.n {

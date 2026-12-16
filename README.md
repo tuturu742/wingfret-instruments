@@ -14,7 +14,7 @@ Two plugins from one library, sharing one engine and the same parameters:
 
 | Plugin | Instruments | Defaults |
 |---|---|---|
-| **Wingfret Guitars** | **Wren** (6-string), **Kestrel** (7), **Noctule** (9, multiscale), **Swift** (three single coils), **Rook** (24.75", two humbuckers), **Linnet** (bridge and neck single coils) | pick, bridge pickup, keyswitches from 24 |
+| **Wingfret Guitars** | **Wren** (6-string), **Kestrel** (7), **Noctule** (9, multiscale), **Swift** (three single coils), **Rook** (24.75", two humbuckers), **Linnet** (bridge and neck single coils) | pick, bridge pickup, keyswitches from 0 |
 | **Wingfret Bass** | **Tawny** (4-string bass), **Vesper** (5-string, low B), **Serotine** (4-string, split-coil pickup) | fingers, both pickups, keyswitches from 0 |
 
 The "Instrument" parameter switches instrument within a plugin without losing settings.
@@ -59,9 +59,10 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
 - **Keyboard mode** (default): play notes; Wingfret picks strings and frets like a guitarist. Notes struck
   together are fingered as a chord. A note played while the previous one is still held becomes a hammer-on
   or pull-off on the same string.
-- **Keyswitches** from "Keyswitch Base Key" upward (Guitars: 24, C1 when C4 = 60, C0 in hosts where
-  C5 = 60; Bass: 0, below the low B): normal, palm mute, legato, slide, dead notes, harmonics, pinch
-  harmonics, tapping, slap, pop (base + 0 to 9). On Noctule, whose low C#1 is MIDI 25, set the base to 0.
+- **Keyswitches** start at MIDI 0 in both plugins. The first ten keys select normal, palm mute,
+  legato, slide, dead notes, harmonics, pinch harmonics, tapping, slap and pop. "Keyswitch Base
+  Key" can move the group up to MIDI 114. Older guitar projects with base 24 keep that setting.
+  Set it to 0 to free the low notes on Kestrel and Noctule.
 - **Bass techniques:** "Plucking" chooses pick or fingers. *Slap* plays the lower half of the strings with
   the thumb and pops the upper half; *Pop* pops every note. Both strike the string over the end of the neck
   and let it bounce off the frets. "Fretless" (or an instrument with no frets) stops the string with the
@@ -96,10 +97,12 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
     with the transport stopped it runs at the last tempo.
   - *Strum Voicing*: "Notes as Played", or "Guitar Chord Shapes": hold any chord (three notes are enough)
     and it is played as a guitarist would, with muted strings.
-  - Stroke keys right after the articulation keyswitches (base + 10 to 13, 34 to 37 on Guitars): down stroke, up stroke, chuck
+  - Stroke keys right after the articulation keyswitches (base + 10 to 13): down stroke, up stroke, chuck
     (muted strings), mute.
   - "Lookahead (DAW playback)" adds 30 ms latency (reported to the host) so strums are centred on the
-    beat, chords played slightly apart are gathered and humanising can move notes earlier.
+    beat and humanising can move notes earlier. Chord gathering uses the time left before the
+    first stroke. With a 28 ms strum and Humanize off, that gives 16 ms. Later notes can
+    join the stroke in progress.
 - **Built-in amp and cabinet** (both off by default; the main use is the clean DI into your own amp
   plugin): voicings Clean, Crunch, High Gain and Bass, with gain, bass, mid, treble and level; cabinets
   1x12 Open, 4x12 Closed, 4x10 Bass, 1x15 Bass, or your own impulse response (mono or stereo WAV, up to
@@ -125,6 +128,9 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
   nut or right-click to return to automatic fingering.
 
 Offline: `cargo run --release -p wingfret-cli -- play tests/clips/m2-01-palm-mute-chug.toml -o chug.wav`.
+
+Performance scripts keep the original keyswitch base of 24 where it fits. Instruments with
+an open string below MIDI 38 default to 0. Set `keyswitch_base` explicitly to override it.
 
 ## Licence
 

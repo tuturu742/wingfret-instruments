@@ -192,3 +192,84 @@ fn unplayed_strings_ring_in_sympathy_unless_muted() {
     assert!(free > -30.0, "no sympathetic ringing: {free:.1} dB");
     assert!(muted < free - 10.0, "muting does not stop it: {muted:.1} vs {free:.1}");
 }
+
+#[test]
+fn voice_only_releases_follow_humanised_starts() {
+    let voice_id = Some(42);
+    for release in [
+        InputEvent::NoteOff { channel: 0, key: 254, voice_id },
+        InputEvent::Choke { channel: 0, key: 254, voice_id },
+    ] {
+        let mut e = engine(|s| s.humanize = 1.0);
+        e.queue(0, InputEvent::NoteOn { channel: 3, key: 52, velocity: 0.8, voice_id });
+        e.render(&mut [0.0; 240]);
+        e.queue(0, release);
+        e.render(&mut [0.0; 400]);
+        assert!(e.view().held.contains(&true));
+        e.render(&mut [0.0; 1000]);
+        assert!(!e.view().held.contains(&true));
+    }
+}
+
+#[test]
+fn panic_respects_its_timestamp_and_cancels_pending_starts() {
+    for panic in [
+        InputEvent::AllNotesOff,
+        InputEvent::Cc { channel: 0, cc: 120, value: 0.0 },
+        InputEvent::Cc { channel: 0, cc: 123, value: 0.0 },
+    ] {
+        for amount in [0.0, 1.0] {
+            let mut e = engine(|s| s.humanize = amount);
+            e.queue(0, on(52, 0.8));
+            e.queue(240, panic);
+            e.queue(2000, on(60, 0.8));
+            e.render(&mut [0.0; 1800]);
+            assert_eq!(e.pluck_log().count(), usize::from(amount == 0.0));
+            assert!(!e.view().held.contains(&true));
+            e.render(&mut [0.0; 1800]);
+            assert!(e.view().held.contains(&true));
+        }
+    }
+}
+
+#[test]
+fn a_later_dead_keyswitch_does_not_change_a_pending_pluck() {
+    let mut e = engine(|s| s.humanize = 1.0);
+    e.queue(0, on(52, 0.8));
+    e.queue(240, on(28, 0.8));
+    e.render(&mut [0.0; 1500]);
+    assert!(e.view().held.contains(&true));
+    assert_eq!(e.view().articulation, wingfret_perform::Articulation::Dead);
+}
+
+#[test]
+fn same_sample_keyswitch_precedes_even_an_early_note() {
+    for seed in 1..=8 {
+        let mut e = engine(|s| {
+            s.lookahead_ms = 30.0;
+            s.humanize = 1.0;
+            s.humanize_seed = seed;
+        });
+        e.queue(0, on(52, 0.8));
+        e.queue(0, on(28, 0.8));
+        e.render(&mut [0.0; 2000]);
+        assert_eq!(e.pluck_log().count(), 1);
+        assert!(!e.view().held.contains(&true), "seed {seed}");
+    }
+}
+
+#[test]
+fn a_delayed_pluck_cannot_separate_the_next_note_from_its_keyswitch() {
+    for seed in 1..=16 {
+        let mut e = engine(|s| {
+            s.lookahead_ms = 30.0;
+            s.humanize = 1.0;
+            s.humanize_seed = seed;
+        });
+        e.queue(0, on(52, 0.8));
+        e.queue(48, on(64, 0.8));
+        e.queue(48, on(28, 0.8));
+        e.render(&mut [0.0; 2400]);
+        assert_eq!(e.view().held.iter().filter(|&&b| b).count(), 1, "seed {seed}");
+    }
+}
