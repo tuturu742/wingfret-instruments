@@ -1,7 +1,7 @@
 # Wingfret Guitars: roadmap
 
 What is still to do, most useful first within each part. `docs/implementation-plan.md` records how the
-milestones were built. Last updated 2026-12-16 after the four-string bass calibration,
+milestones were built. Last updated 2026-12-16 after the three bass calibrations,
 version 0.1.0, no release tag.
 
 ## 1. Where the sound stands
@@ -121,6 +121,33 @@ G1, G2, D♯3 and G3 through Waveguide at velocity 0.8. G1 still fades by only 1
 against 14.6–15.1 dB on Bass J. A stronger resonance pulled pitches over one cent
 or reduced the contrast between a slap and a finger pluck.
 
+### Vesper against Metal R
+
+The five-string comparison uses a pick and the bridge humbucker. Shorter decay on the
+low B and E strings and longer decay on the upper strings bring their sustain closer
+together. The bridge pickup resonance moved from 2.3 to 2.05 kHz. Weaker coupling at
+260 Hz keeps middle C from dying early in Waveguide.
+
+| Metal R comparison | Waveguide fade error (dB) | Modal fade error (dB) |
+|---|---|---|
+| Original 14 notes | 3.76 → 1.50 | 3.09 → 1.55 |
+| Descending, ascending and shuffled B0–C4 (114 notes) | 4.30 → 2.19 | 4.08 → 2.09 |
+
+The [before](../tests/renders/basses/vesper-neck-before.wav) and
+[after](../tests/renders/basses/vesper-neck-after.wav) clips play B0, E1, G2 and C4
+through Waveguide at velocity 0.8 with identical gain. Repeat the wider comparison
+with the same Spinus setup as above in a new directory.
+
+```sh
+work=$(mktemp -d)
+python3 scripts/compare-basses.py --spinus "$plugins" --vesper --order > "$work/notes.json"
+spinus --run "$work/notes.json" --save "$work/vesper"
+spinus --render "$work/vesper" --out "$work/mix.wav" --stems "$work/stems" --tail 2
+python3 scripts/compare-basses.py --order --metal-r "$work/stems/01 Metal R.wav"
+```
+
+Omit `--order` from both Python commands for the original 14 notes, which start at E1.
+
 ### Earlier measurements
 
 The following measurements were taken on 2026-12-12 through the installed plugin.
@@ -151,10 +178,10 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
    before changing the modes further. On the ascending sweep Bass J drops 13–14 dB on
    D♯3 against about 11 dB on Tawny Waveguide.
    D3 itself varies with the pass (§1).
-   Revisit Tawny's strong 640–1250 Hz band and Serotine's soft attacks. Vesper's loud notes
-   are 7 dB short at 1.25 to 2.5 kHz and its tails 6 to 13 dB too strong above 600 Hz.
-5. **Noctule and Vesper still need per-string sustain fits** (#54). Check the wound-string
-   highs (#55) separately on both and on the two four-string basses.
+   Revisit Tawny's strong 640–1250 Hz band and Serotine's soft attacks. Vesper still has
+   excess energy at 2.5–5 kHz in the tail, particularly in Modal.
+5. **Noctule still needs a per-string sustain fit** (#54). Check the wound-string
+   highs (#55) separately on Noctule and the basses.
    The Noctule's attack at 2.5 to 5 kHz reads +8 to +10 dB as a median
    over notes (−2 dB as a power mean), so some notes are far off.
 6. **Kestrel's tail is 10 dB too strong from 1.2 kHz up;** it has its own sustain per string but not
