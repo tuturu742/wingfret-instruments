@@ -1,12 +1,11 @@
 # Linnet: 6-string guitar, two single coils.
 # 25.5" scale, 10-46 strings, standard tuning. A steeply slanted bridge single coil close to the
 # bridge (bright, twangy, more resonant) and a covered neck single coil (warm and dark).
-# Outline: borrows the Wren body and headstock until its own are drawn.
 schema_version = 1
 name = "Linnet"
 kind = "guitar"
-body = "wren"
-headstock = "wren"
+body = "linnet"
+headstock = "linnet"
 fret_count = 22
 action_mm = 1.8
 pluck_glide_cents = 13

@@ -120,8 +120,9 @@ output = 1.23
 [[pickups]]
 name = "Neck"
 kind = "humbucker"
-treble_m = 0.16
-bass_m = 0.178
+# Leave room for the full ±20 mm shifts of both pickups on the fanned neck.
+treble_m = 0.116
+bass_m = 0.134
 coil_spacing_m = 0.018
 aperture_m = 0.01
 resonance_hz = 2450

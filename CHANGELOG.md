@@ -12,8 +12,9 @@ glibc 2.35 or newer).
 - Physically modelled strings, no samples. Guitars: Wren (6-string), Kestrel (7), Noctule (9,
   multiscale), Swift (three single coils), Rook (24.75" scale, two humbuckers), Linnet (slanted
   bridge single coil, covered neck pickup). Basses: Tawny (4-string), Vesper (5-string, low B),
-  Serotine (4-string, split-coil pickup). Instruments are TOML files. Swift, Rook, Linnet and
-  Serotine use the Wren and Tawny outlines until their own are drawn.
+  Serotine (4-string, split-coil pickup). Instruments are TOML files. Each instrument has its own outline.
+- Noctule's neck pickup moves 44 mm towards the bridge to clear the last fret at all shifts.
+  This changes the tone of the neck pickup, including blends in existing projects.
 - Fretless switch for any instrument: the fingertip stops the string (softer, faster-dying highs),
   slides glide instead of stepping over frets, the board is drawn without frets. Factory preset
   "Vesper Fretless".

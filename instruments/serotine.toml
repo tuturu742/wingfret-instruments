@@ -2,12 +2,11 @@
 # 34" scale, 45-105 roundwounds, standard tuning E1 A1 D2 G2. The split coil sits about a fifth of
 # the way up the string: a round, punchy, mid-forward note. The model draws one coil on a line from
 # the D/G half to the E/A half.
-# Outline: borrows the Tawny body and headstock until its own are drawn.
 schema_version = 1
 name = "Serotine"
 kind = "bass"
-body = "tawny"
-headstock = "tawny"
+body = "serotine"
+headstock = "serotine"
 fret_count = 20
 action_mm = 2.4
 pluck_glide_cents = 4
