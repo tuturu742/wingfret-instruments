@@ -8,7 +8,10 @@ versions may change the sound; plugin IDs, parameter IDs and saved state stay co
 First preview: two plugins, **Wingfret Guitars** and **Wingfret Bass** (CLAP and VST3, Linux x86_64,
 glibc 2.35 or newer).
 
-### Four-string bass sustain
+### Bass sustain
+- Vesper’s low B and E strings fade faster and its upper strings sustain longer.
+  Retuned the bridge humbucker and reduced the early loss of middle C in Waveguide.
+  Across 114 picked notes, mean fade error against Metal R fell by about half in both models.
 - Tawny’s upper G string rings longer in both models. Retuned its pickup resonances and
   shortened low G in Waveguide to follow Ample Bass J more closely.
 - Adjusted Serotine’s Waveguide body resonances so D♯3 and E3 fade faster. The change

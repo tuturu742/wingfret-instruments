@@ -1,4 +1,4 @@
-"""Measure four-string bass sustain against private DI recordings. See docs/roadmap.md."""
+"""Measure bass sustain against private DI recordings. See docs/roadmap.md."""
 
 import argparse
 from array import array
@@ -18,7 +18,7 @@ STANDARD += [(key, 0.5) for key in (28, 33, 38, 43)]
 SWEEP = [(key, v) for v in (0.8, 0.5, 0.8) for key in range(45, 56)]
 
 
-def spinus_commands(plugins, notes):
+def spinus_commands(plugins, notes, vesper=False):
     """Make a standalone Spinus project batch for the installed Windows VST3 bridges."""
     commands = []
 
@@ -29,18 +29,19 @@ def spinus_commands(plugins, notes):
         commands.append(item)
 
     add("project.setTempo", bpm=60)
-    # Spinus uses 960 ticks per beat. Both basses sound one octave below MIDI.
+    # Spinus uses 960 ticks per beat. The reference basses sound one octave below MIDI.
     events = [{"start": i * 3840, "length": 2880, "pitch": key + 12, "velocity": velocity}
               for i, (key, velocity) in enumerate(notes)]
-    for tag in ("J", "P"):
-        name = f"Bass {tag}"
+    for tag in (("R",) if vesper else ("J", "P")):
+        name = "Metal R" if tag == "R" else f"Bass {tag}"
+        bundle = "AMR.vst3" if tag == "R" else f"AB{tag}.vst3"
         plugin = {"format": "VST3", "name": f"Ample {name}", "manufacturer": "Ample Sound",
-                  "fileOrIdentifier": str(plugins.resolve() / f"AB{tag}.vst3")}
+                  "fileOrIdentifier": str(plugins.resolve() / bundle)}
         add("channel.add", tag, name=name, instrument={"kind": "plugin", "plugin": plugin})
         add("insert.set", insert=f"${tag}.insert", name=name, volumeDb=0.0, pan=0.0)
         add("lane.add", f"lane{tag}", name=name)
         device = f"${tag}.device"
-        if tag == "P":
+        if tag in ("P", "R"):
             add("device.loadPreset", device=device, preset="Bypass FX")
         add("device.setParameters", device=device, text={"M-Capo": "0"})
         if tag == "J":
@@ -55,7 +56,7 @@ def spinus_commands(plugins, notes):
     return commands
 
 
-def render(instrument, model, directory, notes):
+def render(instrument, model, directory, notes, *, picked=False):
     script = directory / "notes.toml"
     wav = directory / "notes.wav"
     clip = f"""instrument = {json.dumps(str(instrument.resolve()), ensure_ascii=False)}
@@ -63,8 +64,8 @@ duration_s = {4 * len(notes)}.0
 sample_rate = {RATE}.0
 [settings]
 keyswitch_base = 0
-plucking = "fingers"
-pickup = "middle"
+plucking = "{'pick' if picked else 'fingers'}"
+pickup = "{'bridge' if picked else 'middle'}"
 string_model = "{model}"
 """
     for i, (key, velocity) in enumerate(notes):
@@ -110,6 +111,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bass-j", type=Path)
     parser.add_argument("--bass-p", type=Path)
+    parser.add_argument("--metal-r", type=Path, help="compare Vesper to this Metal R stem")
+    parser.add_argument("--vesper", action="store_true", help="generate Metal R with --spinus")
     parser.add_argument("--instruments", type=Path, default=ROOT / "instruments")
     sequence = parser.add_mutually_exclusive_group()
     sequence.add_argument("--sweep", action="store_true", help="repeat A2 to G3 at 0.8, 0.5, 0.8")
@@ -118,10 +121,13 @@ def main():
     parser.add_argument("--spinus", type=Path, metavar="VST3_DIR",
                         help="print Spinus command JSON for this plugin directory and exit")
     args = parser.parse_args()
+    if args.vesper and not args.spinus:
+        parser.error("--vesper is for --spinus, use --metal-r WAV to compare")
+    vesper = args.vesper or args.metal_r is not None
     notes = SWEEP if args.sweep else STANDARD
     width = 11 if args.sweep else len(notes)
     if args.neck or args.order:
-        keys = list(range(28, 61))
+        keys = list(range(23 if vesper else 28, 61))
         width = len(keys)
         down, up = (0.65, 0.8) if args.order else (0.8, 0.65)
         notes = [(k, down) for k in reversed(keys)] + [(k, up) for k in keys]
@@ -129,20 +135,25 @@ def main():
             random.Random(45).shuffle(keys)
             notes += [(k, up) for k in keys]
     if args.spinus:
-        if args.bass_j or args.bass_p:
+        if args.bass_j or args.bass_p or args.metal_r:
             parser.error("--spinus generates a batch and takes no audio inputs")
-        print(json.dumps(spinus_commands(args.spinus, notes), indent=2))
+        print(json.dumps(spinus_commands(args.spinus, notes, vesper), indent=2))
         return
-    if not args.bass_j or not args.bass_p:
-        parser.error("comparison requires both --bass-j and --bass-p")
+    if args.metal_r:
+        if args.bass_j or args.bass_p:
+            parser.error("run --metal-r separately from the four-string comparison")
+        references = [("vesper", "Metal R", args.metal_r)]
+    else:
+        if not args.bass_j or not args.bass_p:
+            parser.error("supply --metal-r or both --bass-j and --bass-p")
+        references = [("tawny", "Bass J", args.bass_j), ("serotine", "Bass P", args.bass_p)]
     print("RMS fade in dB by MIDI key, then mean absolute error in dB")
     with tempfile.TemporaryDirectory() as tmp:
-        for bass, label, reference in [("tawny", "Bass J", args.bass_j),
-                                       ("serotine", "Bass P", args.bass_p)]:
+        for bass, label, reference in references:
             target = fades(reference, notes)
             models = {}
             for model in ["waveguide", "modal"]:
-                wav = render(args.instruments / f"{bass}.toml", model, Path(tmp), notes)
+                wav = render(args.instruments / f"{bass}.toml", model, Path(tmp), notes, picked=vesper)
                 models[model] = fades(wav, notes)
             for i in range(0, len(notes), width):
                 if len(notes) > width:

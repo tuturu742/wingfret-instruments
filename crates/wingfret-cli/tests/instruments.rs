@@ -173,27 +173,30 @@ fn basses_have_weight_without_sub_rumble() {
 /// A sustained note should lose level gradually, including around middle C.
 /// Compare the same RMS windows as the DI calibration, without any reference audio in CI.
 #[test]
-fn four_string_basses_sustain_across_the_neck() {
+fn basses_sustain_across_the_neck() {
     use wingfret_cli::analysis::rms;
     use wingfret_perform::BankKind;
 
     for (name, text) in [
         ("Tawny", include_str!("../../../instruments/tawny.toml")),
         ("Serotine", include_str!("../../../instruments/serotine.toml")),
+        ("Vesper", include_str!("../../../instruments/vesper.toml")),
     ] {
         for model in [BankKind::Waveguide, BankKind::Modal] {
+            let picked = name == "Vesper";
             let fade_db = |key| {
                 let mut engine = Engine::new(load(text), 48_000.0);
                 let mut settings = EngineSettings {
                     string_model: model,
                     pitch_glide: 1.0,
                     string_beating: 1.0,
-                    plucking: Plucking::Fingers,
+                    plucking: if picked { Plucking::Pick } else { Plucking::Fingers },
                     pick_position_m: 0.14,
                     ..Default::default()
                 };
                 settings.performer.keyswitch_base = 0;
-                settings.pickups.selector = Selector::Middle;
+                settings.pickups.selector =
+                    if picked { Selector::Bridge } else { Selector::Middle };
                 engine.set_settings(&settings);
                 engine.handle(InputEvent::NoteOn {
                     channel: 0,
@@ -205,7 +208,16 @@ fn four_string_basses_sustain_across_the_neck() {
                 20.0 * (rms(&audio[2400..16800]) / rms(&audio[72000..120000])).log10()
             };
             let open = [28, 33, 38, 43].map(fade_db);
-            assert!(open.iter().all(|d| (4.0..12.0).contains(d)), "{name} {model:?}: {open:?}");
+            if picked {
+                // Picked Metal R has a faster low end and a more even fade across all five strings.
+                let low_b = fade_db(23);
+                assert!(
+                    open.iter().chain([&low_b]).all(|d| (9.0..15.0).contains(d)),
+                    "{name} {model:?}: {low_b} {open:?}"
+                );
+            } else {
+                assert!(open.iter().all(|d| (4.0..12.0).contains(d)), "{name} {model:?}: {open:?}");
+            }
             let [b, c, cs] = [59, 60, 61].map(fade_db);
             assert!((c - (b + cs) / 2.0).abs() < 4.0, "{name} {model:?}: {b} {c} {cs}");
             if name == "Tawny" {
@@ -216,7 +228,7 @@ fn four_string_basses_sustain_across_the_neck() {
                     let g1 = fade_db(31);
                     assert!(g1 - g3 > 2.0, "{name}: G1 {g1} dB, G3 {g3} dB");
                 }
-            } else if matches!(model, BankKind::Waveguide) {
+            } else if name == "Serotine" && matches!(model, BankKind::Waveguide) {
                 // D♯3 and E3 fade faster in the ascending sweep. Keep the effect local and
                 // moderate since descending Bass P captures sustain these notes much longer.
                 let [d, ds, e, f] = [50, 51, 52, 53].map(fade_db);
