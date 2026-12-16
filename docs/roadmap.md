@@ -45,7 +45,7 @@ cargo build --release -p wingfret-cli
 python3 scripts/compare-basses.py --bass-j /path/to/j.wav --bass-p /path/to/p.wav
 ```
 
-The [listening clips](../tests/renders/basses/) contain only Wingfret Waveguide output
+The original [listening clips](../tests/renders/basses/) contain only Wingfret Waveguide output
 at unchanged gain, playing E1, middle C and soft G2.
 
 ### Capturing the reference basses in Spinus
@@ -84,6 +84,21 @@ On both descending runs Bass P lost 8.0 and 8.9 dB on D♯3 and E3. On both asce
 runs it lost 22.3 and 24.5 dB. The shuffled pass lost 20.3 and 23.7 dB. The difference
 persisted after swapping velocities. The captures do not identify which string was used.
 
+### Serotine Waveguide follow-up
+
+Body modes at 160 and 322 Hz shorten D♯3 and E3 without reproducing the most extreme
+Bass P losses on every pass. The [before](../tests/renders/basses/serotine-neck-before.wav)
+and [after](../tests/renders/basses/serotine-neck-after.wav) clips play D3, D♯3, E3 and F3
+from the first sweep at the same gain. The middle two notes drop 12.7 and 13.3 dB,
+up from 9.0 and 8.9 dB. Modal uses a rigid bridge and is unchanged.
+
+| Bass P comparison | Mean absolute fade error before → after (dB) |
+|---|---|
+| Original 14 notes | 2.16 → 2.22 |
+| Three A2–G3 sweeps | 4.45 → 3.87 |
+| C4–E1 and back | 2.34 → 2.14 |
+| Shuffled E1–C4 | 2.71 → 2.27 |
+
 ### Earlier measurements
 
 The following measurements were taken on 2026-12-12 through the installed plugin.
@@ -109,8 +124,9 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
    shape with a middle step, not two values and a corner.
 3. **The Waveguide's tail above 5 kHz is 12 to 36 dB under the references** on the six-string guitars
    (the Modal one is mostly within 3 dB). The loss filter's top is too steep.
-4. **Check sustain around D♯3 and E3.** Across all three passes, Bass P drops 21–25 dB
-   there against about 9 dB on Serotine. Bass J drops 13–14 dB on D♯3 against 9 dB on Tawny.
+4. **Check string choice around D♯3 and E3.** The new Serotine modes improve the
+   ascending sweep but shorten those two notes too much on descent. Confirm fingerings
+   before changing the modes further. Bass J drops 13–14 dB on D♯3 against 9 dB on Tawny.
    D3 itself varies with the pass (§1).
    Revisit Tawny's strong 640–1250 Hz band and Serotine's soft attacks. Vesper's loud notes
    are 7 dB short at 1.25 to 2.5 kHz and its tails 6 to 13 dB too strong above 600 Hz.
