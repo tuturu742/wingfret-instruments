@@ -183,7 +183,12 @@ fn four_string_basses_sustain_across_the_neck() {
     ] {
         for model in [BankKind::Waveguide, BankKind::Modal] {
             let mut fades = Vec::new();
-            for key in [28, 33, 38, 43, 59, 60, 61] {
+            let mut keys = vec![28, 33, 38, 43, 59, 60, 61];
+            let check_body = name == "Serotine" && matches!(model, BankKind::Waveguide);
+            if check_body {
+                keys.extend([50, 51, 52, 53]);
+            }
+            for key in keys {
                 let mut engine = Engine::new(load(text), 48_000.0);
                 let mut settings = EngineSettings {
                     string_model: model,
@@ -211,6 +216,14 @@ fn four_string_basses_sustain_across_the_neck() {
                 fades[..4].iter().all(|d| (4.0..12.0).contains(d)),
                 "{name} {model:?}: {fades:?}"
             );
+            if check_body {
+                // D♯3 and E3 fade faster in the ascending sweep. Keep the effect local and
+                // moderate since descending Bass P captures sustain these notes much longer.
+                let adjacent = (fades[7] + fades[10]) / 2.0;
+                for fade in &fades[8..10] {
+                    assert!((1.5..6.0).contains(&(fade - adjacent)), "{name}: {fades:?}");
+                }
+            }
             let neighbours = (fades[4] + fades[6]) / 2.0;
             assert!((fades[5] - neighbours).abs() < 4.0, "{name} {model:?}: {fades:?}");
         }

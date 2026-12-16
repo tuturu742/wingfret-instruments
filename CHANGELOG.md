@@ -9,6 +9,9 @@ First preview: two plugins, **Wingfret Guitars** and **Wingfret Bass** (CLAP and
 glibc 2.35 or newer).
 
 ### Four-string bass sustain
+- Adjusted Serotine’s Waveguide body resonances so D♯3 and E3 fade faster. The change
+  brings ascending runs closer to Bass P. These notes sustain longer in the descending
+  reference. Modal is unchanged.
 - Retuned Tawny against Ample Bass J and Serotine against Ample Bass P. Both sustain longer,
   especially around middle C in Waveguide. Serotine's split coil has a brighter attack.
   Across 14 fingerstyle notes, mean fade error fell by 46–61% depending on the bass and model.

@@ -69,10 +69,12 @@ output = 3.69
 # Piezo level relative to the common gain, so it plays about as loud as the magnetic pickups.
 piezo_trim_db = 14.7
 admittance = 0.004
+# The 160 and 322 Hz modes shorten the fundamental and second partial around D#3 and E3.
 modes = [
-  { hz = 70.0, q = 20.0, weight = 0.8 },
-  { hz = 140.0, q = 25.0, weight = 1.0 },
-  { hz = 260.0, q = 30.0, weight = 0.1 },
-  { hz = 480.0, q = 30.0, weight = 0.5 },
+  { hz = 70.0, q = 20.0, weight = 0.45 },
+  { hz = 140.0, q = 25.0, weight = 0.2 },
+  { hz = 160.0, q = 18.0, weight = 1.0 },
+  { hz = 322.0, q = 18.0, weight = 0.5 },
+  { hz = 480.0, q = 30.0, weight = 0.2 },
   { hz = 900.0, q = 25.0, weight = 0.35 },
 ]
