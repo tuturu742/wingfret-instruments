@@ -48,6 +48,32 @@ python3 scripts/compare-basses.py --bass-j /path/to/j.wav --bass-p /path/to/p.wa
 The [listening clips](../tests/renders/basses/) contain only Wingfret Waveguide output
 at unchanged gain, playing E1, middle C and soft G2.
 
+### Capturing the reference basses in Spinus
+
+The comparison script can generate a Spinus command file for both installed Windows plugins.
+The examples use a native Spinus command. For Flatpak, use the same arguments with
+`flatpak run --user --filesystem="$work" io.github.tuturu742.spinus` and a directory visible to the app.
+Keep the command file, projects and recordings outside Git. The file embeds local plugin paths.
+Verify the FX bypass controls when changing plugin versions. Bass J uses parameter 21
+and Bass P uses the Bypass FX preset.
+
+```sh
+work=$(mktemp -d)
+plugins="$HOME/.local/share/Spinus DAW/windows/bridged/vst3"
+python3 scripts/compare-basses.py --sweep --spinus "$plugins" > "$work/notes.json"
+spinus --run "$work/notes.json" --save "$work/basses"
+spinus --render "$work/basses" --out "$work/mix.wav" --stems "$work/stems" --tail 2
+python3 scripts/compare-basses.py --sweep \
+  --bass-j "$work/stems/01 Bass J.wav" --bass-p "$work/stems/02 Bass P.wav"
+```
+
+Omit `--sweep` from both commands for the 14-note comparison. The sweep plays A2 through
+G3 chromatically three times at velocities 0.8, 0.5 and 0.8 without resetting the plugins.
+Two separate Spinus renders reproduced the same pattern. D3 dropped 15.1 then 5.5 dB
+on Bass J and 19.5 then 6.3 dB on Bass P across the two 0.8 passes. Both Wingfret
+Waveguide results fall between these extremes. Check string choice and note history
+before fitting a fixed resonance to D3.
+
 ### Earlier measurements
 
 The following measurements were taken on 2026-12-12 through the installed plugin.
@@ -73,8 +99,9 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
    shape with a middle step, not two values and a corner.
 3. **The Waveguide's tail above 5 kHz is 12 to 36 dB under the references** on the six-string guitars
    (the Modal one is mostly within 3 dB). The loss filter's top is too steep.
-4. **D3 rings too long on both four-string basses.** Waveguide drops 9.9 dB on Tawny and
-   9.5 dB on Serotine against 15.1 and 19.6 dB respectively. Check the reference fingering.
+4. **Check sustain around D♯3 and E3.** Across all three passes, Bass P drops 21–25 dB
+   there against about 9 dB on Serotine. Bass J drops 13–14 dB on D♯3 against 9 dB on Tawny.
+   D3 itself varies with the pass (§1).
    Revisit Tawny's strong 640–1250 Hz band and Serotine's soft attacks. Vesper's loud notes
    are 7 dB short at 1.25 to 2.5 kHz and its tails 6 to 13 dB too strong above 600 Hz.
 5. **Noctule and Vesper still need per-string sustain fits** (#54). Check the wound-string

@@ -12,14 +12,53 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RATE = 48000
-KEYS = [28, 33, 38, 43, 35, 40, 45, 50, 55, 60, 28, 33, 38, 43]
+STANDARD = [(key, 0.8) for key in (28, 33, 38, 43, 35, 40, 45, 50, 55, 60)]
+STANDARD += [(key, 0.5) for key in (28, 33, 38, 43)]
+SWEEP = [(key, v) for v in (0.8, 0.5, 0.8) for key in range(45, 56)]
 
 
-def render(instrument, model, directory):
+def spinus_commands(plugins, notes):
+    """Make a standalone Spinus project batch for the installed Windows VST3 bridges."""
+    commands = []
+
+    def add(command, alias=None, **params):
+        item = {"command": command, "params": params}
+        if alias:
+            item["as"] = alias
+        commands.append(item)
+
+    add("project.setTempo", bpm=60)
+    # Spinus uses 960 ticks per beat. Both basses sound one octave below MIDI.
+    events = [{"start": i * 3840, "length": 2880, "pitch": key + 12, "velocity": velocity}
+              for i, (key, velocity) in enumerate(notes)]
+    for tag in ("J", "P"):
+        name = f"Bass {tag}"
+        plugin = {"format": "VST3", "name": f"Ample {name}", "manufacturer": "Ample Sound",
+                  "fileOrIdentifier": str(plugins.resolve() / f"AB{tag}.vst3")}
+        add("channel.add", tag, name=name, instrument={"kind": "plugin", "plugin": plugin})
+        add("insert.set", insert=f"${tag}.insert", name=name, volumeDb=0.0, pan=0.0)
+        add("lane.add", f"lane{tag}", name=name)
+        device = f"${tag}.device"
+        if tag == "P":
+            add("device.loadPreset", device=device, preset="Bypass FX")
+        add("device.setParameters", device=device, text={"M-Capo": "0"})
+        if tag == "J":
+            # FX-Bypassed is parameter index 21 in the measured Bass J build.
+            add("device.setParameters", device=device, values={"21": 1.0})
+        length = len(events) * 3840
+        pattern = f"$notes{tag}.pattern"
+        add("pattern.add", f"notes{tag}", name=name, length=length)
+        add("pattern.setNotes", pattern=pattern, channel=f"${tag}.channel", notes=events)
+        add("pattern.setLength", pattern=pattern, length=length)
+        add("clip.addPattern", lane=f"$lane{tag}.lane", pattern=pattern, start=0)
+    return commands
+
+
+def render(instrument, model, directory, notes):
     script = directory / "notes.toml"
     wav = directory / "notes.wav"
     clip = f"""instrument = {json.dumps(str(instrument.resolve()), ensure_ascii=False)}
-duration_s = {4 * len(KEYS)}.0
+duration_s = {4 * len(notes)}.0
 sample_rate = {RATE}.0
 [settings]
 keyswitch_base = 0
@@ -27,12 +66,12 @@ plucking = "fingers"
 pickup = "middle"
 string_model = "{model}"
 """
-    for i, key in enumerate(KEYS):
+    for i, (key, velocity) in enumerate(notes):
         clip += f"""[[events]]
 t = {4 * i}.0
 key = {key}
 len = 3.0
-velocity = {0.8 if i < 10 else 0.5}
+velocity = {velocity}
 """
     script.write_text(clip, encoding="utf-8")
     subprocess.run([ROOT / "target/release/wingfret", "play", script, "-o", wav],
@@ -40,15 +79,15 @@ velocity = {0.8 if i < 10 else 0.5}
     return wav
 
 
-def fades(wav):
+def fades(wav, notes):
     samples = array("f", subprocess.check_output([
-        "ffmpeg", "-v", "error", "-i", wav, "-t", str(4 * len(KEYS)),
+        "ffmpeg", "-v", "error", "-i", wav, "-t", str(4 * len(notes)),
         "-af", "pan=mono|c0=c0", "-ar", str(RATE), "-f", "f32le", "-"
     ]))
     if sys.byteorder != "little":
         samples.byteswap()
     result = []
-    for i in range(len(KEYS)):
+    for i in range(len(notes)):
         slot = samples[i * 4 * RATE:(i + 1) * 4 * RATE]
         if len(slot) < 3 * RATE:
             raise ValueError(f"{wav} ends before note {i + 1} finishes")
@@ -68,22 +107,41 @@ def fades(wav):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bass-j", required=True, type=Path)
-    parser.add_argument("--bass-p", required=True, type=Path)
+    parser.add_argument("--bass-j", type=Path)
+    parser.add_argument("--bass-p", type=Path)
     parser.add_argument("--instruments", type=Path, default=ROOT / "instruments")
+    parser.add_argument("--sweep", action="store_true", help="repeat A2 to G3 at 0.8, 0.5, 0.8")
+    parser.add_argument("--spinus", type=Path, metavar="VST3_DIR",
+                        help="print Spinus command JSON for this plugin directory and exit")
     args = parser.parse_args()
+    notes = SWEEP if args.sweep else STANDARD
+    if args.spinus:
+        if args.bass_j or args.bass_p:
+            parser.error("--spinus generates a batch and takes no audio inputs")
+        print(json.dumps(spinus_commands(args.spinus, notes), indent=2))
+        return
+    if not args.bass_j or not args.bass_p:
+        parser.error("comparison requires both --bass-j and --bass-p")
     print("RMS fade in dB by MIDI key, then mean absolute error in dB")
-    print(" " * 20, *(f"{k:5}" for k in KEYS), "  MAE")
+    width = 11 if args.sweep else len(notes)
+    print(" " * 20, *(f"{k:5}" for k, _ in notes[:width]), "  MAE")
     with tempfile.TemporaryDirectory() as tmp:
         for bass, label, reference in [("tawny", "Bass J", args.bass_j),
                                        ("serotine", "Bass P", args.bass_p)]:
-            target = fades(reference)
-            print(f"{label:20}", *(f"{v:5.1f}" for v in target))
+            target = fades(reference, notes)
+            models = {}
             for model in ["waveguide", "modal"]:
-                wav = render(args.instruments / f"{bass}.toml", model, Path(tmp))
-                actual = fades(wav)
-                error = mean(abs(a - b) for a, b in zip(actual, target))
-                print(f"{bass + ' ' + model:20}", *(f"{v:5.1f}" for v in actual), f"{error:5.2f}")
+                wav = render(args.instruments / f"{bass}.toml", model, Path(tmp), notes)
+                models[model] = fades(wav, notes)
+            for i in range(0, len(notes), width):
+                if args.sweep:
+                    print(f"Pass {1 + i // width}, velocity {notes[i][1]}")
+                ref = target[i:i + width]
+                print(f"{label:20}", *(f"{v:5.1f}" for v in ref))
+                for model, values in models.items():
+                    actual = values[i:i + width]
+                    error = mean(abs(a - b) for a, b in zip(actual, ref))
+                    print(f"{bass + ' ' + model:20}", *(f"{v:5.1f}" for v in actual), f"{error:5.2f}")
 
 
 if __name__ == "__main__":
