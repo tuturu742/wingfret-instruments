@@ -9,6 +9,8 @@ First preview: two plugins, **Wingfret Guitars** and **Wingfret Bass** (CLAP and
 glibc 2.35 or newer).
 
 ### Four-string bass sustain
+- Tawny’s upper G string rings longer in both models. Retuned its pickup resonances and
+  shortened low G in Waveguide to follow Ample Bass J more closely.
 - Adjusted Serotine’s Waveguide body resonances so D♯3 and E3 fade faster. The change
   brings ascending runs closer to Bass P. These notes sustain longer in the descending
   reference. Modal is unchanged.

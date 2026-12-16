@@ -16,7 +16,7 @@ gauge_in = 0.045
 tension_n = 178
 wound = true
 inharmonicity = 1.0e-04
-t60_low_s = 17.0
+t60_low_s = 28.0
 t60_high_s = 3.8
 loss_corner_hz = 1000
 
@@ -59,7 +59,7 @@ kind = "single_coil"
 treble_m = 0.085
 bass_m = 0.089
 aperture_m = 0.01
-resonance_hz = 1800
+resonance_hz = 1500
 resonance_q = 1.3
 # Outputs set so a note peaks at the common DI level (tests/levels.rs).
 output = 4.08
@@ -70,18 +70,19 @@ kind = "single_coil"
 treble_m = 0.175
 bass_m = 0.178
 aperture_m = 0.01
-resonance_hz = 1950
+resonance_hz = 2500
 resonance_q = 1.3
 output = 4.47
 
 [bridge]
 # Piezo level relative to the common gain, so it plays about as loud as the magnetic pickups.
 piezo_trim_db = 14.7
-admittance = 0.004
+admittance = 0.008
+# A narrow low G resonance preserves the slap attack on the neighbouring A string.
 modes = [
-  { hz = 70.0, q = 20.0, weight = 0.8 },
-  { hz = 140.0, q = 25.0, weight = 1.0 },
-  { hz = 260.0, q = 30.0, weight = 0.1 },
-  { hz = 480.0, q = 30.0, weight = 0.5 },
-  { hz = 900.0, q = 25.0, weight = 0.35 },
+  { hz = 49.0, q = 40.0, weight = 0.3 },
+  { hz = 140.0, q = 22.0, weight = 0.3 },
+  { hz = 155.0, q = 18.0, weight = 0.5 },
+  { hz = 480.0, q = 30.0, weight = 0.25 },
+  { hz = 900.0, q = 25.0, weight = 0.175 },
 ]
