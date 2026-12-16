@@ -44,10 +44,18 @@ impl SavedState {
     /// The instrument to play: the embedded copy if it loads, else `default_toml`. Newer states
     /// (from a later plugin version) are read as far as they can be.
     pub fn instrument_def(&self, default_toml: &str) -> InstrumentDef {
-        wingfret_instrument::parse(&self.instrument_toml)
-            .or_else(|_| wingfret_instrument::parse(default_toml))
-            .expect("built-in instrument is valid")
-            .def
+        self.load_instrument(default_toml).def
+    }
+
+    pub(crate) fn load_instrument(&self, default_toml: &str) -> wingfret_instrument::Loaded {
+        wingfret_instrument::parse(&self.instrument_toml).unwrap_or_else(|error| {
+            let mut loaded =
+                wingfret_instrument::parse(default_toml).expect("built-in instrument is valid");
+            loaded.warnings.push(format!(
+                "Using the built-in instrument because the saved file could not be read. {error}"
+            ));
+            loaded
+        })
     }
 }
 

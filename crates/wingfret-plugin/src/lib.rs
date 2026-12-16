@@ -15,6 +15,7 @@ pub mod shared;
 pub mod state;
 mod swap;
 
+use ir::CabUpdate;
 use nice_plug::editor::dpi::LogicalSize;
 use nice_plug::midi::Channel;
 use nice_plug::prelude::*;
@@ -23,7 +24,6 @@ use shared::Shared;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use swap::{Builder, Built, EngineSwap, Handover};
-use wingfret_core::cab::Cab;
 use wingfret_core::rig::Rig;
 use wingfret_instrument::{InstrumentDef, MAX_STRINGS};
 use wingfret_perform::{Engine, FingeringView, InputEvent};
@@ -127,7 +127,7 @@ pub struct Wingfret<E: Entry> {
     /// Built-in amp and cabinet, after the DI (created at activation).
     rig: Option<Rig>,
     /// User cabinets loaded off the audio thread.
-    cabs: Arc<Handover<Cab>>,
+    cabs: Arc<Handover<CabUpdate>>,
     /// Right channel for the rig when the host gives a mono output.
     scratch: Vec<f32>,
     builder: Builder,
@@ -135,7 +135,7 @@ pub struct Wingfret<E: Entry> {
     shared: Arc<Shared>,
     editor_state: Arc<EguiEditorState>,
     repaint: RepaintNotifier,
-    last_view: Option<FingeringView>,
+    last_view: Option<(FingeringView, u32, u32)>,
     /// Click-to-play: the last press handled, and the string still sounding with how long it
     /// has sounded (samples).
     audition_seen: Option<u16>,
@@ -152,6 +152,7 @@ pub struct Wingfret<E: Entry> {
     /// last applied (a project or preset load, undo, A/B: the instrument and IR follow).
     state_sets: u32,
     ir_sets: u32,
+    installed_ir: u32,
     _entry: PhantomData<E>,
 }
 
@@ -160,9 +161,9 @@ impl<E: Entry> Default for Wingfret<E> {
         let params = Arc::new(WingfretParams::new(&E::DEFAULTS));
         let shared = Arc::new(Shared::default());
         let swap = Arc::new(EngineSwap::default());
-        let cabs = Arc::new(Handover::<Cab>::default());
+        let cabs = Arc::new(Handover::<CabUpdate>::default());
         let builder = {
-            let (params, shared) = (params.clone(), shared.clone());
+            let params = params.clone();
             let (ir_params, ir_shared, ir_cabs) = (params.clone(), shared.clone(), cabs.clone());
             Builder::spawn(
                 swap.clone(),
@@ -171,7 +172,6 @@ impl<E: Entry> Default for Wingfret<E> {
                     let def = resolve_instrument::<E>(&params, index);
                     let mut engine = Engine::new(def.clone(), sample_rate);
                     engine.set_settings(&params.settings());
-                    shared.set_instrument(&def);
                     Box::new(Built { index, generation, engine, def })
                 },
                 move || {
@@ -181,12 +181,10 @@ impl<E: Entry> Default for Wingfret<E> {
                         let generation = ir_shared.ir_generation();
                         ir_shared.set_ir_loaded(generation, rate);
                         let path = ir_params.user_ir.read().map(|p| p.clone()).unwrap_or_default();
-                        match ir::load_cab(&path, rate) {
-                            Ok((cab, status)) => {
-                                ir_cabs.offer(Box::new(cab));
-                                ir_shared.set_ir_status(status);
-                            }
-                            Err(e) => ir_shared.set_ir_status(e),
+                        let (update, status) = CabUpdate::load(&path, rate, generation);
+                        if generation == ir_shared.ir_generation() && rate == ir_shared.rate() {
+                            ir_cabs.offer(Box::new(update));
+                            ir_shared.set_ir_status(status);
                         }
                     }
                 },
@@ -219,6 +217,7 @@ impl<E: Entry> Default for Wingfret<E> {
             build_gen: 0,
             state_sets: 0,
             ir_sets: 0,
+            installed_ir: 0,
             _entry: PhantomData,
         }
     }
@@ -356,7 +355,7 @@ impl<E: Entry> Plugin for Wingfret<E> {
             editor::Editor::new(
                 self.params.clone(),
                 self.shared.clone(),
-                self.instrument.clone(),
+                E::INSTRUMENTS,
                 presets::factory(E::PRESETS),
                 E::DEFAULTS.instruments,
             ),
@@ -385,7 +384,6 @@ impl<E: Entry> Plugin for Wingfret<E> {
             self.instrument = def;
             self.index = index;
             self.engine = None;
-            self.shared.set_instrument(&self.instrument);
         }
         // A build started before deactivation is for the old state: cancel and drop it.
         self.pending = None;
@@ -405,20 +403,17 @@ impl<E: Entry> Plugin for Wingfret<E> {
         if need_rig {
             self.rig = Some(Rig::new(config.sample_rate));
         }
-        if need_rig || ir_changed {
-            self.shared.set_ir_loaded(self.shared.ir_generation(), config.sample_rate);
+        if need_rig || ir_changed || self.installed_ir != self.shared.ir_generation() {
+            // Invalidate any in-flight build, even at the same sample rate.
+            self.shared.request_ir_load();
+            let generation = self.shared.ir_generation();
+            self.shared.set_ir_loaded(generation, config.sample_rate);
             let path = self.params.user_ir.read().map(|p| p.clone()).unwrap_or_default();
             if let Some(rig) = self.rig.as_mut() {
-                match ir::load_cab(&path, config.sample_rate) {
-                    Ok((cab, status)) => {
-                        let _ = rig.set_user_cab(Some(Box::new(cab)));
-                        self.shared.set_ir_status(status);
-                    }
-                    Err(e) => {
-                        let _ = rig.set_user_cab(None);
-                        self.shared.set_ir_status(e);
-                    }
-                }
+                let (mut update, status) = CabUpdate::load(&path, config.sample_rate, generation);
+                update.install(rig, config.sample_rate, generation);
+                self.installed_ir = generation;
+                self.shared.set_ir_status(status);
             }
         }
         self.shared.set_rate(config.sample_rate);
@@ -590,14 +585,12 @@ impl<E: Entry> Plugin for Wingfret<E> {
         // Built-in amp and cabinet. A new user cabinet is swapped in here; the old one goes back
         // to the builder thread to be dropped.
         if let Some(rig) = self.rig.as_mut() {
-            if let Some(cab) = self.cabs.take() {
-                if cab.sample_rate() == self.sample_rate {
-                    if let Some(old) = rig.set_user_cab(Some(cab)) {
-                        self.cabs.retire(old);
-                    }
-                } else {
-                    self.cabs.retire(cab);
+            if let Some(mut update) = self.cabs.take() {
+                let generation = self.shared.ir_generation();
+                if update.install(rig, self.sample_rate, generation) {
+                    self.installed_ir = generation;
                 }
+                self.cabs.retire(update);
             }
             rig.configure(&self.params.rig_settings());
             match outs {
@@ -619,10 +612,11 @@ impl<E: Entry> Plugin for Wingfret<E> {
 
         // Publish the fingering for the fretboard view.
         let view = engine.view();
-        if self.last_view != Some(view) {
-            let perf = engine.performer();
+        let perf = engine.performer();
+        let snapshot = (view, perf.dropped, perf.out_of_range);
+        if self.last_view != Some(snapshot) {
             self.shared.publish(&view, perf.dropped, perf.out_of_range);
-            self.last_view = Some(view);
+            self.last_view = Some(snapshot);
             if self.editor_state.is_open() {
                 self.repaint.request_repaint();
             }

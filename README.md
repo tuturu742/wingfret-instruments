@@ -106,14 +106,16 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
 - **Built-in amp and cabinet** (both off by default; the main use is the clean DI into your own amp
   plugin): voicings Clean, Crunch, High Gain and Bass, with gain, bass, mid, treble and level; cabinets
   1x12 Open, 4x12 Closed, 4x10 Bass, 1x15 Bass, or your own impulse response (mono or stereo WAV, up to
-  0.5 s: type its path under "IR file" and press Load). Neither adds latency.
+  0.5 s). Type its path under "IR file" and press Load. An empty path or failed load clears
+  the user cabinet and passes the signal through. Neither amp nor cabinet adds latency.
 - **String model:** two sounds of the same strings, switched with the "String Model" setting.
   Waveguide (default): light on CPU, with bridge coupling and sympathetic ringing. Modal: every
   partial tuned and damped exactly, about four times the CPU, no sympathetic ringing yet. The two
   agree in level, decay and brightness within about 2 dB.
 - **Presets:** the Preset menu in the window header loads a factory sound (instrument, pickups, plucking,
-  strummer, amp and cabinet); anything a preset does not set goes back to its default. Presets are
-  plain TOML files in `presets/`.
+  strummer, amp and cabinet). Sound controls omitted from the preset return to their defaults,
+  including per-string levels, damping and detune. Input settings, capo, string model and view
+  preferences stay as set. Presets are plain TOML files in `presets/`.
   The same presets come as files in the download's `presets/` folder, for hosts that list presets
   themselves: copy `presets/vst3/Wingfret` into `~/.vst3/presets/` for the VST 3 plugin (standard
   `.vstpreset` files), or point a host that loads saved plugin state at `presets/clap/` (in Spinus:

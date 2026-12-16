@@ -46,7 +46,10 @@ pub struct Editor {
     params: Arc<WingfretParams>,
     shared: Arc<Shared>,
     inst: InstrumentDef,
-    inst_gen: u32,
+    instrument_files: &'static [&'static str],
+    // The selector and host state can change while audio processing is suspended.
+    selection: (usize, u32),
+    warnings: Vec<String>,
     gui: Option<GuiContext>,
     /// User IR path being typed, and the watched-state counter when it was last synced.
     ir_text: String,
@@ -170,21 +173,43 @@ fn logo_image() -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied(LOGO_PX, LOGO_RGBA)
 }
 
+/// Resolve the same embedded instrument as the engine without writing project state.
+fn selected_instrument(
+    params: &WingfretParams,
+    name: &str,
+    file: &str,
+) -> wingfret_instrument::Loaded {
+    if let Ok(saved) = params.state.read()
+        && saved.version > 0
+        && saved.instrument == name
+    {
+        let copy = saved.clone();
+        drop(saved);
+        return copy.load_instrument(file);
+    }
+    wingfret_instrument::parse(file).expect("built-in instrument is valid")
+}
+
 impl Editor {
     pub fn new(
         params: Arc<WingfretParams>,
         shared: Arc<Shared>,
-        inst: InstrumentDef,
+        instrument_files: &'static [&'static str],
         presets: Vec<Preset>,
         instruments: &'static [&'static str],
     ) -> Self {
         let ir_text = params.user_ir.read().map(|p| p.clone()).unwrap_or_default();
         let ir_sets = params.user_ir.sets();
+        let index = params.instrument.value().clamp(0, instruments.len() as i32 - 1) as usize;
+        let selection = (index, params.state.sets());
+        let loaded = selected_instrument(&params, instruments[index], instrument_files[index]);
         Self {
             params,
             shared,
-            inst,
-            inst_gen: 0,
+            inst: loaded.def,
+            instrument_files,
+            selection,
+            warnings: loaded.warnings,
             gui: None,
             ir_text,
             ir_sets,
@@ -226,11 +251,16 @@ impl NiceEguiApp for Editor {
         let Some(gui) = self.gui.as_ref() else { return };
         let setter = gui.param_setter();
         let snap = self.shared.snapshot();
-        if let Some((g, def)) = self.shared.instrument_since(self.inst_gen) {
-            self.inst = def;
-            self.inst_gen = g;
-        }
         let p = &self.params;
+        let index = p.instrument.value().clamp(0, self.instruments.len() as i32 - 1) as usize;
+        let selection = (index, p.state.sets());
+        if self.selection != selection {
+            let loaded =
+                selected_instrument(p, self.instruments[index], self.instrument_files[index]);
+            self.inst = loaded.def;
+            self.warnings = loaded.warnings;
+            self.selection = selection;
+        }
         let ir_sets = p.user_ir.sets();
         if ir_sets != self.ir_sets {
             self.ir_sets = ir_sets;
@@ -265,6 +295,13 @@ impl NiceEguiApp for Editor {
                 if let Some(i) = chosen {
                     self.presets[i].apply(p, &setter, self.instruments);
                     self.preset = Some(i);
+                }
+                if !self.warnings.is_empty() {
+                    ui.colored_label(
+                        col::ACCENT,
+                        format!("{} instrument warnings", self.warnings.len()),
+                    )
+                    .on_hover_text(self.warnings.join("\n"));
                 }
                 if snap.dropped > 0 || snap.out_of_range > 0 {
                     ui.add_space(12.0);
@@ -913,5 +950,25 @@ mod tests {
     fn logo_bitmap_matches_its_size() {
         assert_eq!(super::LOGO_RGBA.len(), super::LOGO_PX[0] * super::LOGO_PX[1] * 4);
         let _ = super::logo_image();
+    }
+}
+
+#[cfg(test)]
+mod instrument_tests {
+    use super::*;
+    use crate::{NOCTULE_TOML, WREN_TOML, state::SavedState};
+
+    #[test]
+    fn idle_selection_uses_the_project_copy_only_for_its_own_instrument() {
+        let params = WingfretParams::default();
+        let mut saved = SavedState::new(WREN_TOML);
+        saved.instrument_toml = WREN_TOML.replace("fret_count = 24", "fret_count = 200");
+        *params.state.write().unwrap() = saved.clone();
+        let project = selected_instrument(&params, "Wren", WREN_TOML);
+        assert!(!project.warnings.is_empty());
+        let selected = selected_instrument(&params, "Noctule", NOCTULE_TOML);
+        assert_eq!(selected.def.strings.len(), 9);
+        assert!(selected.warnings.is_empty());
+        assert_eq!(*params.state.read().unwrap(), saved);
     }
 }
