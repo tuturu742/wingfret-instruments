@@ -99,6 +99,28 @@ up from 9.0 and 8.9 dB. Modal uses a rigid bridge and is unchanged.
 | C4–E1 and back | 2.34 → 2.14 |
 | Shuffled E1–C4 | 2.71 → 2.27 |
 
+### Tawny follow-up against Bass J
+
+The G string sustains longer in both models. In Waveguide a narrow 49 Hz mode shortens
+G1 while preserving the thumb slap on A1. The 155 Hz mode brings D♯3 closer to the
+ascending reference. The two pickup resonances moved to 1.5 and 2.5 kHz based on the
+combined fingerstyle sound and the slap and pop check. Individual pickup settings in
+the reference are still unknown.
+
+| Bass J comparison | Waveguide fade error (dB) | Modal fade error (dB) |
+|---|---|---|
+| Original 14 notes | 2.46 → 1.70 | 2.36 → 1.82 |
+| Three A2–G3 sweeps | 3.71 → 2.93 | 3.38 → 2.81 |
+| C4 down to E1 | 2.71 → 1.79 | 2.43 → 1.67 |
+| E1 up to C4 | 2.72 → 1.99 | 2.73 → 2.32 |
+| Shuffled E1–C4 | 2.83 → 2.14 | 2.66 → 2.29 |
+
+Compare [before](../tests/renders/basses/tawny-neck-before.wav) and
+[after](../tests/renders/basses/tawny-neck-after.wav) at unchanged gain. Both clips play
+G1, G2, D♯3 and G3 through Waveguide at velocity 0.8. G1 still fades by only 10.2 dB
+against 14.6–15.1 dB on Bass J. A stronger resonance pulled pitches over one cent
+or reduced the contrast between a slap and a finger pluck.
+
 ### Earlier measurements
 
 The following measurements were taken on 2026-12-12 through the installed plugin.
@@ -126,7 +148,8 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
    (the Modal one is mostly within 3 dB). The loss filter's top is too steep.
 4. **Check string choice around D♯3 and E3.** The new Serotine modes improve the
    ascending sweep but shorten those two notes too much on descent. Confirm fingerings
-   before changing the modes further. Bass J drops 13–14 dB on D♯3 against 9 dB on Tawny.
+   before changing the modes further. On the ascending sweep Bass J drops 13–14 dB on
+   D♯3 against about 11 dB on Tawny Waveguide.
    D3 itself varies with the pass (§1).
    Revisit Tawny's strong 640–1250 Hz band and Serotine's soft attacks. Vesper's loud notes
    are 7 dB short at 1.25 to 2.5 kHz and its tails 6 to 13 dB too strong above 600 Hz.
@@ -155,7 +178,7 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
     pluck), found before 0.1.0. Measure again: #36 moved the dispersion filter and may have changed it.
 17. **Recheck picked Tawny against Bass J.** The earlier bridge pickup comparison in a metal
     mix showed about 10 dB excess above 1.6 kHz. Verify that difference with matching playing
-    technique and pickup settings before changing the bridge response.
+    technique and pickup settings after the fingerstyle adjustment.
 
 ## 3. Engine and performance
 

@@ -170,7 +170,7 @@ fn basses_have_weight_without_sub_rumble() {
     }
 }
 
-/// A sustained note should lose level gradually, including near the 260 Hz body mode.
+/// A sustained note should lose level gradually, including around middle C.
 /// Compare the same RMS windows as the DI calibration, without any reference audio in CI.
 #[test]
 fn four_string_basses_sustain_across_the_neck() {
@@ -182,13 +182,7 @@ fn four_string_basses_sustain_across_the_neck() {
         ("Serotine", include_str!("../../../instruments/serotine.toml")),
     ] {
         for model in [BankKind::Waveguide, BankKind::Modal] {
-            let mut fades = Vec::new();
-            let mut keys = vec![28, 33, 38, 43, 59, 60, 61];
-            let check_body = name == "Serotine" && matches!(model, BankKind::Waveguide);
-            if check_body {
-                keys.extend([50, 51, 52, 53]);
-            }
-            for key in keys {
+            let fade_db = |key| {
                 let mut engine = Engine::new(load(text), 48_000.0);
                 let mut settings = EngineSettings {
                     string_model: model,
@@ -208,24 +202,29 @@ fn four_string_basses_sustain_across_the_neck() {
                     voice_id: None,
                 });
                 let audio = run(&mut engine, 2.5);
-                let fade = 20.0 * (rms(&audio[2400..16800]) / rms(&audio[72000..120000])).log10();
-                fades.push(fade);
-            }
-            eprintln!("{name} {model:?} fade (dB): {fades:.1?}");
-            assert!(
-                fades[..4].iter().all(|d| (4.0..12.0).contains(d)),
-                "{name} {model:?}: {fades:?}"
-            );
-            if check_body {
+                20.0 * (rms(&audio[2400..16800]) / rms(&audio[72000..120000])).log10()
+            };
+            let open = [28, 33, 38, 43].map(fade_db);
+            assert!(open.iter().all(|d| (4.0..12.0).contains(d)), "{name} {model:?}: {open:?}");
+            let [b, c, cs] = [59, 60, 61].map(fade_db);
+            assert!((c - (b + cs) / 2.0).abs() < 4.0, "{name} {model:?}: {b} {c} {cs}");
+            if name == "Tawny" {
+                // Bass J loses level more quickly around G1 than on the upper G string.
+                let g3 = fade_db(55);
+                assert!((4.0..8.5).contains(&g3), "{name} {model:?}: G3 {g3} dB");
+                if matches!(model, BankKind::Waveguide) {
+                    let g1 = fade_db(31);
+                    assert!(g1 - g3 > 2.0, "{name}: G1 {g1} dB, G3 {g3} dB");
+                }
+            } else if matches!(model, BankKind::Waveguide) {
                 // D♯3 and E3 fade faster in the ascending sweep. Keep the effect local and
                 // moderate since descending Bass P captures sustain these notes much longer.
-                let adjacent = (fades[7] + fades[10]) / 2.0;
-                for fade in &fades[8..10] {
-                    assert!((1.5..6.0).contains(&(fade - adjacent)), "{name}: {fades:?}");
+                let [d, ds, e, f] = [50, 51, 52, 53].map(fade_db);
+                let adjacent = (d + f) / 2.0;
+                for fade in [ds, e] {
+                    assert!((1.5..6.0).contains(&(fade - adjacent)), "{name}: {d} {ds} {e} {f}");
                 }
             }
-            let neighbours = (fades[4] + fades[6]) / 2.0;
-            assert!((fades[5] - neighbours).abs() < 4.0, "{name} {model:?}: {fades:?}");
         }
     }
 }
