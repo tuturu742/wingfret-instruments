@@ -8,11 +8,15 @@ versions may change the sound; plugin IDs, parameter IDs and saved state stay co
 First preview: two plugins, **Wingfret Guitars** and **Wingfret Bass** (CLAP and VST3, Linux x86_64,
 glibc 2.35 or newer).
 
-### Playback fixes
+### Playback and preset fixes
 - Humanised notes follow their keyswitches and CLAP voice releases. Panic preserves earlier
   audio in the block and cancels pending starts. Switching the strummer ends held notes.
 - Lookahead gathers the same chord across host buffer sizes. Pick snap ends at the same sample.
 - New guitar instances use keyswitches from MIDI 0 to leave the extended low strings playable.
+- Factory presets reset pickup, damping, string and strummer controls. An unavailable user IR
+  clears the previous cabinet, including when a project loads during playback.
+- The fretboard follows selection while the host is paused. The editor reports instrument file
+  warnings and updates rejected-note counts even when the fingering stays the same.
 
 ### Instruments
 - Physically modelled strings, no samples. Guitars: Wren (6-string), Kestrel (7), Noctule (9,

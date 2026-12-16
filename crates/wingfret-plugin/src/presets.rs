@@ -256,6 +256,36 @@ impl Preset {
             to.int(&p.instrument, i as i32);
         }
         let v = &self.values;
+        // Sound controls without a TOML override still belong to the preset.
+        for param in [
+            &p.pu_bridge_level,
+            &p.pu_middle_level,
+            &p.pu_neck_level,
+            &p.pu_bridge_shift,
+            &p.pu_middle_shift,
+            &p.pu_neck_shift,
+            &p.release_mute,
+            &p.damping,
+            &p.pitch_glide,
+            &p.string_beating,
+            &p.strum_time,
+            &p.strum_curve,
+            &p.strum_falloff,
+            &p.strum_swing,
+            &p.di_resonance,
+        ] {
+            float(to, param, None);
+        }
+        for string in &p.strings {
+            for param in [&string.level, &string.damping, &string.detune] {
+                float(to, param, None);
+            }
+        }
+        for param in [&p.coil_split, &p.idle_mute] {
+            to.boolean(param, param.default_plain_value());
+        }
+        to.choice(&p.strum_direction, p.strum_direction.default_plain_value());
+        to.int(&p.strum_up_strings, p.strum_up_strings.default_plain_value());
         choice(to, &p.pickup, &v.pickup);
         float(to, &p.pick_position, v.pick_position);
         float(to, &p.pick_hardness, v.pick_hardness);

@@ -98,7 +98,27 @@ mod tests {
                     assert!(!st.params.contains_key(keep), "{}: sets {keep}", p.name);
                 }
                 // Every preset of an entry sets the same parameters: one always replaces another.
-                assert_eq!(st.params.len(), 26, "{}", p.name);
+                assert_eq!(st.params.len(), 45 + 3 * params.strings.len(), "{}", p.name);
+                for id in [
+                    "coil_split",
+                    "pitch_glide",
+                    "string_beating",
+                    "damping",
+                    "di_resonance",
+                    "strum_direction",
+                    "strum_time",
+                    "strum_up_strings",
+                ] {
+                    assert!(st.params.contains_key(id), "{}: missing {id}", p.name);
+                }
+                for id in ids.iter().filter(|id| {
+                    id.starts_with("pu_")
+                        || id.starts_with("detune_")
+                        || id.starts_with("level_")
+                        || id.starts_with("damping_")
+                }) {
+                    assert!(st.params.contains_key(id), "{}: missing {id}", p.name);
+                }
                 let back: PluginState = serde_json::from_slice(&state_json(&st)).unwrap();
                 assert_eq!(back.params.len(), st.params.len());
             }

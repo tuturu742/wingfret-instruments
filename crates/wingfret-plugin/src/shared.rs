@@ -5,7 +5,6 @@
 
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use wingfret_instrument::InstrumentDef;
 use wingfret_instrument::MAX_STRINGS;
 use wingfret_perform::{Articulation, FingeringView};
 
@@ -21,10 +20,6 @@ pub struct Shared {
     palm: AtomicU32,
     dropped: AtomicU32,
     out_of_range: AtomicU32,
-    /// The instrument being played, for the view. Written off the audio thread when the
-    /// instrument changes; `instrument_gen` counts the changes.
-    instrument: RwLock<Option<InstrumentDef>>,
-    instrument_gen: AtomicU32,
     /// User IR: bumped when the path changes (load again); the session rate (bits; 0 = not
     /// active) the IR must be prepared for; a line for the GUI about the last load.
     ir_gen: AtomicU32,
@@ -51,8 +46,6 @@ impl Default for Shared {
             palm: AtomicU32::new(0),
             dropped: AtomicU32::new(0),
             out_of_range: AtomicU32::new(0),
-            instrument: RwLock::new(None),
-            instrument_gen: AtomicU32::new(0),
             ir_gen: AtomicU32::new(0),
             ir_loaded: AtomicU64::new(u64::MAX),
             rate: AtomicU32::new(0),
@@ -156,24 +149,6 @@ impl Shared {
 
     pub fn ir_status(&self) -> String {
         self.ir_status.read().map(|s| s.clone()).unwrap_or_default()
-    }
-
-    /// Not on the audio thread: the instrument changed.
-    pub fn set_instrument(&self, def: &InstrumentDef) {
-        if let Ok(mut i) = self.instrument.write() {
-            *i = Some(def.clone());
-        }
-        self.instrument_gen.fetch_add(1, Ordering::AcqRel);
-    }
-
-    /// GUI: the instrument, if it changed since generation `seen`.
-    pub fn instrument_since(&self, seen: u32) -> Option<(u32, InstrumentDef)> {
-        let g = self.instrument_gen.load(Ordering::Acquire);
-        if g == seen {
-            return None;
-        }
-        let i = self.instrument.read().ok()?;
-        i.clone().map(|d| (g, d))
     }
 
     /// Audio thread: publish the current fingering. Real-time safe.

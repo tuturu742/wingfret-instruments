@@ -1,7 +1,7 @@
 # Wingfret Guitars: roadmap
 
 What is still to do, most useful first within each part. `docs/implementation-plan.md` records how the
-milestones were built; this file looks forward. Last updated 2026-12-15, at main `6ea3074` (after #55),
+milestones were built. Last updated 2026-12-16 after the playback and preset fixes,
 version 0.1.0, no release tag.
 
 ## 1. Where the sound stands
@@ -93,20 +93,25 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
 7. **Remaining `architecture.md` playing features:** Whammy control, tremolo picking, MIDI learn,
    MPE/CLAP per-note pressure & CC74/brightness, oldest-ringing string stealing (`StringState.age`
    is tracked but unused), and keyboard pre-bends / `WheelMode::LastNote` bend cleanup.
+   The plugin also lacks tuning presets (§9.3), editable patterns (§9.6) and a distinct tapped
+   harmonic (§6).
 
 ## 4. Plugin and presets
 
-1. **Check the exported preset files in a host** (`.vstpreset`, `.clap-state`); they have never been
-   loaded in one. In Spinus the folder must first be added under the channel's Preset files.
-2. **Re-check preset levels.** The guitars are about 2 dB lower in RMS for the same peak since #53,
-   so every amp preset is driven a little less.
-3. **Slide is easy to miss:** it is a keyswitch (base + 3). Consider showing the keyswitches on the
+All 41 factory presets restored their exported parameters in Spinus in both CLAP and VST3
+(82 saved projects, 2026-12-16). Use a Spinus build with the VST3 preset fix. Earlier builds
+could report success while leaving the default instrument selected.
+
+1. **Review preset loudness with representative performances.** In Spinus, a four-note
+   CLAP check (MIDI 40, 45, 50 and 55 at velocity 0.8) measured −31.6 to −19.7 LUFS for
+   guitars and −21.4 to −15.7 LUFS for basses. The highest true peak was −7.1 dBTP.
+   Compare clean and driven presets on chords and bass lines before adjusting gain.
+2. **Slide is easy to miss:** it is a keyswitch (base + 3). Consider showing the keyswitches on the
    editor's keyboard strip.
-4. **Preset reset completeness & idle-host fretboard refresh:** `Preset::visit()` leaves several
-   sound-shaping parameters (`coil_split`, `pu_*`, `damping`, `pitch_glide`, `string_beating`,
-   `strum_*`, per-string slots) untouched, and changing Instrument/Preset while host audio is
-   paused does not update the fretboard until `process()` runs. Also surface instrument validation
-   warnings in the GUI (`architecture.md` §5.4).
+3. **Check cabinet bypass during live playback.** In an isolated Spinus 0.1.0 session with
+   audio stopped, instrument and preset changes refreshed the fretboard, invalid embedded
+   fret counts showed a warning and loading a missing IR after a valid one showed an error.
+   Check the audible switch to bypass with a running audio device.
 
 ## 5. Demos and listening material
 
