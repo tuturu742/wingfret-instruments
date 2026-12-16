@@ -16,8 +16,8 @@ scale_length_m = 0.6480
 gauge_in = 0.01
 tension_n = 72
 inharmonicity = 4.0e-05
-t60_low_s = 7.5
-t60_high_s = 3.50
+t60_low_s = 13.0
+t60_high_s = 4.2
 loss_corner_hz = 1000
 
 [[strings]]
@@ -26,8 +26,8 @@ scale_length_m = 0.6559
 gauge_in = 0.013
 tension_n = 68
 inharmonicity = 6.0e-05
-t60_low_s = 9.0
-t60_high_s = 3.50
+t60_low_s = 15.0
+t60_high_s = 4.2
 loss_corner_hz = 1000
 
 [[strings]]
@@ -36,8 +36,8 @@ scale_length_m = 0.6638
 gauge_in = 0.017
 tension_n = 74
 inharmonicity = 1.2e-04
-t60_low_s = 10.5
-t60_high_s = 3.50
+t60_low_s = 21.0
+t60_high_s = 4.2
 loss_corner_hz = 1000
 
 [[strings]]
@@ -47,8 +47,8 @@ gauge_in = 0.026
 tension_n = 84
 wound = true
 inharmonicity = 4.0e-05
-t60_low_s = 12.0
-t60_high_s = 3.50
+t60_low_s = 19.0
+t60_high_s = 4.2
 loss_corner_hz = 1000
 
 [[strings]]
@@ -58,8 +58,8 @@ gauge_in = 0.036
 tension_n = 92
 wound = true
 inharmonicity = 5.0e-05
-t60_low_s = 13.5
-t60_high_s = 3.50
+t60_low_s = 20.0
+t60_high_s = 4.0
 loss_corner_hz = 1000
 
 [[strings]]
@@ -70,7 +70,7 @@ tension_n = 88
 wound = true
 inharmonicity = 6.0e-05
 t60_low_s = 15.0
-t60_high_s = 3.50
+t60_high_s = 4.0
 loss_corner_hz = 1000
 
 [[strings]]
@@ -80,8 +80,8 @@ gauge_in = 0.062
 tension_n = 86
 wound = true
 inharmonicity = 8.0e-05
-t60_low_s = 16.5
-t60_high_s = 3.50
+t60_low_s = 10.0
+t60_high_s = 3.8
 loss_corner_hz = 1000
 
 [[strings]]
@@ -91,8 +91,8 @@ gauge_in = 0.08
 tension_n = 84
 wound = true
 inharmonicity = 1.1e-04
-t60_low_s = 18.0
-t60_high_s = 3.50
+t60_low_s = 12.0
+t60_high_s = 3.8
 loss_corner_hz = 1000
 
 [[strings]]
@@ -102,8 +102,8 @@ gauge_in = 0.105
 tension_n = 80
 wound = true
 inharmonicity = 1.6e-04
-t60_low_s = 19.5
-t60_high_s = 3.50
+t60_low_s = 10.5
+t60_high_s = 3.6
 loss_corner_hz = 1000
 
 [[pickups]]
@@ -132,3 +132,5 @@ output = 1.48
 [bridge]
 # Piezo level relative to the common gain, so it plays about as loud as the magnetic pickups.
 piezo_trim_db = 6.5
+# Limit pitch pull when a fretted note coincides with another open string.
+admittance = 0.003

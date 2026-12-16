@@ -92,8 +92,15 @@ fn body_resonances_only_pull_notes_slightly() {
     for (name, text) in ALL {
         let inst = load(text);
         let modes: Vec<f64> = inst.bridge.modes.iter().map(|m| m.hz as f64).collect();
-        let frets = [0.0f32, 7.0, 12.0, inst.fret_count as f32];
+        let mut frets = vec![0.0f32, 7.0, 12.0, inst.fret_count as f32];
+        if name == "noctule" {
+            // Include the upper frets where coupling pulled the low strings out of tune.
+            frets.extend([17.0, 19.0, 23.0]);
+        }
         for (s, fret, peak, fit) in pitch_errors(&inst, &frets) {
+            if name == "noctule" {
+                assert!(peak.abs() <= 1.0, "{name} string {} fret {fret}: {peak:+.2} cents", s + 1);
+            }
             let f = midi_to_hz(inst.strings[s].note + fret, 440.0) as f64;
             let on_mode = modes.iter().any(|m| (f / m).log2().abs() < 0.04);
             let limit = if on_mode { 5.0 } else { 1.0 };
@@ -170,11 +177,48 @@ fn basses_have_weight_without_sub_rumble() {
     }
 }
 
-/// A sustained note should lose level gradually, including around middle C.
 /// Compare the same RMS windows as the DI calibration, without any reference audio in CI.
+fn fade_db(text: &str, settings: &EngineSettings, key: u8) -> f64 {
+    use wingfret_cli::analysis::rms;
+
+    let mut engine = Engine::new(load(text), 48_000.0);
+    engine.set_settings(settings);
+    engine.handle(InputEvent::NoteOn { channel: 0, key, velocity: 0.8, voice_id: None });
+    let audio = run(&mut engine, 2.5);
+    20.0 * (rms(&audio[2400..16800]) / rms(&audio[72000..120000])).log10()
+}
+
+#[test]
+fn noctule_sustain_spans_all_nine_strings() {
+    use wingfret_perform::BankKind;
+
+    let text = include_str!("../../../instruments/noctule.toml");
+    for model in [BankKind::Waveguide, BankKind::Modal] {
+        let mut settings = EngineSettings {
+            string_model: model,
+            pitch_glide: 1.0,
+            string_beating: 1.0,
+            plucking: Plucking::Pick,
+            ..Default::default()
+        };
+        settings.performer.keyswitch_base = 0;
+        settings.pickups.selector = Selector::Bridge;
+        for key in [25, 30, 35, 40, 45, 50, 55, 59, 64] {
+            let fade = fade_db(text, &settings, key);
+            // The three extended strings sustain longer than the top pair. The treble
+            // strings naturally lose level faster but should still ring after two seconds.
+            let expected = match key {
+                25..=35 => 9.0..14.5,
+                40..=55 => 7.0..15.0,
+                _ => 13.0..21.0,
+            };
+            assert!(expected.contains(&fade), "{model:?} key {key}: {fade} dB");
+        }
+    }
+}
+
 #[test]
 fn basses_sustain_across_the_neck() {
-    use wingfret_cli::analysis::rms;
     use wingfret_perform::BankKind;
 
     for (name, text) in [
@@ -184,29 +228,17 @@ fn basses_sustain_across_the_neck() {
     ] {
         for model in [BankKind::Waveguide, BankKind::Modal] {
             let picked = name == "Vesper";
-            let fade_db = |key| {
-                let mut engine = Engine::new(load(text), 48_000.0);
-                let mut settings = EngineSettings {
-                    string_model: model,
-                    pitch_glide: 1.0,
-                    string_beating: 1.0,
-                    plucking: if picked { Plucking::Pick } else { Plucking::Fingers },
-                    pick_position_m: 0.14,
-                    ..Default::default()
-                };
-                settings.performer.keyswitch_base = 0;
-                settings.pickups.selector =
-                    if picked { Selector::Bridge } else { Selector::Middle };
-                engine.set_settings(&settings);
-                engine.handle(InputEvent::NoteOn {
-                    channel: 0,
-                    key,
-                    velocity: 0.8,
-                    voice_id: None,
-                });
-                let audio = run(&mut engine, 2.5);
-                20.0 * (rms(&audio[2400..16800]) / rms(&audio[72000..120000])).log10()
+            let mut settings = EngineSettings {
+                string_model: model,
+                pitch_glide: 1.0,
+                string_beating: 1.0,
+                plucking: if picked { Plucking::Pick } else { Plucking::Fingers },
+                pick_position_m: 0.14,
+                ..Default::default()
             };
+            settings.performer.keyswitch_base = 0;
+            settings.pickups.selector = if picked { Selector::Bridge } else { Selector::Middle };
+            let fade_db = |key| fade_db(text, &settings, key);
             let open = [28, 33, 38, 43].map(fade_db);
             if picked {
                 // Picked Metal R has a faster low end and a more even fade across all five strings.
