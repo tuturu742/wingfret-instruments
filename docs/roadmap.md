@@ -100,7 +100,11 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
    loaded in one. In Spinus the folder must first be added under the channel's Preset files.
 2. **Re-check preset levels.** The guitars are about 2 dB lower in RMS for the same peak since #53,
    so every amp preset is driven a little less.
-3. **Draw the outlines of Swift, Rook, Linnet and Serotine** (they use the Wren's and Tawny's).
+3. **Review the [revised outlines alongside Kestrel](../design/proposals/wing-studies/kestrel-study/outline-study.pdf).**
+   Rook, Swift and Linnet still share Wren's outline, and Serotine uses Tawny's. Redraw
+   Noctule and Vesper while keeping Vesper's offset. Noctule's neck pickup overlaps the
+   fretboard. Audition the proposed 44 mm move towards the bridge and check clearance
+   over the full pickup shift range before adopting it.
 4. **Slide is easy to miss:** it is a keyswitch (base + 3). Consider showing the keyswitches on the
    editor's keyboard strip.
 5. **Default guitar keyswitch base (`24`) overlaps Noctule and Kestrel low strings** (MIDI 25, 30,
