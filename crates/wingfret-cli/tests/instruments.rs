@@ -170,6 +170,53 @@ fn basses_have_weight_without_sub_rumble() {
     }
 }
 
+/// A sustained note should lose level gradually, including near the 260 Hz body mode.
+/// Compare the same RMS windows as the DI calibration, without any reference audio in CI.
+#[test]
+fn four_string_basses_sustain_across_the_neck() {
+    use wingfret_cli::analysis::rms;
+    use wingfret_perform::BankKind;
+
+    for (name, text) in [
+        ("Tawny", include_str!("../../../instruments/tawny.toml")),
+        ("Serotine", include_str!("../../../instruments/serotine.toml")),
+    ] {
+        for model in [BankKind::Waveguide, BankKind::Modal] {
+            let mut fades = Vec::new();
+            for key in [28, 33, 38, 43, 59, 60, 61] {
+                let mut engine = Engine::new(load(text), 48_000.0);
+                let mut settings = EngineSettings {
+                    string_model: model,
+                    pitch_glide: 1.0,
+                    string_beating: 1.0,
+                    plucking: Plucking::Fingers,
+                    pick_position_m: 0.14,
+                    ..Default::default()
+                };
+                settings.performer.keyswitch_base = 0;
+                settings.pickups.selector = Selector::Middle;
+                engine.set_settings(&settings);
+                engine.handle(InputEvent::NoteOn {
+                    channel: 0,
+                    key,
+                    velocity: 0.8,
+                    voice_id: None,
+                });
+                let audio = run(&mut engine, 2.5);
+                let fade = 20.0 * (rms(&audio[2400..16800]) / rms(&audio[72000..120000])).log10();
+                fades.push(fade);
+            }
+            eprintln!("{name} {model:?} fade (dB): {fades:.1?}");
+            assert!(
+                fades[..4].iter().all(|d| (4.0..12.0).contains(d)),
+                "{name} {model:?}: {fades:?}"
+            );
+            let neighbours = (fades[4] + fades[6]) / 2.0;
+            assert!((fades[5] - neighbours).abs() < 4.0, "{name} {model:?}: {fades:?}");
+        }
+    }
+}
+
 fn bass_engine(fretless: bool) -> Engine {
     let mut e = Engine::new(load(ALL[3].1), 48_000.0);
     let mut set = EngineSettings { noise: 0.0, fretless, ..Default::default() };

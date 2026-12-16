@@ -8,6 +8,11 @@ versions may change the sound; plugin IDs, parameter IDs and saved state stay co
 First preview: two plugins, **Wingfret Guitars** and **Wingfret Bass** (CLAP and VST3, Linux x86_64,
 glibc 2.35 or newer).
 
+### Four-string bass sustain
+- Retuned Tawny against Ample Bass J and Serotine against Ample Bass P. Both sustain longer,
+  especially around middle C in Waveguide. Serotine's split coil has a brighter attack.
+  Across 14 fingerstyle notes, mean fade error fell by 46–61% depending on the bass and model.
+
 ### Playback and preset fixes
 - Humanised notes follow their keyswitches and CLAP voice releases. Panic preserves earlier
   audio in the block and cancels pending starts. Switching the strummer ends held notes.
@@ -169,7 +174,7 @@ glibc 2.35 or newer).
   (150 Hz to 1.2 kHz) die about a quarter sooner than Bass P's and the Tawny's; the Vesper now
   follows it (loss corner 600 Hz, low partials 8% longer), within 0.6 s per band up to 2.4 kHz.
   Ample Bass J was also captured: its DI is 7 to 13 dB darker than Bass P above 640 Hz and
-  exposes no pickup selection, so the Tawny stays tuned to Bass P (within 1.5 dB, 160 Hz to
+  exposes no pickup selection, so that pass kept Tawny tuned to Bass P (within 1.5 dB, 160 Hz to
   5 kHz; per-partial decay within about 1 s).
 - Every released note clicked in the waveguide: the damper deepens the loss filter, whose delay
   grows by up to 9 samples, and the loop's read point and the pickups' cells followed it within a

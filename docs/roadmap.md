@@ -1,13 +1,12 @@
 # Wingfret Guitars: roadmap
 
 What is still to do, most useful first within each part. `docs/implementation-plan.md` records how the
-milestones were built. Last updated 2026-12-16 after the playback and preset fixes,
+milestones were built. Last updated 2026-12-16 after the four-string bass calibration,
 version 0.1.0, no release tag.
 
 ## 1. Where the sound stands
 
-The instruments are tuned against DI renders of sampled instruments (Ample Sound, effects bypassed).
-Each Wingfret instrument has one reference:
+Use these Ample Sound DI references with effects bypassed for calibration.
 
 | Wingfret | Reference | Notes |
 |---|---|---|
@@ -17,11 +16,41 @@ Each Wingfret instrument has one reference:
 | Wren | Guitar VC | bridge and neck; the VC's neck pickup is a humbucker, the Wren's a single coil |
 | Kestrel | Metal Eclipse | bridge only (the reference exposes one pickup) |
 | Noctule | Metal Hellrazer | bridge only |
-| Tawny | Bass P | fingers |
+| Tawny | Bass J | two single coils, neck and bridge |
 | Vesper | Metal R | pick, bridge pickup |
-| Serotine | none yet | |
+| Serotine | Bass P | one split-coil pickup |
 
-Measured on 2026-12-12 through the installed plugin, Wingfret against its reference:
+### Four-string bass sustain, 2026-12-16
+
+Reused the archived fingerstyle DI recordings. Bass J's pickup selection is unconfirmed,
+so the comparison covers Tawny's combined sound. The earlier Tawny pass used Bass P.
+Both basses now have individual string decay times and weaker coupling at 260 Hz to
+prevent middle C dying early. Serotine's split-coil resonance moved from 1.75 to 2.25 kHz.
+
+Mean absolute error in RMS level drop over 14 notes, in dB. Lower is closer to the reference.
+
+| Instrument | Waveguide before → after | Modal before → after |
+|---|---|---|
+| Tawny vs Bass J | 5.26 → 2.46 | 4.40 → 2.36 |
+| Serotine vs Bass P | 5.58 → 2.16 | 4.73 → 1.94 |
+
+To repeat with Python 3 and FFmpeg, supply local WAVs with effects bypassed. Use sounding
+MIDI keys 28, 33, 38, 43, 35, 40, 45, 50, 55, 60 at velocity 0.8, then 28, 33, 38, 43 at
+0.5. The captured plugins took MIDI one octave higher. Start at zero, hold for three seconds
+and leave one second between notes. The script compares the left channel at 48 kHz from
+50–350 ms and 1.5–2.5 s after onset. Pass `--instruments DIR` to test older definitions.
+
+```sh
+cargo build --release -p wingfret-cli
+python3 scripts/compare-basses.py --bass-j /path/to/j.wav --bass-p /path/to/p.wav
+```
+
+The [listening clips](../tests/renders/basses/) contain only Wingfret Waveguide output
+at unchanged gain, playing E1, middle C and soft G2.
+
+### Earlier measurements
+
+The following measurements were taken on 2026-12-12 through the installed plugin.
 
 | Property | Reference | Wingfret |
 |---|---|---|
@@ -43,12 +72,14 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
    1.5 to 2.5 s). It is the price of the shorter wound-string highs in #55; the decay curve needs a
    shape with a middle step, not two values and a corner.
 3. **The Waveguide's tail above 5 kHz is 12 to 36 dB under the references** on the six-string guitars
-   and the Tawny (the Modal one is mostly within 3 dB). The loss filter's top is too steep.
-4. **Basses on loud notes:** Tawny 7 to 12 dB short at 1.25 to 5 kHz, Vesper 7 dB short at 1.25 to
-   2.5 kHz. Their tails are the other way: Tawny 2 to 5 dB and Vesper 6 to 13 dB too strong above
-   600 Hz.
-5. **Noctule, Tawny, Vesper and Serotine are not refitted** for per-string sustain (#54) and
-   wound-string highs (#55). The Noctule's attack at 2.5 to 5 kHz reads +8 to +10 dB as a median
+   (the Modal one is mostly within 3 dB). The loss filter's top is too steep.
+4. **D3 rings too long on both four-string basses.** Waveguide drops 9.9 dB on Tawny and
+   9.5 dB on Serotine against 15.1 and 19.6 dB respectively. Check the reference fingering.
+   Revisit Tawny's strong 640–1250 Hz band and Serotine's soft attacks. Vesper's loud notes
+   are 7 dB short at 1.25 to 2.5 kHz and its tails 6 to 13 dB too strong above 600 Hz.
+5. **Noctule and Vesper still need per-string sustain fits** (#54). Check the wound-string
+   highs (#55) separately on both and on the two four-string basses.
+   The Noctule's attack at 2.5 to 5 kHz reads +8 to +10 dB as a median
    over notes (−2 dB as a power mean), so some notes are far off.
 6. **Kestrel's tail is 10 dB too strong from 1.2 kHz up;** it has its own sustain per string but not
    the wound-string highs fit.
@@ -69,9 +100,9 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
 15. **Waveguide hammer-ons are brighter than Modal ones** (the read point moves at the bridge).
 16. **Waveguide attack burst on stiff strings** (the dispersion filter and empty loop filters at the
     pluck), found before 0.1.0. Measure again: #36 moved the dispersion filter and may have changed it.
-17. **Picked Tawny, bridge pickup, is about 10 dB too bright above 1.6 kHz** in a metal mix. Tune it
-    when a Jazz-Bass-style reference is available (the owner plans to add one), and use that
-    reference for the Serotine too.
+17. **Recheck picked Tawny against Bass J.** The earlier bridge pickup comparison in a metal
+    mix showed about 10 dB excess above 1.6 kHz. Verify that difference with matching playing
+    technique and pickup settings before changing the bridge response.
 
 ## 3. Engine and performance
 
