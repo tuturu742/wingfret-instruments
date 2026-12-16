@@ -74,6 +74,16 @@ on Bass J and 19.5 then 6.3 dB on Bass P across the two 0.8 passes. Both Wingfre
 Waveguide results fall between these extremes. Check string choice and note history
 before fitting a fixed resonance to D3.
 
+For a wider check, replace `--sweep` in both commands with one of these options.
+Start a fresh Spinus project for each option.
+
+- `--neck` plays all 33 semitones from C4 down to E1 at velocity 0.8, then back up at 0.65.
+- `--order` swaps those velocities and adds the same 33 notes in a fixed shuffled order at 0.8.
+
+On both descending runs Bass P lost 8.0 and 8.9 dB on D♯3 and E3. On both ascending
+runs it lost 22.3 and 24.5 dB. The shuffled pass lost 20.3 and 23.7 dB. The difference
+persisted after swapping velocities. The captures do not identify which string was used.
+
 ### Earlier measurements
 
 The following measurements were taken on 2026-12-12 through the installed plugin.

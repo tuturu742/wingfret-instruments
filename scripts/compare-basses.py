@@ -3,6 +3,7 @@
 import argparse
 from array import array
 import json
+import random
 from math import log10
 from pathlib import Path
 from statistics import mean
@@ -110,11 +111,23 @@ def main():
     parser.add_argument("--bass-j", type=Path)
     parser.add_argument("--bass-p", type=Path)
     parser.add_argument("--instruments", type=Path, default=ROOT / "instruments")
-    parser.add_argument("--sweep", action="store_true", help="repeat A2 to G3 at 0.8, 0.5, 0.8")
+    sequence = parser.add_mutually_exclusive_group()
+    sequence.add_argument("--sweep", action="store_true", help="repeat A2 to G3 at 0.8, 0.5, 0.8")
+    sequence.add_argument("--neck", action="store_true", help="C4 down to E1, then back up")
+    sequence.add_argument("--order", action="store_true", help="swap neck velocities, then shuffle")
     parser.add_argument("--spinus", type=Path, metavar="VST3_DIR",
                         help="print Spinus command JSON for this plugin directory and exit")
     args = parser.parse_args()
     notes = SWEEP if args.sweep else STANDARD
+    width = 11 if args.sweep else len(notes)
+    if args.neck or args.order:
+        keys = list(range(28, 61))
+        width = len(keys)
+        down, up = (0.65, 0.8) if args.order else (0.8, 0.65)
+        notes = [(k, down) for k in reversed(keys)] + [(k, up) for k in keys]
+        if args.order:
+            random.Random(45).shuffle(keys)
+            notes += [(k, up) for k in keys]
     if args.spinus:
         if args.bass_j or args.bass_p:
             parser.error("--spinus generates a batch and takes no audio inputs")
@@ -123,8 +136,6 @@ def main():
     if not args.bass_j or not args.bass_p:
         parser.error("comparison requires both --bass-j and --bass-p")
     print("RMS fade in dB by MIDI key, then mean absolute error in dB")
-    width = 11 if args.sweep else len(notes)
-    print(" " * 20, *(f"{k:5}" for k, _ in notes[:width]), "  MAE")
     with tempfile.TemporaryDirectory() as tmp:
         for bass, label, reference in [("tawny", "Bass J", args.bass_j),
                                        ("serotine", "Bass P", args.bass_p)]:
@@ -134,8 +145,9 @@ def main():
                 wav = render(args.instruments / f"{bass}.toml", model, Path(tmp), notes)
                 models[model] = fades(wav, notes)
             for i in range(0, len(notes), width):
-                if args.sweep:
+                if len(notes) > width:
                     print(f"Pass {1 + i // width}, velocity {notes[i][1]}")
+                print(" " * 20, *(f"{k:5}" for k, _ in notes[i:i + width]), "  MAE")
                 ref = target[i:i + width]
                 print(f"{label:20}", *(f"{v:5.1f}" for v in ref))
                 for model, values in models.items():
