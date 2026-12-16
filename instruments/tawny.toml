@@ -16,8 +16,8 @@ gauge_in = 0.045
 tension_n = 178
 wound = true
 inharmonicity = 1.0e-04
-t60_low_s = 9.0
-t60_high_s = 4.00
+t60_low_s = 17.0
+t60_high_s = 3.8
 loss_corner_hz = 1000
 
 [[strings]]
@@ -27,8 +27,8 @@ gauge_in = 0.065
 tension_n = 196
 wound = true
 inharmonicity = 1.4e-04
-t60_low_s = 11.0
-t60_high_s = 4.00
+t60_low_s = 21.0
+t60_high_s = 3.8
 loss_corner_hz = 1000
 
 [[strings]]
@@ -38,8 +38,8 @@ gauge_in = 0.085
 tension_n = 200
 wound = true
 inharmonicity = 1.8e-04
-t60_low_s = 13.0
-t60_high_s = 4.00
+t60_low_s = 16.0
+t60_high_s = 3.8
 loss_corner_hz = 1000
 
 [[strings]]
@@ -49,8 +49,8 @@ gauge_in = 0.105
 tension_n = 178
 wound = true
 inharmonicity = 2.4e-04
-t60_low_s = 15.0
-t60_high_s = 4.00
+t60_low_s = 17.0
+t60_high_s = 3.8
 loss_corner_hz = 1000
 
 [[pickups]]
@@ -81,7 +81,7 @@ admittance = 0.004
 modes = [
   { hz = 70.0, q = 20.0, weight = 0.8 },
   { hz = 140.0, q = 25.0, weight = 1.0 },
-  { hz = 260.0, q = 30.0, weight = 0.7 },
+  { hz = 260.0, q = 30.0, weight = 0.1 },
   { hz = 480.0, q = 30.0, weight = 0.5 },
   { hz = 900.0, q = 25.0, weight = 0.35 },
 ]

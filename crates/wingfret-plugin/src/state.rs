@@ -209,7 +209,9 @@ mod tests {
     #[test]
     fn a_project_keeps_its_instrument_until_the_selector_changes() {
         // Saved with an older Tawny; the selector still says Tawny: the saved copy plays.
-        let old = TAWNY.replace("t60_low_s = 9.0", "t60_low_s = 8.0");
+        let (head, rest) = TAWNY.split_once("t60_low_s = ").unwrap();
+        let (_, tail) = rest.split_once('\n').unwrap();
+        let old = format!("{head}t60_low_s = 8.0\n{tail}");
         assert_ne!(old, TAWNY);
         let saved = SavedState::new(&old);
         let (state, def) = resolve(saved.clone(), TAWNY, "Tawny", WREN);
