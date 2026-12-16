@@ -669,9 +669,7 @@ mod tests {
             let top = E::DEFAULTS.keyswitch_base as f32
                 + wingfret_perform::Articulation::KEYSWITCHES.len() as f32
                 + 4.0;
-            if E::NAME == "Wingfret Bass" {
-                assert!(top <= lowest, "{name}: keyswitches reach {top}, lowest note {lowest}");
-            }
+            assert!(top <= lowest, "{name}: keyswitches reach {top}, lowest note {lowest}");
         }
     }
 

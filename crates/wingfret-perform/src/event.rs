@@ -59,6 +59,12 @@ pub enum InputEvent {
     AllNotesOff,
 }
 
+impl InputEvent {
+    pub(crate) fn is_panic(&self) -> bool {
+        matches!(self, Self::AllNotesOff | Self::Cc { cc: 120 | 123, .. })
+    }
+}
+
 /// How a string is set in motion.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum PluckKind {
