@@ -36,10 +36,23 @@ including smoothing and random draws. Test silence, dense ties, long tails and r
   denormals, NaN, infinity, corrupt files and rapid changes. Require finite output,
   deterministic resets and no panics. Compare metrics instead of golden waveforms.
 
+**Fixture ownership.** A0a publishes literal event lists for Wren, Noctule and
+Vesper with tuning, velocity curve, seed and humanisation disabled. Use 48 kHz,
+128 frames for ratios. Record pinned CPU and core type. A8 publishes timestamped
+steel6 and steel12 lists at identical cadence and settings. Report the twelve-to-six
+ratio separately, targeting ≤ 2.5× pending baseline measurements.
+
 ## Calibration and listening
 
-**Proposed source · pending confirmation.** Use two owner-authorized measurement sets,
-`steel6-ref-01` and `nylon6-ref-01`. These are capture requests, not existing assets.
+**R1a · playable slice.** Claude surveys published measurements. Gemini records
+the selected source, conditions, units, expected peak admittance range and derived
+stability clamp before evaluating the sweep. Require a traceable source and owner
+listening checkpoint for promotion. Synthetic data permits isolated engineering
+tests. Never infer measured admittance from an uncalibrated mic recording.
+
+**R1b · fitting.** Request owner-authorized `steel6-ref-01`, `nylon6-ref-01`,
+`steel12-ref-01` and `uke4-ref-01` sets. None is confirmed. Document the source
+for each shipped variant, including both ukulele scales and tunings.
 Before fitting, document instrument, scale, installed string set, manufacturer tension
 data or measured mass per length, permission and capture conditions. Record muted-string
 bridge taps with a fixed mic for body peaks and decay, plus open notes, octave stops
@@ -47,7 +60,13 @@ and chords at three dynamics. A calibrated force and velocity measurement is nee
 for absolute admittance. A mic alone gives relative response. Mark effective masses
 as fit parameters until independently measured. If captures are unavailable, propose
 a specific published measurement set for owner approval with citation, units and
-provenance. Synthetic fixtures unblock A3 arithmetic only. R1 and A8 require real data.
+provenance. Require approved model-specific data before fitting.
+
+Before fitting, Codex records the split by note, dynamic and phrase with local file
+checksums. Keep private captures and identifying metadata local. Commit a cleared
+fixture manifest with anonymous IDs. Give A8a only the training subset. A8b uses a
+clean checkout at the candidate SHA and independently regenerates the held-out
+fixtures from the manifest. Do not tune against the held-out set.
 
 **Listening · owner and independent peer.**
 

@@ -37,9 +37,10 @@ offline tools -> F-perform + F-definition + measurement libraries
 
 A0b places `AcousticDef`, `CourseDef`, `BridgePortOutput`, `AcousticEvent` and
 control keys in the acoustic definition crate. No DSP or framework dependencies there.
-A1–A7 keep electric instrument, core, perform and plugin sources read-only. Verify
-with `git diff --exit-code origin/main -- crates/wingfret-{instrument,core,perform,plugin}`
-in Bash on an up-to-date branch.
+Outside A0d, A1–A7 keep electric instrument, core, perform and plugin sources read-only. Verify
+with `git diff --exit-code origin/main...HEAD -- crates/wingfret-{instrument,core,perform,plugin}`
+in Bash after fetching the base. A1 pins contract tests for DelayLine, lagrange3,
+LossFilter and Dispersion before A0d moves them.
 
 For the steel slice, acoustic-core may depend on electric `wingfret-core` for its
 public `delay` and `filters` modules. This temporarily pulls in `wingfret-instrument`.
@@ -94,8 +95,11 @@ trait RenderHarness: Sized {
   For N frames use [0,N). Split oversized blocks and rebase offsets without sorting
   ties. Queue an event at N for offset zero before the next block's events. Reject
   offsets beyond N. On zero frames apply parameter flushes, queue notes in order and
-  advance no timers. On seek clear pending notes, histories and pedals and reseed
-  from stored seed and song position. Derive variation from the note index since reset.
+  advance no timers. On a transport jump beyond 1 ms tolerance, cancel future attacks and partners,
+  preserve ringing strings, body, held notes and pedals, and reseed
+  from stored seed and song position. Derive variation from the note index since reset. Test loop wrap across a sustained chord with a pending
+  strum. Only reset clears every history. Test partition invariance on identical
+  timestamped inputs. Record host automation granularity separately.
 * Start with 1,024 events per queue, at most 768 controllers and 896 total
   non-releases. Coalesce or drop excess controls. Count rejected newest attacks
   and account for their matching releases. Use reserved release
@@ -136,6 +140,10 @@ website requires access until a public homepage is chosen.
 per bundle, disjoint preset paths and bundler coverage without linking plugin export
 symbols together. Check F00 against its own exports in isolation. New adapters and
 preset writers import registry constants. Switch F00 only in a gated follow-up.
+
+**A7a** disables egui default features, uses explicitly licensed fonts and enables
+nice-plug `assert_process_allocs` for debug checks. Inspect the unified feature tree
+and test the sibling bundles in isolation without importing the electric plugin.
 
 **A7** builds, validates, exports presets and archives each package separately. Run
 `scripts/check-glibc.sh 2.35` per bundle. Stage copies under temporary user roots,

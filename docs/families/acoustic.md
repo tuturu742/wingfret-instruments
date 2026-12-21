@@ -32,10 +32,11 @@ use primary index 1 on the first four courses and 0 elsewhere. MIDI 40 resolves 
 course 0 open. Down strikes 52 then 40 and up strikes 40 then 52.
 
 Each member stores open pitch, scale and gauge in metres, linear density in kg/m,
-tension in N, loss, stiffness, pluck offset and detune in cents. Reject duplicate
-or missing members, invalid primary, unsupported delays and tension outside a proposed
-10–150 N per string. Review the range against actual gauges before freeze. Never
-clamp tuning by silently changing tension. Use a single `uke4` storage key with
+loss, stiffness, pluck offset and detune in cents. Reject duplicate
+or missing members, invalid primary and unsupported delays. Pitch, scale and density
+are authoritative. Derive open tension T = μ(2Lf)² in N with a proposed sanity
+range of 5–200 N. Flag discrepancies above 5% against any external gauge data.
+Never clamp tuning by silently changing tension. Use a single `uke4` storage key with
 concert 380 mm and tenor 432 mm definitions, each with high-G and low-G presets.
 
 ### A4 performance contract
@@ -48,13 +49,16 @@ concert 380 mm and tenor 432 mm definitions, each with high-G and low-G presets.
   partner per course tagged by generation. Retake invalidates the old generation.
   Reset clears pending attacks. With no host ID consume releases FIFO per channel/key.
   Keep a 64-entry ordered ledger for active and stolen attacks, marking stolen
-  entries until release. On saturation reject new attacks, count trailing unmatched
+  entries until release. Free entries on NoteOff even under pedal hold. On saturation reject new attacks, count trailing unmatched
   attacks per key in fixed counters and refuse further attacks on that key until
-  drained. Never evict a live entry. Saturated counters quarantine that key until reset.
-* With no sustain, NoteOff dampens sounding members and cancels pending attacks.
+  drained. Never evict a live entry. Saturated counters quarantine that key until reset, panic or CC123. Display affected keys.
+* In direct mode a damping NoteOff (`release_mute` > 0) without sustain cancels
+  the pending partner. At zero release damping complete the pair even on 1 ms notes.
+  Triggered strokes complete all courses before normal release, including a 10 ms
+  six-course stab. Choke, retake and transport jumps can interrupt the gesture.
   Under CC64 let the pair complete until pedal-up. Choke and explicit mute override
   sustain immediately. Process host events before due partners at the same sample.
-  Test a 6 ms pair with release at 2 ms, with and without hold and choke. On retake
+  Test default damping on a 6 ms pair with release at 2 ms, with and without hold and choke. On retake
   at 3 ms only the new partner at 9 ms can fire. Test late release after a same-key
   steal, short notes, ledger saturation and block splits.
 * Use a shared stop for slides and hammer-ons. Bend both via tension. Touch harmonics
@@ -77,6 +81,15 @@ reported force. First sweep relative peak admittance 0.005, 0.02, 0.05, 0.1 and 
 (the electric loader limit). Compare pitch pull and T60 near and away from the
 strongest mode. Keep the electric loader unchanged.
 
+A1 owns the coupled string bank. Only A4 applies capo. A4b sends absolute frets from the nut. The bank
+maps them to member lengths in metres. Apply bends with wave speed ratio
+2^(cents/1200), squaring that ratio for tension. Keep at most one fading coupled
+tail per member. On overflow replace the old tail with a bounded declick ramp.
+Expose vibrating length in metres. Damping and palm mute are idempotent states.
+A6 supplies all seeded variation. Excitation strength is dimensionless (0–1).
+Mode velocities follow definition order. A4b preallocates an output buffer and passes each rendered span
+immutably to A2.
+
 Build a dedicated passive velocity junction with positive string impedances, summed
 force, common bridge velocity and up to six damped top, back and air modes. Solve
 the instantaneous feedback consistently, for example by implicit midpoint.
@@ -93,11 +106,16 @@ squared amplitude over stored delay samples (divide the sum by sample rate).
 Include filter storage derived for each realization and add Σ(mv² + kx²)/2 for
 the modes. Do not equate arbitrary biquad state norms with energy.
 
-At each fixed stop after drive removal require E[n+1] ≤ E[n] + ε and E[n] ≤ E[0] + ε
+On an integer-delay lossless bench at fixed stops after drive removal require E[n+1] ≤ E[n] + ε and E[n] ≤ E[0] + ε
 with initial ε = 1e−5 E[0] + 1e−12 J, checked in double precision. Test one and six
-strings including the strongest proposed coupling. Motion can do work. Sweep a
+strings including the strongest proposed coupling. Verify bridge power per sample.
+For the filtered fractional-delay bank, hidden filter states and interpolation
+ripple limit what can be observed. Check the observable energy proxy averaged
+over complete fundamental periods for decay and a 1.02 × initial window ceiling.
+This is a stability regression test, separate from the bridge power proof.
+Motion can do work. Sweep a
 ±2 semitone bend at 8 Hz for 60 s without replucking, initially cap energy at twice
-the starting energy and require monotone decay within tolerance after motion stops.
+the starting energy and require decay under the corresponding test after motion stops.
 
 Measure compensated fundamentals across 80–250 Hz and all open and octave stops.
 Keep ±1 cent as the release target. Flag beating, unresolved split peaks or T60
@@ -105,7 +123,7 @@ below half the neighbour median for review. Report near-mode deviations separate
 within a quarter tone of each resonance. Try per-note phase correction or reduce
 coupling before proposing any exception. No implicit pitch waiver.
 
-R1 also requires [reference data](../platform/validation.md) and an owner listening
+R1a requires [published reference data](../platform/validation.md) and an owner listening
 checkpoint. Render steel open strings and a chord through one mic in the headless
 tool and compare blind against level-matched electric synthesis with body EQ. If
 the coupled version brings no audible benefit, revise the body or defer expansion.
@@ -114,11 +132,14 @@ A4 fixture work can proceed while listening is pending.
 ### A2 radiation and timing
 
 Use coincident microphones with angle-dependent mode weights. Width varies side
-gain from mono to full spread without inter-channel delay. Main mix aligns piezo
+gain from mono to full spread with fixed mid gain and zero inter-channel delay. Main mix aligns piezo
 to mic flight time (distance / 343 m/s). Keep the raw piezo stem immediate.
 Offer a tight mode removing common flight time. Natural mode adds up to 5.84 ms
 of musical delay, zero algorithmic latency. Crossfade two fixed delay taps over
-20 ms on movement, coalescing new targets. Keep the delay and pan utility independent
+20 ms on movement, coalescing new targets. Share tap positions and fade weights
+between mic and aligned piezo, reserving 2,048 samples per path at 192 kHz.
+If six modes lack upper detail, fit a feed-forward force-to-pressure filter.
+Compare 1–4 kHz band energy within 3 dB of reference and verify unchanged decay. Keep the delay and pan utility independent
 of bridge types.
 
 Freeze layout order as stereo Main with stereo Mic and mono Piezo pre-blend auxes,
@@ -170,14 +191,15 @@ drive during a knock. Show paired strings and mic placement on a wing soundboard
 ## Acceptance by stage
 
 * **A3 data** — validate playable ranges and check f = √(T/μ)/(2L) in Hz within ±1 cent of
-  target MIDI pitch at zero detune on every member. After A1 use `fit_pitch` on
-  isolated members, rigid then compensated coupled, under the R1 criteria.
+  the target ideal f0 at zero detune on every member. After A1 measure the first partial on
+  isolated members, rigid then compensated coupled, under the R1a criteria.
 * **A5 and A6** — repeat analytic checks for uke, switch and recall both scales
-  and both G tunings. Check physical order in mirrored views. Exercise harmonic
+  and both G tunings. High-G C major puts G4 on course 0 and C4, the lowest note,
+  on course 1. Check physical order in mirrored views. Exercise harmonic
   suppression, alternate strokes, held mutes and panic during a strum.
 * **A7** — scan beside both F00 classes. Round-trip every parameter ID, embedded
   model, tuning, keyswitch map and bus configuration in CLAP and VST3.
-* **A8 and R2** — fit attack brightness and decay against held-out references.
+* **A8 and R2** — fit attack brightness and decay on training data and evaluate on held-out references.
   Publish `steel12-sustain` with seed 67. Downstroke all six open courses every
   250 ms for 60 s at velocity 1 with pedal held, spread 24 ms, pair 2 ms,
   distance 0.35 m, blend 0.5, width 0.4 and gain −6 dB. Also measure one isolated

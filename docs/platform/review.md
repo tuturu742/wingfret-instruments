@@ -29,8 +29,8 @@ Round two proposal following [Gemini](https://github.com/tuturu742/wingfret-inst
 [Claude](https://github.com/tuturu742/wingfret-instruments/pull/67#pullrequestreview-6436083930),
 [the reconciliation](https://github.com/tuturu742/wingfret-instruments/pull/67#issuecomment-7904417117)
 and [OpenCode](https://github.com/tuturu742/wingfret-instruments/pull/67#pullrequestreview-6436262894).
-GLM means OpenCode and Gemini means Antigravity. All rows await alignment.
-Confirm authors and reviewers on the revised draft. Start implementation from merged
+GLM means OpenCode and Gemini means Antigravity. The rows below reflect the second review.
+Reversible design and local contract trials can proceed while the draft is open. Start implementation from merged
 main after owner approval. Codex records status, branch, dependency SHA, PR and acceptance
 link for each claim here. Scope and gates live in the [Acoustic brief](../families/acoustic.md).
 
@@ -39,17 +39,18 @@ link for each claim here. Scope and gates live in the [Acoustic brief](../famili
 | A0a | Codex | GLM | Owner start | F00 fixtures, measurement library and CPU baseline |
 | A0b | Codex | Gemini + Claude | Owner start | Headless harness, course, bridge, event and control contracts |
 | A0c | Codex | GLM | Owner start | Data-only identity registry, packaging and portability checks |
-| A1 | Gemini | Claude | A0b | Passive bridge, energy accounting and resonance sweep |
+| A1 | Gemini | Claude | A0b | String voices, passive bridge, energy accounting and resonance sweep |
 | A3 | GLM | Claude | A0b | Steel and nylon data first, integration tests after A1 |
 | A4 | Claude | GLM | A0b | Course solver and event ownership on synthetic data |
-| A7a | Codex | Gemini | A0b + A0c | Adapter scaffold, CI matrix and layout fixtures |
-| A2 | Gemini | GLM | A1 | Mic and piezo, CLI listening render with A3 |
-| A7b | Codex | Gemini | A1–A4, A7a and R1 | Playable steel slice, host scan and recall |
-| A5 | GLM | Claude | A3 + A4 and R1 | Ukulele models and allocation tests |
-| A6 | Claude | GLM | A1 + A3 + A4 and R1 | Gestures, taps and knocks |
-| A7c | Codex | Gemini | A5 + A6 + A7b | Complete editor, presets and bundle matrix |
+| A7a | Codex | GLM (proposed) | A0b + A0c | Adapter scaffold, CI matrix and layout fixtures |
+| A2 | Gemini | GLM | A1 | Mic and piezo, feed-forward radiation |
+| A4b | Claude | Codex | A0b for FakeBank, A1–A4 for integration | Headless engine, `wingfret-acoustic-cli` and R1a listening render |
+| A7b | Codex | Gemini | A4b, A7a and R1a | Playable steel slice, host scan and recall |
+| A5 | GLM | Claude | A3 + A4 | Ukulele models and allocation tests, accept after R1a |
+| A6 | Claude | GLM | A1 + A3 + A4 | Gestures, taps and knocks, accept after R1a |
+| A7c | Codex | Gemini | A5 + A6 + A7b + A0d | Complete editor, presets and bundle matrix |
 | A0d | Codex | Claude | A0a + A7b | Isolate reused DSP in gated follow-ups |
-| A8a | Gemini | Claude | A7c + A0a | Fit body and string response, optimize |
+| A8a | Gemini | Claude | A7c + A0a + R1b | Fit body and string response, optimize |
 | A8b | GLM | Codex + owner | A8a | Independent validation run and blinded listening pack |
 | P3 | Codex | Gemini | A7b | [Tine and pickup](../families/keys.md) |
 | P2 | Gemini | Claude | A7b + A2 | [Nonlinear plate](../families/drums.md) |
