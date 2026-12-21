@@ -151,7 +151,7 @@ fn dampings(e: &Fake) -> Vec<(u64, u8, f32)> {
         .collect()
 }
 
-/// Same chords and expected order as wingfret_chat.d/claude/a4-fixtures/steel12-Emajor-*.
+/// E major on the twelve-string, down and up: frets 0 2 2 1 0 0.
 #[test]
 fn twelve_string_e_major_sounds_in_stroke_order_whatever_the_key_order() {
     let keys = [40, 47, 52, 56, 59, 64];
@@ -1252,4 +1252,30 @@ fn bends_and_tuning_are_identical_for_every_block_cut() {
     for sizes in [&[64][..], &[512], &[7, 1, 300, 64, 65, 2, 129]] {
         assert!(reference == run(sizes), "host blocks {sizes:?} changed the result");
     }
+}
+
+/// Pressure is damping (brief): it damps the course of the held note it targets and nothing
+/// else, and the release still applies the release damping.
+#[test]
+fn pressure_damps_the_held_note_it_targets() {
+    let mut e = engine(&steel12(), 1);
+    let press = |key: u8, amount| AcousticEvent::Pressure { target: note(key).into(), amount };
+    let events = [
+        (0, on_course(40, 0)),
+        (0, on_course(45, 1)),
+        (200, press(45, 0.3)),
+        (300, press(45, 0.0)),
+        (400, press(99, 1.0)), // nothing held on that key
+        (500, off(45)),
+        (600, press(45, 1.0)), // released: no longer a target
+    ];
+    play(&mut e, &events, 700, &[64]);
+    let after_strikes: Vec<_> = dampings(&e).into_iter().filter(|d| d.0 >= 200).collect();
+    assert_eq!(after_strikes, [(200, 2, 0.3), (200, 3, 0.3), (500, 2, 0.5), (500, 3, 0.5)]);
+    // Pressure back at zero lets the course ring again.
+    let lifted = e.bank().log.iter().filter(|(t, c)| {
+        *t == 300 && matches!(c, BankCall::Damping { member: 2 | 3, amount } if *amount == 0.0)
+    });
+    assert_eq!(lifted.count(), 2);
+    assert_eq!(e.diagnostics().unsupported, 0);
 }

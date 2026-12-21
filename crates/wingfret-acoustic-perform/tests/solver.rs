@@ -1,5 +1,5 @@
 //! Course solver against chords with one stated fingering. The oracle is the fret list, which
-//! does not share code with the solver (same chords as wingfret_chat.d/claude/a4-fixtures).
+//! does not share code with the solver.
 
 use wingfret_acoustic_def::{AcousticDef, CourseDef, CourseIndex, MAX_COURSES, MemberDef};
 use wingfret_acoustic_perform::solver::{Board, CourseUse, Occupancy, Placement, Request, Solver};

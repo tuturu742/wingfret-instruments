@@ -5,8 +5,8 @@
 //! control change or a due partner, so output cannot depend on host block sizes.
 //!
 //! Implemented: note on/off, choke, CC64, CC120, CC123, panic, body knock, stepped control
-//! changes, capo, reference pitch, transport jump, reset, triggered strum, channel bend, note tuning. Not yet:
-//! pressure, gestures beyond the excitation kind, control ramps (a ramp steps to
+//! changes, capo, reference pitch, transport jump, reset, triggered strum, channel bend, note tuning, pressure. Not yet:
+//! gestures beyond the excitation kind, control ramps (a ramp steps to
 //! its target at its start). Those are counted in [`Diagnostics::unsupported`], never silently
 //! dropped. An offset equal to the block length is carried and applied with the next block's
 //! offset zero, ahead of that block's own events; larger offsets are counted as dropped.
@@ -409,9 +409,9 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
         }
     }
 
-    /// Per-note tuning of the held notes `target` selects: one note for a MIDI target, every
-    /// match for a selector. A note that is no longer held is not retuned.
-    fn tune(&mut self, target: NoteTarget, semitones: f32) {
+    /// Courses of the held notes `target` selects: one note for a MIDI target, every match
+    /// for a selector. A note that is no longer held, or was never placed, has none.
+    fn held_courses(&self, target: NoteTarget) -> [bool; MAX_COURSES] {
         let one = matches!(target, NoteTarget::Oldest { .. });
         let mut hit = [false; MAX_COURSES];
         for entry in self.ledger.entries() {
@@ -424,10 +424,26 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 break;
             }
         }
-        for (c, &hit) in hit.iter().enumerate() {
+        hit
+    }
+
+    /// Per-note tuning of the held notes `target` selects. A note that is no longer held is
+    /// not retuned.
+    fn tune(&mut self, target: NoteTarget, semitones: f32) {
+        for (c, hit) in self.held_courses(target).into_iter().enumerate() {
             if hit {
                 self.course[c].tuning_st = semitones;
                 self.repitch(c);
+            }
+        }
+    }
+
+    /// Pressure on a held note damps its course by that amount; zero lets it ring again. The
+    /// note's release then applies the release damping as usual.
+    fn pressure(&mut self, target: NoteTarget, amount: f32) {
+        for (c, hit) in self.held_courses(target).into_iter().enumerate() {
+            if hit {
+                self.damp(c, amount);
             }
         }
     }
@@ -799,9 +815,10 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 AcousticEvent::Strum { stroke } if self.triggered() => self.strum(stroke),
                 AcousticEvent::Bend { channel, amount } => self.bend(channel, amount),
                 AcousticEvent::NoteTuning { target, semitones } => self.tune(target, semitones),
-                AcousticEvent::Cc { .. }
-                | AcousticEvent::Strum { .. }
-                | AcousticEvent::Pressure { .. } => bump(&mut self.diagnostics.unsupported),
+                AcousticEvent::Pressure { target, amount } => self.pressure(target, amount),
+                AcousticEvent::Cc { .. } | AcousticEvent::Strum { .. } => {
+                    bump(&mut self.diagnostics.unsupported);
+                }
             }
         }
     }
