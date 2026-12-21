@@ -1279,3 +1279,47 @@ fn pressure_damps_the_held_note_it_targets() {
     assert_eq!(lifted.count(), 2);
     assert_eq!(e.diagnostics().unsupported, 0);
 }
+
+/// Codex: pressure between the two members of a pair reaches the partner when it strikes; a
+/// retake clears it; another channel's note is not a target.
+#[test]
+fn pressure_follows_the_pair_is_cleared_by_a_retake_and_stays_on_its_channel() {
+    let all_dampings = |e: &Fake| -> Vec<(u64, u8, f32)> {
+        e.bank()
+            .log
+            .iter()
+            .filter_map(|(t, c)| match c {
+                BankCall::Damping { member, amount } => Some((*t, *member, *amount)),
+                _ => None,
+            })
+            .collect()
+    };
+    let press = |channel: u8, key: u8, amount| AcousticEvent::Pressure {
+        target: Note { channel, key, note_id: None }.into(),
+        amount,
+    };
+    let mut e = engine(&steel12(), 1);
+    let events = [
+        (0, cc(64, 127)),
+        (0, on_course(40, 0)),
+        // Between the first member (0) and its partner (96).
+        (40, press(0, 40, 0.6)),
+        // The same key number on another channel holds nothing.
+        (50, press(5, 40, 1.0)),
+        // A second attack on the course: the pressure of the old note is gone.
+        (300, on_course(41, 0)),
+    ];
+    play(&mut e, &events, 500, &[64]);
+    assert_eq!(
+        all_dampings(&e),
+        [
+            (0, 0, 0.0),
+            (40, 0, 0.6),
+            (40, 1, 0.6),
+            (96, 1, 0.6), // the partner strikes already pressed
+            (300, 0, 0.0),
+            (396, 1, 0.0),
+        ]
+    );
+    assert_eq!(excites(&e), [(0, 0), (96, 1), (300, 0), (396, 1)]);
+}

@@ -65,6 +65,8 @@ struct CourseState {
     struck: bool,
     /// Per-note tuning of the note on this course, in semitones. A new attack starts at zero.
     tuning_st: f32,
+    /// Pressure damping of the note on this course, 0 to 1. A new attack starts at zero.
+    pressure: f32,
     /// A choke may still silence this course: set by a strike, cleared by a full choke, so a
     /// second choke moves on to the next string. `struck` stays for the solver's level reading.
     chokeable: bool,
@@ -124,6 +126,7 @@ const IDLE: CourseState = CourseState {
     struck_at: 0,
     struck: false,
     tuning_st: 0.0,
+    pressure: 0.0,
     chokeable: false,
     stop_frets: 0,
     velocity: 0.0,
@@ -273,6 +276,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 struck_at: self.clock,
                 struck: true,
                 tuning_st: 0.0,
+                pressure: 0.0,
                 chokeable: true,
                 stop_frets,
                 velocity,
@@ -346,7 +350,9 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
         self.bank.retake(member, RETAKE_FADE_MS);
         self.bank.set_stop(member, f32::from(state.stop_frets), term, Glide::default());
         self.bank.set_wave_speed_ratio(member, ratio, Glide::default());
-        self.bank.set_damping(member, 0.0);
+        // A partner that strikes after pressure was applied to its course is damped like the
+        // first member.
+        self.bank.set_damping(member, state.pressure);
         let kind = match state.gesture {
             Gesture::Pick | Gesture::Harmonic => {
                 AcousticExcitationKind::Pick { stiffness: self.controls.get(Control::Hardness) }
@@ -438,12 +444,15 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
         }
     }
 
-    /// Pressure on a held note damps its course by that amount; zero lets it ring again. The
-    /// note's release then applies the release damping as usual.
+    /// Pressure on a held note damps both members of its course: one damps fully, zero takes
+    /// the pressure away again. It never opens a string: palm mute is a separate state in the
+    /// bank and is not touched. A new attack on the course clears it; the note's release
+    /// applies the release damping as usual.
     fn pressure(&mut self, target: NoteTarget, amount: f32) {
         for (c, hit) in self.held_courses(target).into_iter().enumerate() {
             if hit {
-                self.damp(c, amount);
+                self.course[c].pressure = amount.clamp(0.0, 1.0);
+                self.damp(c, self.course[c].pressure);
             }
         }
     }
@@ -691,6 +700,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 struck_at: self.clock,
                 struck: true,
                 tuning_st: 0.0,
+                pressure: 0.0,
                 chokeable: true,
                 stop_frets: step.stop_frets,
                 velocity: step.velocity,
