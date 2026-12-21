@@ -4,11 +4,10 @@
 //! `RenderHarness`. Everything is timed on the sample clock: a span never crosses an event, a
 //! control change or a due partner, so output cannot depend on host block sizes.
 //!
-//! Implemented: note on/off, choke, CC64, CC120, CC123, panic, body knock, stepped control
-//! changes, capo, reference pitch, transport jump, reset, triggered strum, channel bend, note tuning, pressure. Not yet:
-//! gestures beyond the excitation kind, control ramps (a ramp steps to
-//! its target at its start). Those are counted in [`Diagnostics::unsupported`], never silently
-//! dropped. An offset equal to the block length is carried and applied with the next block's
+//! Implemented: note on/off, choke, CC64, CC120, CC123, panic, body knock, stepped and ramped
+//! control changes, capo, reference pitch, transport jump, reset, triggered strum, channel
+//! bend, note tuning, pressure. Not yet: gestures beyond the excitation kind. What is not
+//! played is counted in [`Diagnostics::unsupported`], never silently dropped. An offset equal to the block length is carried and applied with the next block's
 //! offset zero, ahead of that block's own events; larger offsets are counted as dropped.
 
 use crate::ledger::{Entry, LEDGER_CAPACITY, Ledger, Rejected, UNASSIGNED};
@@ -24,6 +23,17 @@ use wingfret_acoustic_def::{
 /// Largest pitch offset from bend, note tuning and pair detune together, in semitones: a wave
 /// speed ratio of 0.25 to 4.
 pub const MAX_PITCH_OFFSET_ST: f32 = 24.0;
+/// A control on its way to a target.
+#[derive(Clone, Copy, Debug)]
+struct Ramp {
+    from: f32,
+    to: f32,
+    start: u64,
+    duration_samples: u32,
+    /// Sample of the last value published, so a block boundary does not publish it twice.
+    published: u64,
+}
+
 /// Fade of the outgoing vibration when a sounding member is struck again.
 pub const RETAKE_FADE_MS: f32 = 8.0;
 const CONTACT_MS: f32 = 1.0;
@@ -106,6 +116,8 @@ pub struct Engine<B, T> {
     /// Events and changes whose offset equalled the previous block's length.
     carried_events: [Option<AcousticEvent>; CARRY_EVENTS],
     carried_changes: [Option<ControlChange>; CARRY_CHANGES],
+    /// Running control ramps, one per control.
+    ramps: [Option<Ramp>; Control::ALL.len()],
     clock: u64,
     seed: u64,
     random: u64,
@@ -166,6 +178,11 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
         self.clock
     }
 
+    /// Control values as they are now, part-way along any running ramp.
+    pub fn controls(&self) -> Controls {
+        self.controls
+    }
+
     pub fn bank(&self) -> &B {
         &self.bank
     }
@@ -187,16 +204,65 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
     }
 
     fn change(&mut self, change: ControlChange) {
-        if !self.controls.set(change.control, change.target) {
+        let spec = change.control.spec();
+        let slot = change.control as usize;
+        if !change.target.is_finite() {
             bump(&mut self.counters.invalid);
             return;
         }
-        if change.duration_samples > 0 && !change.control.spec().discrete {
-            bump(&mut self.diagnostics.unsupported);
+        if change.duration_samples == 0 || spec.discrete {
+            self.ramps[slot] = None;
+            self.publish(change.control, change.target);
+            return;
         }
-        if change.control == Control::ReferenceHz {
+        // Starts from the value at this sample, which may itself be part-way along a ramp.
+        self.ramps[slot] = Some(Ramp {
+            from: self.controls.get(change.control),
+            to: change.target.clamp(spec.min, spec.max),
+            start: self.clock,
+            duration_samples: change.duration_samples,
+            published: self.clock,
+        });
+    }
+
+    fn publish(&mut self, control: Control, value: f32) {
+        self.controls.set(control, value);
+        if control == Control::ReferenceHz {
             self.bank.set_reference_hz(self.controls.get(Control::ReferenceHz));
         }
+    }
+
+    /// Moves every running ramp to its value at the current sample. Values change only on
+    /// the control grid counted from the ramp's own start, and on its last sample, where the
+    /// target is reached exactly.
+    fn advance_ramps(&mut self) {
+        for control in Control::ALL {
+            let Some(ramp) = self.ramps[control as usize] else { continue };
+            let elapsed = self.clock - ramp.start;
+            if elapsed >= u64::from(ramp.duration_samples) {
+                self.ramps[control as usize] = None;
+                self.publish(control, ramp.to);
+            } else if ramp.published != self.clock
+                && elapsed.is_multiple_of(u64::from(CONTROL_GRID_SAMPLES))
+            {
+                let along = elapsed as f32 / ramp.duration_samples as f32;
+                self.ramps[control as usize] = Some(Ramp { published: self.clock, ..ramp });
+                self.publish(control, ramp.from + (ramp.to - ramp.from) * along);
+            }
+        }
+    }
+
+    /// The next sample at which a running ramp changes a value.
+    fn next_ramp_step(&self) -> Option<u64> {
+        let grid = u64::from(CONTROL_GRID_SAMPLES);
+        self.ramps
+            .iter()
+            .flatten()
+            .map(|ramp| {
+                let elapsed = self.clock - ramp.start;
+                ramp.start + ((elapsed / grid + 1) * grid).min(u64::from(ramp.duration_samples))
+            })
+            .min()
     }
 
     /// Solves the gathered same-sample attacks together and sounds them in stroke order.
@@ -874,6 +940,7 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
             gathered: 0,
             carried_events: [None; CARRY_EVENTS],
             carried_changes: [None; CARRY_CHANGES],
+            ramps: [None; Control::ALL.len()],
             clock: 0,
             seed,
             random: seed,
@@ -943,6 +1010,7 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
                 self.change(change.event);
                 next_change += 1;
             }
+            self.advance_ramps();
             if frames == 0 {
                 // A call with no frames flushes controls and queues its notes: nothing may
                 // sound, and no partner may fire ahead of an event the next call brings for
@@ -989,7 +1057,8 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
                 n = n.min(offset.min(frames) - done);
             }
             let sweep = self.sweep.iter().flatten().map(|step| step.at).min();
-            for at in [self.pairs.next_due(), sweep, self.sweep_end].into_iter().flatten() {
+            let ramp = self.next_ramp_step();
+            for at in [self.pairs.next_due(), sweep, self.sweep_end, ramp].into_iter().flatten() {
                 n = n.min(usize::try_from(at - self.clock).unwrap_or(usize::MAX));
             }
             let port = &mut self.port[..n];
@@ -1036,6 +1105,12 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
     }
 
     fn reset(&mut self) {
+        // Controls are kept across a reset, so a running ramp ends at its target.
+        for control in Control::ALL {
+            if let Some(ramp) = self.ramps[control as usize].take() {
+                self.controls.set(control, ramp.to);
+            }
+        }
         self.bank.reset();
         self.transducers.reset();
         self.bank.set_reference_hz(self.controls.get(Control::ReferenceHz));

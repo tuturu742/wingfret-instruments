@@ -1343,3 +1343,147 @@ fn codex_pressure_between_pair_members() {
     }
     assert_eq!(last, [Some(0.75); 2]);
 }
+
+// --- Control ramps ---
+
+fn ramp(control: Control, target: f32, duration_samples: u32) -> ControlChange {
+    ControlChange { control, target, duration_samples }
+}
+
+/// Renders `frames` in blocks of `sizes` with control changes at absolute samples, and returns
+/// `(sample, value)` of `watch` at every block edge where the value had changed.
+fn run_ramps(
+    e: &mut Fake,
+    changes: &[(u64, ControlChange)],
+    frames: u64,
+    sizes: &[usize],
+    watch: Control,
+) -> Vec<(u64, f32)> {
+    let mut seen = vec![(0, e.controls().get(watch))];
+    let (mut at, mut turn) = (0u64, 0);
+    let mut buf = vec![0.0f32; 8192];
+    while at < frames {
+        let n = (sizes[turn % sizes.len()] as u64).min(frames - at) as usize;
+        turn += 1;
+        let timed: Vec<Timed<ControlChange>> = changes
+            .iter()
+            .filter(|(t, _)| *t >= at && *t < at + n as u64)
+            .map(|(t, c)| Timed { offset_samples: (*t - at) as u32, event: *c })
+            .collect();
+        let out = OutputBuses { main: Main::Mono(&mut buf[..n]), mic: None, piezo: None };
+        e.render(Transport::default(), &timed, &[], out).unwrap();
+        at += n as u64;
+        let value = e.controls().get(watch);
+        if seen.last().unwrap().1 != value {
+            seen.push((at, value));
+        }
+    }
+    seen
+}
+
+#[test]
+fn a_ramp_moves_on_the_control_grid_and_lands_on_its_target() {
+    let mut e = engine(&steel6(), 1);
+    // Gain from its default of -6 dB to -8 dB over 40 samples, starting at sample 5: steps at
+    // 21 and 37, the target at 45.
+    let changes = [(5, ramp(Control::GainDb, -8.0, 40))];
+    let seen = run_ramps(&mut e, &changes, 64, &[1], Control::GainDb);
+    assert_eq!(seen, [(0, -6.0), (21, -6.8), (37, -7.6), (45, -8.0)]);
+    assert_eq!(e.diagnostics().unsupported, 0);
+    assert_eq!(e.counters(), RenderCounters::default());
+}
+
+#[test]
+fn a_ramp_runs_across_blocks_and_a_new_change_starts_from_where_it_is() {
+    let mut e = engine(&steel6(), 1);
+    let changes = [
+        (0, ramp(Control::GainDb, -12.0, 96)),
+        // Half-way: the value is -9. A step ends the ramp; a later ramp starts from the step.
+        (48, ramp(Control::GainDb, -3.0, 0)),
+        (64, ramp(Control::GainDb, -4.0, 32)),
+    ];
+    let seen = run_ramps(&mut e, &changes, 128, &[16], Control::GainDb);
+    assert_eq!(
+        seen,
+        [(0, -6.0), (16, -7.0), (32, -8.0), (48, -9.0), (64, -3.0), (80, -3.5), (96, -4.0)],
+        "the value is read after each 16-sample block"
+    );
+}
+
+#[test]
+fn a_ramp_is_clamped_refuses_nonfinite_targets_and_steps_discrete_controls() {
+    let mut e = engine(&steel6(), 1);
+    let changes = [
+        (0, ramp(Control::BendRange, 7.0, 4800)), // discrete: steps
+        (0, ramp(Control::GainDb, f32::NAN, 100)),
+        (0, ramp(Control::PiezoMix, 9.0, 32)), // clamped to 1
+    ];
+    run_ramps(&mut e, &changes, 64, &[64], Control::PiezoMix);
+    assert_eq!(e.controls().get(Control::BendRange), 7.0);
+    assert_eq!(e.controls().get(Control::GainDb), -6.0, "the default is kept");
+    assert_eq!(e.controls().get(Control::PiezoMix), 1.0);
+    assert_eq!(e.counters().invalid, 1);
+}
+
+#[test]
+fn a_reference_pitch_ramp_retunes_the_bank_step_by_step() {
+    let mut e = engine(&steel6(), 1);
+    let changes = [(0, ramp(Control::ReferenceHz, 444.0, 64))];
+    run_ramps(&mut e, &changes, 100, &[7, 64, 3], Control::ReferenceHz);
+    let calls: Vec<(u64, f32)> = e
+        .bank()
+        .log
+        .iter()
+        .filter_map(|(t, c)| match c {
+            BankCall::ReferenceHz(hz) => Some((*t, *hz)),
+            _ => None,
+        })
+        .collect();
+    // The first call is prepare's.
+    assert_eq!(calls, [(0, 440.0), (16, 441.0), (32, 442.0), (48, 443.0), (64, 444.0)]);
+}
+
+#[test]
+fn ramps_are_identical_for_every_block_cut() {
+    let mut events = vec![(0, cc(64, 127))];
+    events.extend(E_MAJOR.iter().map(|&k| (0, on(k, Stroke::Down))));
+    events.extend(E_MAJOR.iter().map(|&k| (700, on(k, Stroke::Up))));
+    let changes = [
+        (3u64, ramp(Control::GainDb, -9.0, 1000)),
+        (3, ramp(Control::PiezoMix, 0.2, 333)),
+        (130, ramp(Control::PluckPosM, 0.05, 700)),
+        (400, ramp(Control::ReferenceHz, 432.0, 517)),
+        (650, ramp(Control::GainDb, 3.0, 90)),
+    ];
+    let run = |sizes: &[usize]| {
+        let mut e = engine(&steel12(), 1);
+        let (mut at, mut turn, frames) = (0u64, 0, 1500u64);
+        let mut audio = Vec::new();
+        let mut buf = vec![0.0f32; 8192];
+        while at < frames {
+            let n = (sizes[turn % sizes.len()] as u64).min(frames - at) as usize;
+            turn += 1;
+            let inside = |t: u64| t >= at && t < at + n as u64;
+            let c: Vec<_> = changes
+                .iter()
+                .filter(|(t, _)| inside(*t))
+                .map(|(t, c)| Timed { offset_samples: (*t - at) as u32, event: *c })
+                .collect();
+            let ev: Vec<_> = events
+                .iter()
+                .filter(|(t, _)| inside(*t))
+                .map(|(t, e)| Timed { offset_samples: (*t - at) as u32, event: *e })
+                .collect();
+            let out = OutputBuses { main: Main::Mono(&mut buf[..n]), mic: None, piezo: None };
+            e.render(Transport::default(), &c, &ev, out).unwrap();
+            audio.extend_from_slice(&buf[..n]);
+            at += n as u64;
+        }
+        assert!(!e.bank().log_overflowed);
+        (audio, e.bank().log.clone(), e.counters(), e.controls())
+    };
+    let reference = run(&[1]);
+    for sizes in [&[64][..], &[512], &[7, 1, 300, 64, 65, 2, 129]] {
+        assert!(reference == run(sizes), "host blocks {sizes:?} changed the result");
+    }
+}
