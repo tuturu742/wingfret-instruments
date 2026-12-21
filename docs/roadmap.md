@@ -289,7 +289,10 @@ could report success while leaving the default instrument selected.
 
 Acoustic plucks now account for filter delays when placing the pick. Rigid-bridge
 tests check harmonic suppression at three positions on open and fretted strings.
-Check the mapping again when changing the contact model.
+Harmonic touch and palm damping use the same physical length and interpolate
+both travelling waves. Tests check that touching a node preserves the selected
+partial while damping the fundamental. Check the mapping again when changing
+the contact model.
 
 The `wingfret-acoustic-def` crate defines the headless rendering interfaces, event
 timing, controls and validation for the separate acoustic instruments. Course
