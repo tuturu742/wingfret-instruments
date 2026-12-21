@@ -285,6 +285,13 @@ could report success while leaving the default instrument selected.
 3. Builds are Linux x86_64 only; Windows and macOS are not started.
 4. An acoustic guitar is planned as a separate plugin, not part of this one.
 
+## Shared offline measurements
+
+A0a moved the CLI analysis functions to `wingfret-measure`. The original
+`wingfret_cli::analysis` API keeps Blackman-Harris windowing. Acoustic tests can
+select a symmetric Hann window with `Spectrum::with_window`. The electric regression
+fixtures and CPU baseline remain open.
+
 ## Acoustic development
 
 The `wingfret-acoustic-def` crate defines the headless rendering interfaces, event

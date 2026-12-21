@@ -7,7 +7,14 @@ pub fn cents(f: f64, reference: f64) -> f64 {
     1200.0 * (f / reference).log2()
 }
 
-/// A magnitude spectrum (Blackman-Harris window, zero-padded).
+/// Window applied before zero padding. Both options normalize by the window sum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Window {
+    BlackmanHarris,
+    Hann,
+}
+
+/// A zero-padded magnitude spectrum for offline measurements.
 pub struct Spectrum {
     pub fs: f64,
     pub bin_hz: f64,
@@ -16,10 +23,22 @@ pub struct Spectrum {
 }
 
 impl Spectrum {
-    /// Spectrum of `x[start..start+len]` zero-padded to at least `pad` times its length.
+    /// Blackman-Harris spectrum of `x[start..start+len]` zero-padded to at least `pad` times its length.
     pub fn new(x: &[f32], fs: f64, start: usize, len: usize, pad: usize) -> Self {
+        Self::with_window(x, fs, start, len, pad, Window::BlackmanHarris)
+    }
+
+    /// Like [Self::new] with an explicit window. A symmetric Hann needs at least three samples.
+    pub fn with_window(
+        x: &[f32],
+        fs: f64,
+        start: usize,
+        len: usize,
+        pad: usize,
+        window: Window,
+    ) -> Self {
         let len = len.min(x.len().saturating_sub(start));
-        if len < 2 {
+        if len < 2 || (window == Window::Hann && len == 2) {
             return Self { fs, bin_hz: fs.max(1.0), mag: Vec::new() };
         }
         let n = (len * pad.max(1)).next_power_of_two();
@@ -28,7 +47,12 @@ impl Spectrum {
         let mut wsum = 0.0;
         for i in 0..len {
             let p = 2.0 * std::f64::consts::PI * i as f64 / (len - 1) as f64;
-            let w = a0 - a1 * p.cos() + a2 * (2.0 * p).cos() - a3 * (3.0 * p).cos();
+            let w = match window {
+                Window::BlackmanHarris => {
+                    a0 - a1 * p.cos() + a2 * (2.0 * p).cos() - a3 * (3.0 * p).cos()
+                }
+                Window::Hann => 0.5 - 0.5 * p.cos(),
+            };
             wsum += w;
             buf[i].re = x[start + i] as f64 * w;
         }
