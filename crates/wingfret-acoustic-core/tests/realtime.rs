@@ -7,10 +7,11 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use wingfret_acoustic_core::AcousticBank;
+use wingfret_acoustic_core::{AcousticBank, AcousticTransducers};
 use wingfret_acoustic_def::{
     AcousticDef, AcousticExcitation, AcousticExcitationKind, AcousticTermination,
-    AcousticVoiceBank, BodyKnock, BodyMode, BridgePortOutput, CourseDef, Glide, MemberDef,
+    AcousticVoiceBank, BodyKnock, BodyMode, BridgePortOutput, CourseDef, Glide, Main, MemberDef,
+    MicControls, OutputBuses, Transducers,
 };
 
 struct Counting;
@@ -145,4 +146,48 @@ fn acoustic_bank_audio_path_has_zero_heap_ops() {
     WATCH.with(|w| w.set(false));
     let ops = HEAP_OPS.load(Ordering::SeqCst);
     assert_eq!(ops, 0, "detected {ops} heap alloc/dealloc/realloc ops on the audio path");
+}
+
+#[test]
+fn acoustic_transducers_audio_path_has_zero_heap_ops() {
+    let def = sample_def();
+    let mut tr = AcousticTransducers::prepare(&def, 48_000.0, 128).unwrap();
+    let port = [BridgePortOutput {
+        saddle_force_n: 0.4,
+        active_modes: 2,
+        mode_velocities_mps: [0.02, 0.03, 0.0, 0.0, 0.0, 0.0],
+    }; 128];
+    let (mut l, mut r, mut ml, mut mr, mut p) =
+        ([0.0f32; 128], [0.0f32; 128], [0.0f32; 128], [0.0f32; 128], [0.0f32; 128]);
+    let mut ctl = MicControls {
+        mic_distance_m: 0.35,
+        mic_angle_deg: 20.0,
+        width: 0.4,
+        piezo_mix: 0.5,
+        gain_db: -6.0,
+    };
+
+    HEAP_OPS.store(0, Ordering::SeqCst);
+    WATCH.with(|w| w.set(true));
+
+    tr.knock_noise(&BodyKnock { seed: 67, strength: 0.8, brightness: 0.5 });
+    for i in 0..30 {
+        ctl.mic_distance_m = 0.10 + (i as f32 / 30.0) * 1.9;
+        ctl.mic_angle_deg = -45.0 + (i as f32) * 3.0;
+        tr.process(
+            &port,
+            &ctl,
+            OutputBuses {
+                main: Main::Stereo(&mut l, &mut r),
+                mic: Some((&mut ml, &mut mr)),
+                piezo: Some(&mut p),
+            },
+        );
+        let _ = tr.is_silent();
+    }
+    tr.reset();
+
+    WATCH.with(|w| w.set(false));
+    let ops = HEAP_OPS.load(Ordering::SeqCst);
+    assert_eq!(ops, 0, "detected {ops} heap alloc/dealloc/realloc ops in transducers");
 }
