@@ -2827,6 +2827,13 @@ name = "wingfret-acoustic-def"
 version = "0.1.0"
 
 [[package]]
+name = "wingfret-acoustic-perform"
+version = "0.1.0"
+dependencies = [
+ "wingfret-acoustic-def",
+]
+
+[[package]]
 name = "wingfret-cli"
 version = "0.1.0"
 dependencies = [
