@@ -62,34 +62,37 @@ impl Spectrum {
         Self { fs, bin_hz: fs / n as f64, mag }
     }
 
-    /// Strongest peak between `lo_hz` and `hi_hz`: (frequency, amplitude), with Gaussian
-    /// (log-parabolic) interpolation.
+    /// Strongest local peak (frequency, amplitude) whose log-parabolic
+    /// frequency estimate falls in the inclusive band. Returns `None` if
+    /// no peak qualifies. The bounds apply to the estimate without padding.
     pub fn peak(&self, lo_hz: f64, hi_hz: f64) -> Option<(f64, f64)> {
         if self.mag.len() < 3 || self.bin_hz <= 0.0 {
             return None;
         }
+        // Include adjacent bins for sub-bin estimates, but never accept a
+        // rising or falling flank at a search boundary as a peak.
         let lo = ((lo_hz / self.bin_hz).floor() as usize).max(1);
         let hi = ((hi_hz / self.bin_hz).ceil() as usize).min(self.mag.len() - 2);
-        if lo >= hi {
-            return None;
-        }
-        let (mut k, mut m) = (lo, 0.0);
-        for i in lo..=hi {
-            if self.mag[i] > m {
-                m = self.mag[i];
-                k = i;
+        let mut best = None;
+        for k in lo..=hi {
+            let m = self.mag[k];
+            if m <= 0.0 || m <= self.mag[k - 1] || m < self.mag[k + 1] {
+                continue;
+            }
+            let l = |i: usize| self.mag[i].max(1e-30).ln();
+            let (a, b, c) = (l(k - 1), l(k), l(k + 1));
+            let denom = a - 2.0 * b + c;
+            let delta = if denom.abs() > 1e-12 { 0.5 * (a - c) / denom } else { 0.0 };
+            let delta = delta.clamp(-0.5, 0.5);
+            let hz = (k as f64 + delta) * self.bin_hz;
+            if (lo_hz..=hi_hz).contains(&hz) {
+                let amp = (b - 0.25 * (a - c) * delta).exp();
+                if best.is_none_or(|(_, strongest)| amp > strongest) {
+                    best = Some((hz, amp));
+                }
             }
         }
-        if m <= 0.0 {
-            return None;
-        }
-        let l = |i: usize| self.mag[i].max(1e-30).ln();
-        let (a, b, c) = (l(k - 1), l(k), l(k + 1));
-        let denom = a - 2.0 * b + c;
-        let delta = if denom.abs() > 1e-12 { 0.5 * (a - c) / denom } else { 0.0 };
-        let delta = delta.clamp(-0.5, 0.5);
-        let amp = (b - 0.25 * (a - c) * delta).exp();
-        Some(((k as f64 + delta) * self.bin_hz, amp))
+        best
     }
 
     /// Amplitude at a given frequency (nearest bin).

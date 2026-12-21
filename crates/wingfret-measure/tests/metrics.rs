@@ -42,3 +42,37 @@ fn known_level_and_exponential_decay() {
         .collect();
     assert!((t60(&decay, RATE, 0.1, 0.9).unwrap() - 2.5).abs() < 1e-5);
 }
+
+#[test]
+fn one_cent_band_rejects_nearby_tones_even_when_narrower_than_a_bin() {
+    let ratio = |offset: f64| 2.0_f64.powf(offset / 1200.0);
+    for target in [82.41, 196.0] {
+        let lo = target * ratio(-1.0);
+        let hi = target * ratio(1.0);
+        for offset in [-5.0, -1.5, -0.9, 0.0, 0.9, 1.5, 5.0] {
+            let hz = target * ratio(offset);
+            let x: Vec<_> = (0..38400).map(|i| (TAU * hz * i as f64 / RATE).sin() as f32).collect();
+            for window in [Window::Hann, Window::BlackmanHarris] {
+                let s = Spectrum::with_window(&x, RATE, 0, x.len(), 4, window);
+                let found = s.peak(lo, hi);
+                assert_eq!(
+                    found.is_some(),
+                    offset.abs() < 1.0,
+                    "{window:?} {target} {offset} {found:?}"
+                );
+                if let Some((pitch, _)) = found {
+                    assert!((lo..=hi).contains(&pitch));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn peak_selects_the_strongest_in_band_local_maximum_including_endpoints() {
+    let s = Spectrum { fs: 20.0, bin_hz: 1.0, mag: vec![1.0, 9.0, 1.0, 2.0, 1.0, 4.0, 1.0, 0.0] };
+    assert_eq!(s.peak(1.2, 5.0).unwrap().0, 5.0);
+    assert_eq!(s.peak(3.0, 3.0).unwrap().0, 3.0);
+    assert!(s.peak(1.01, 2.99).is_none());
+    assert!(s.peak(5.01, 5.1).is_none());
+}

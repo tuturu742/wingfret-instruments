@@ -289,8 +289,10 @@ could report success while leaving the default instrument selected.
 
 A0a moved the CLI analysis functions to `wingfret-measure`. The original
 `wingfret_cli::analysis` API keeps Blackman-Harris windowing. Acoustic tests can
-select a symmetric Hann window with `Spectrum::with_window`. The electric regression
-fixtures and CPU baseline remain open.
+select a symmetric Hann window with `Spectrum::with_window`. Peak searches check
+the interpolated frequency against the requested bounds, even for bands narrower
+than one FFT bin. Shared partial decay measurements with fit quality, electric
+regression fixtures and the CPU baseline remain open.
 
 ## Acoustic development
 
