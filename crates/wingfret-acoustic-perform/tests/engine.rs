@@ -968,3 +968,48 @@ fn a_choke_reaches_a_course_whose_partner_is_still_pending() {
     assert_eq!(excites(&e), [(0, 0)], "the partner due at 96 never sounds");
     assert_eq!(e.pairs().counters().partners_cancelled, 1);
 }
+
+// Codex's two probes at 2dabd9b, kept under their names: a render call with no frames.
+
+#[test]
+fn codex_zero_frame_keeps_retake_ahead_of_partner() {
+    let run = |zero: bool| {
+        let mut e = engine(&steel12(), 1);
+        play(&mut e, &[(0, on_course(40, 0))], 96, &[96]);
+        if zero {
+            let out = OutputBuses { main: Main::Mono(&mut []), mic: None, piezo: None };
+            e.render(Transport::default(), &[], &[], out).unwrap();
+        }
+        play(&mut e, &[(96, on_course(41, 0))], 200, &[64]);
+        excites(&e)
+    };
+    assert_eq!(run(false), [(0, 0), (96, 0), (192, 1)]);
+    assert_eq!(run(true), run(false));
+}
+
+#[test]
+fn codex_zero_frame_queues_notes() {
+    let mut e = engine(&steel6(), 1);
+    let out = OutputBuses { main: Main::Mono(&mut []), mic: None, piezo: None };
+    let events = [Timed { offset_samples: 0, event: on_course(40, 0) }];
+    e.render(Transport::default(), &[], &events, out).unwrap();
+    assert!(excites(&e).is_empty());
+    assert!(!e.is_silent());
+    play(&mut e, &[], 1, &[1]);
+    assert_eq!(excites(&e), [(0, 0)]);
+}
+
+/// A call with no frames still applies its control changes at once.
+#[test]
+fn a_zero_frame_call_applies_control_changes() {
+    let mut e = engine(&steel6(), 1);
+    let out = OutputBuses { main: Main::Mono(&mut []), mic: None, piezo: None };
+    let change = Timed {
+        offset_samples: 0,
+        event: ControlChange { control: Control::ReferenceHz, target: 432.0, duration_samples: 0 },
+    };
+    e.render(Transport::default(), &[change], &[], out).unwrap();
+    assert!(
+        e.bank().log.iter().any(|(_, c)| matches!(c, BankCall::ReferenceHz(hz) if *hz == 432.0))
+    );
+}

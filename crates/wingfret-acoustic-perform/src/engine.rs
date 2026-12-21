@@ -826,6 +826,12 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
                 self.change(change.event);
                 next_change += 1;
             }
+            if frames == 0 {
+                // A call with no frames flushes controls and queues its notes: nothing may
+                // sound, and no partner may fire ahead of an event the next call brings for
+                // this same sample.
+                break;
+            }
             if done == 0 {
                 for i in 0..CARRY_EVENTS {
                     if let Some(event) = self.carried_events[i].take() {
@@ -844,7 +850,7 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
                 self.event(event.event);
                 next_event += 1;
             }
-            if done == frames && frames > 0 {
+            if done == frames {
                 // The block's last sample is rendered. Events on the boundary wait for the next
                 // block, so they meet that block's offset-zero events and its due partners.
                 break;
@@ -857,9 +863,6 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
                 self.strike(*strike);
             }
             self.sweep_now();
-            if frames == 0 {
-                break;
-            }
             let mut n = (frames - done).min(self.port.len());
             let next_offsets = [
                 changes.get(next_change).map(|c| c.offset_samples as usize),
@@ -908,7 +911,8 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
     }
 
     fn is_silent(&self) -> bool {
-        self.pairs.next_due().is_none()
+        self.carried_events.iter().all(Option::is_none)
+            && self.pairs.next_due().is_none()
             && self.sweep_end.is_none()
             && self.bank.is_silent()
             && self.transducers.is_silent()
