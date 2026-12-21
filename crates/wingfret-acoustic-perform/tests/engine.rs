@@ -1013,3 +1013,51 @@ fn a_zero_frame_call_applies_control_changes() {
         e.bank().log.iter().any(|(_, c)| matches!(c, BankCall::ReferenceHz(hz) if *hz == 432.0))
     );
 }
+
+/// Codex's probe at c2adf20, kept under its name: an attack the previous timeline left on the
+/// block boundary does not sound after a transport jump.
+#[test]
+fn codex_seek_cancels_carried_attack() {
+    let mut e = engine(&steel6(), 1);
+    let mut buf = [0.0; 64];
+    let out = OutputBuses { main: Main::Mono(&mut buf), mic: None, piezo: None };
+    let carried = [Timed { offset_samples: 64, event: on_course(40, 0) }];
+    e.render(Transport::default(), &[], &carried, out).unwrap();
+    let out = OutputBuses { main: Main::Mono(&mut buf), mic: None, piezo: None };
+    e.render(Transport { jump: true, ..Transport::default() }, &[], &[], out).unwrap();
+    assert_eq!(excites(&e), []);
+}
+
+/// The same for attacks queued by a call with no frames, and for a strum and a knock. The
+/// jump block's own first note still plays, and a carried release still ends its note.
+#[test]
+fn a_jump_drops_queued_attacks_and_keeps_releases_and_the_new_note() {
+    let jump = Transport { jump: true, ..Transport::default() };
+    let at = |offset_samples, event| Timed { offset_samples, event };
+
+    let mut e = engine(&steel6(), 1);
+    let out = OutputBuses { main: Main::Mono(&mut []), mic: None, piezo: None };
+    let queued = [
+        at(0, on_course(40, 0)),
+        at(0, AcousticEvent::Strum { stroke: Stroke::Down }),
+        at(0, AcousticEvent::BodyKnock { strength: 0.5, brightness: 0.5 }),
+    ];
+    e.render(Transport::default(), &[], &queued, out).unwrap();
+    assert!(!e.is_silent());
+    let mut buf = [0.0; 64];
+    let out = OutputBuses { main: Main::Mono(&mut buf), mic: None, piezo: None };
+    e.render(jump, &[], &[at(0, on_course(45, 1))], out).unwrap();
+    assert_eq!(excites(&e), [(0, 1)], "only the note of the new timeline");
+    assert!(e.transducers().knock_log.is_empty());
+    assert_eq!(e.ledger().len(), 1);
+
+    // A note held across the jump whose release was carried: the release still applies.
+    let mut e = engine(&steel6(), 1);
+    let out = OutputBuses { main: Main::Mono(&mut buf), mic: None, piezo: None };
+    e.render(Transport::default(), &[], &[at(0, on_course(40, 0)), at(64, off(40))], out).unwrap();
+    assert_eq!(e.ledger().len(), 1);
+    let out = OutputBuses { main: Main::Mono(&mut buf), mic: None, piezo: None };
+    e.render(jump, &[], &[], out).unwrap();
+    assert!(e.ledger().is_empty());
+    assert_eq!(dampings(&e), [(64, 0, 0.5)]);
+}

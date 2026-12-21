@@ -799,9 +799,23 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
     ) -> Result<(), RenderError> {
         let frames = out.checked_len().ok_or(RenderError::Layout)?;
         if transport.jump {
-            // Seek: nothing pending may sound, ringing strings keep ringing.
+            // Seek: nothing pending may sound, ringing strings keep ringing. Attacks the
+            // previous timeline left on a block boundary or in a call with no frames are
+            // dropped; its releases, chokes and controllers still apply, so nothing sticks.
             self.pairs.cancel_all();
             self.cancel_sweep();
+            for slot in &mut self.carried_events {
+                if matches!(
+                    slot,
+                    Some(
+                        AcousticEvent::NoteOn { .. }
+                            | AcousticEvent::Strum { .. }
+                            | AcousticEvent::BodyKnock { .. }
+                    )
+                ) {
+                    *slot = None;
+                }
+            }
         }
         let (mut next_change, mut next_event, mut done) = (0, 0, 0);
         let mut carried = true;
