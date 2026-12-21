@@ -1323,3 +1323,23 @@ fn pressure_follows_the_pair_is_cleared_by_a_retake_and_stays_on_its_channel() {
     );
     assert_eq!(excites(&e), [(0, 0), (96, 1), (300, 0), (396, 1)]);
 }
+
+/// Codex's probe at the first pressure commit, kept under its name: pressure applied between
+/// the two members of a pair is still on the partner after it strikes.
+#[test]
+fn codex_pressure_between_pair_members() {
+    let mut e = engine(&steel12(), 1);
+    let events = [
+        (0, on_course(40, 0)),
+        (48, AcousticEvent::Pressure { target: note(40).into(), amount: 0.75 }),
+    ];
+    play(&mut e, &events, 128, &[64]);
+    assert_eq!(excites(&e), [(0, 0), (96, 1)]);
+    let mut last = [None; 2];
+    for (_, call) in &e.bank().log {
+        if let BankCall::Damping { member, amount } = call {
+            last[usize::from(*member)] = Some(*amount);
+        }
+    }
+    assert_eq!(last, [Some(0.75); 2]);
+}
