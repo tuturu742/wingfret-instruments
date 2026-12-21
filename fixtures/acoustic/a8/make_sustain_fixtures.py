@@ -83,31 +83,57 @@ def course_offsets(courses):
     return [int(STRUM_SAMPLES * c / (courses - 1) + 0.5) for c in range(courses)]
 
 
-def header(name, model, strokes, duration_samples):
+def header(name, model, duration_samples, cadence, after_measure):
+    """The first line of a list. `cadence` and `after_measure` say what that list does, so a
+    measurement runner cannot infer a stroke repetition or a tail the list does not have."""
     m = MODELS[model]
-    return {
+    h = {
         "fixture": name,
         "model": model,
         "rate_hz": RATE_HZ,
         "block_frames": BLOCK_FRAMES,
+        "measurement": "[0, duration_samples)",
         "duration_samples": duration_samples,
-        "after_measure": "releases sit at duration_samples; render that block unmeasured or reset",
+        "after_measure": after_measure,
         "seed": SEED,
         "timing_mode": "natural",
         "courses_open_midi": m["courses"],
         "primary_member": m["primary"],
-        "stroke": "down",
-        "stroke_every_samples": EVERY_SAMPLES,
-        "stroke_course_offsets_samples": course_offsets(len(m["courses"])),
-        "strum_curve": "even",
         "pair_samples": PAIR_SAMPLES,
         "velocity_curve": "flat",
         "retake_fade_ms": RETAKE_FADE_MS,
         "humanisation": "off",
-        "strokes": strokes,
         "excitations_per_stroke": sum(len(c) for c in m["courses"]),
         "controls_initial": CONTROLS,
     }
+    h.update(cadence)
+    return h
+
+
+SUSTAIN_CADENCE = {
+    "stroke": "down",
+    "stroke_course_offsets_samples": course_offsets(6),
+    "stroke_every_samples": EVERY_SAMPLES,
+    "strokes": 240,
+    "first_stroke_samples": 0,
+}
+SUSTAIN_AFTER = "releases at duration_samples: render that block unmeasured, or reset"
+SINGLE_CADENCE = {
+    "stroke": "down",
+    "stroke_course_offsets_samples": course_offsets(6),
+    "strokes": 1,
+    "first_stroke_samples": 0,
+}
+SINGLE_AFTER = "no releases: the strings ring past duration_samples; reset there"
+EMAJOR_CADENCE = {
+    "stroke": "down at 0, up at 72000",
+    "per_string_samples": 20 * RATE_HZ // 1000,
+    "strokes": [
+        {"stroke": "down", "at_samples": 0, "order": "bass course first"},
+        {"stroke": "up", "at_samples": 72000, "order": "treble course first"},
+    ],
+}
+EMAJOR_AFTER = "damped by CC120 at 144000 inside the window; no releases; reset at duration_samples"
 
 
 def note_on(key):
@@ -125,7 +151,7 @@ def sustain(name, model):
     # So the keys and CC64 go down first, on sample 0, and the first stroke follows on the same
     # sample, which is the tie rule (host gestures before strum strokes).
     stroke_times = [k * EVERY_SAMPLES for k in range(0, DURATION_SAMPLES // EVERY_SAMPLES)]
-    lines = [header(name, model, len(stroke_times), DURATION_SAMPLES)]
+    lines = [header(name, model, DURATION_SAMPLES, SUSTAIN_CADENCE, SUSTAIN_AFTER)]
     lines += [dict(t=0, **note_on(key)) for key in keys]
     lines.append({"t": 0, "event": "cc", "channel": 0, "cc": 64, "value": 127})
     lines += [{"t": t, "event": "strum", "stroke": "down"} for t in stroke_times]
@@ -136,10 +162,11 @@ def sustain(name, model):
 
 def single_strum(model):
     """One downstroke on the open courses with the pedal held, then ten seconds of ring.
-    This is the headroom fixture: validation.md wants a velocity-1 full strum below -1 dBFS."""
+    This is the headroom fixture: validation.md wants a velocity-1 full strum below -1 dBFS.
+    The list has no releases."""
     name = f"{model}-single-strum"
     keys = primary_keys(model)
-    lines = [header(name, model, 1, TAIL_S * RATE_HZ)]
+    lines = [header(name, model, TAIL_S * RATE_HZ, SINGLE_CADENCE, SINGLE_AFTER)]
     lines += [dict(t=0, **note_on(key)) for key in keys]
     lines.append({"t": 0, "event": "cc", "channel": 0, "cc": 64, "value": 127})
     lines.append({"t": 0, "event": "strum", "stroke": "down"})
@@ -155,13 +182,12 @@ def emajor():
     keys = [40, 47, 52, 56, 59, 64]                 # E major, frets 0 2 2 1 0 0
     per_string = 20 * RATE_HZ // 1000               # 960 samples
     restrum, damp = 72_000, 144_000
-    lines = [header(name, model, 0, 4 * RATE_HZ)]
+    lines = [header(name, model, 4 * RATE_HZ, EMAJOR_CADENCE, EMAJOR_AFTER)]
     lines[0]["controls_initial"] = dict(CONTROLS, strum_mode=0.0, strum_ms=0.0, piezo_mix=0.5)
-    lines[0]["stroke"] = "down then up"
-    lines[0]["stroke_course_offsets_samples"] = None
-    lines[0]["excitations_per_stroke"] = 6
-    lines[0]["description"] = ("direct mode: downstroke 20 ms per string from sample 0, upstroke from sample 72000 "
-                               "in reverse order, CC120 at 144000; velocity 0.7")
+    lines[0]["description"] = (
+        "direct mode: downstroke 20 ms per string from sample 0, upstroke from sample 72000 in "
+        "reverse order, CC120 at 144000; velocity 0.7"
+    )
     lines += [dict(t=i * per_string, **dict(note_on(k), velocity=0.7)) for i, k in enumerate(keys)]
     lines += [dict(t=restrum + i * per_string, **dict(note_on(k), velocity=0.7, stroke="up"))
               for i, k in enumerate(reversed(keys))]

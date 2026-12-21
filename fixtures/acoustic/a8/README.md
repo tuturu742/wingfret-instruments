@@ -32,21 +32,25 @@ is playable. The two forms of a list are always written together.
   include it. An anonymous MIDI release is `NoteTarget::Oldest { channel, key }`.
 - `cargo test -p wingfret-acoustic-def` checks every list against the contract: each event
   valid, event classes, stroke spacing, keys and pedal ahead of the first stroke, the sixteen
-  control keys in the header, and as many JSON lines as constants.
+  control keys in the header, what each header says about the end of the window and the stroke
+  cadence, and as many JSON lines as constants.
 
 ## Header
 
 The header of each list states everything the render depends on:
 
 - `rate_hz`, `block_frames`, `duration_samples` and `seed`. The measurement window is
-  `[0, duration_samples)`. The releases sit at `duration_samples`, the first sample after the
-  window: render that block unmeasured, or reset, before the engine is reused.
+  `[0, duration_samples)`. `after_measure` then says what that list does at the end, because
+  it differs: the sustain lists release at `duration_samples`, the first sample after the
+  window, so render that block unmeasured or reset; the single-strum lists have no releases
+  and ring past the window; the fretted performance is damped by CC120 inside it.
 - `controls_initial`: all sixteen controls by the key `Control::spec` gives them.
 - `timing_mode`: natural or tight, prepared state rather than a control.
 - `courses_open_midi`, one list per course in downstroke order, and `primary_member`.
-- The stroke schedule: `stroke_every_samples`, the course onsets inside one stroke
-  (`stroke_course_offsets_samples`, the even spread rounded to the nearest sample), and
-  `pair_samples`.
+- The stroke schedule, as far as the list has one: the course onsets inside a stroke
+  (`stroke_course_offsets_samples`, the even spread rounded to the nearest sample) and
+  `pair_samples`; `stroke_every_samples` and the stroke count for the sustain lists only; the
+  two stroke starts and the per-string spacing for the fretted performance.
 - `retake_fade_ms`, `humanisation` and `velocity_curve`, recorded so that lists stay
   comparable.
 

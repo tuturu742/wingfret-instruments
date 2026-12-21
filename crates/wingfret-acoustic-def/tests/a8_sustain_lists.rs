@@ -121,12 +121,15 @@ fn fretted_performance_is_valid_and_in_direct_order() {
     jsonl_matches("steel6-emajor-07", STEEL6_EMAJOR_JSONL, list);
 }
 
+fn header_of(text: &str) -> &str {
+    text.lines().next().unwrap()
+}
+
 #[test]
 fn headers_carry_every_control_by_its_key() {
     // The generator names the controls as `Control::spec` does. Check the sixteen keys it
     // writes against the contract, by way of the JSON header of one list.
-    let text = STEEL6_SUSTAIN_JSONL;
-    let header = text.lines().next().unwrap();
+    let header = header_of(STEEL6_SUSTAIN_JSONL);
     for control in Control::ALL {
         assert!(
             header.contains(&format!("\"{}\": ", control.spec().key)),
@@ -135,4 +138,27 @@ fn headers_carry_every_control_by_its_key() {
         );
     }
     assert_eq!(Control::ALL.len(), 16);
+}
+
+#[test]
+fn headers_say_what_each_list_does_after_the_window() {
+    // A measurement runner reads the tail and the stroke repetition from the header, so each
+    // list states its own. Only the sustain lists release at the end of the window and repeat.
+    for text in [STEEL6_SUSTAIN_JSONL, STEEL12_SUSTAIN_JSONL] {
+        let h = header_of(text);
+        assert!(h.contains("\"stroke_every_samples\": 12000"), "{h}");
+        assert!(h.contains("\"strokes\": 240"), "{h}");
+        assert!(h.contains("releases at duration_samples"), "{h}");
+    }
+    for text in [STEEL6_SINGLE_JSONL, STEEL12_SINGLE_JSONL] {
+        let h = header_of(text);
+        assert!(!h.contains("stroke_every_samples"), "{h}");
+        assert!(h.contains("\"strokes\": 1,"), "{h}");
+        assert!(h.contains("no releases"), "{h}");
+    }
+    let h = header_of(STEEL6_EMAJOR_JSONL);
+    assert!(!h.contains("stroke_every_samples"), "{h}");
+    assert!(h.contains("\"at_samples\": 72000"), "{h}");
+    assert!(h.contains("CC120 at 144000"), "{h}");
+    assert!(h.contains("no releases"), "{h}");
 }
