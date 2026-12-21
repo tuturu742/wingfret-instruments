@@ -82,3 +82,9 @@ checked against `Control::ALL`.
   steal, short notes, ledger saturation and block splits.
 * Use a shared stop for slides and hammer-ons. Bend both via tension. Touch harmonics
   at the same vibrating-length fraction. Keep separate losses and attack strengths.
+
+## Fixtures
+
+`fixtures/acoustic/a8/` holds the Acoustic event lists for the cost and decay
+measurements, each as JSON lines and as constants of `Timed<AcousticEvent>`.
+The test `tests/a8_sustain_lists.rs` checks them against this crate.
