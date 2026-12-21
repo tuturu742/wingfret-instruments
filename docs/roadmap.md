@@ -287,6 +287,10 @@ could report success while leaving the default instrument selected.
 
 ## Acoustic development
 
+Acoustic plucks now account for filter delays when placing the pick. Rigid-bridge
+tests check harmonic suppression at three positions on open and fretted strings.
+Check the mapping again when changing the contact model.
+
 The `wingfret-acoustic-def` crate defines the headless rendering interfaces, event
 timing, controls and validation for the separate acoustic instruments. Course
 stops must fall within absolute frets 0–36. The plugin and sound model are pending.
