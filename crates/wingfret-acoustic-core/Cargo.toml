@@ -1,0 +1,17 @@
+[package]
+name = "wingfret-acoustic-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+wingfret-acoustic-def = { path = "../wingfret-acoustic-def" }
+# D13 temporary read-only reuse of `delay` and `filters` until A0d extracts leaf crates.
+wingfret-core.workspace = true
+
+[lints]
+workspace = true

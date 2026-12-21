@@ -2832,6 +2832,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wingfret-acoustic-core"
+version = "0.1.0"
+dependencies = [
+ "wingfret-acoustic-def",
+ "wingfret-core",
+]
+
+[[package]]
 name = "wingfret-acoustic-def"
 version = "0.1.0"
 
