@@ -8,7 +8,7 @@
 # Wingfret Instruments
 
 A collection of physically modelled musical instruments. The current preview includes nine
-electric guitars and basses in two plugins. Every string is simulated.
+electric guitars and basses in two plugins. Every string is simulated without sample playback.
 
 | Catalogue | Status | Start here |
 |---|---|---|
@@ -44,7 +44,8 @@ TONE3000 captures).
 | `crates/wingfret-plugin` | Plugin shell (nice-plug, CLAP + VST3) and GUI |
 | `crates/wingfret-cli` | `wingfret` command: offline renders and analysis |
 | `instruments/` | Instrument files |
-| `docs/` | Architecture and plan |
+| `docs/` | Electric architecture, implementation history and roadmap |
+| `docs/platform/` and `docs/families/` | Collection design, task register and family briefs |
 
 ## Build
 

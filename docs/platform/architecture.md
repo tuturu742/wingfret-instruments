@@ -21,10 +21,9 @@ F-plugin -> framework + editor helpers
 offline tools -> F-perform + F-definition + measurement libraries
 ```
 
-* Start with modules where practical. Create `wingfret-acoustic-plugin` for the new
-  binary. Keep its siblings under `crates/*` in the same workspace. Only adapters import
-  nice-plug. Keep framework-dependent UI bindings there and share colours, geometry and
-  control descriptions as plain data.
+* Electric keeps its package names. New families use `wingfret-<family>-{def,core,perform,plugin}`.
+  Acoustic starts with all four. Earlier studies can use modules in a standalone study crate.
+  Keep framework bindings in adapters. Share plain geometry and control descriptions.
 * Keep model units, tuning, fingering and parameter interpretation in each family.
   A drum kit has neither frets nor a reason to inherit the electric `Kind` enum.
   Keep acoustic definitions separate from existing serialized `InstrumentDef` values.
@@ -34,46 +33,89 @@ offline tools -> F-perform + F-definition + measurement libraries
 * Keep fitting, file decoding, plots and reference analysis in offline tools. Render the
   same performance path as the plugin. Build each family alone and in the full workspace.
 
-## Audio contract for review
+## Transitional dependencies
+
+A0b places `AcousticDef`, `CourseDef`, `BridgePortOutput`, `AcousticEvent` and
+control keys in the acoustic definition crate. No DSP or framework dependencies there.
+A1–A7 keep electric instrument, core, perform and plugin sources read-only. Verify
+with `git diff --exit-code origin/main -- crates/wingfret-{instrument,core,perform,plugin}`
+in Bash on an up-to-date branch.
+
+For the steel slice, acoustic-core may depend on electric `wingfret-core` for its
+public `delay` and `filters` modules. This temporarily pulls in `wingfret-instrument`.
+Keep electric types private to conversion code. Do not fork the modules or feed acoustic
+data through electric loader limits. Build the new bridge in acoustic-core. A0d moves
+proven primitives and plain config types into `wingfret-dsp-*` leaves after A0a and
+the steel scan. Require both consumers' tests, F00 regressions and a final
+`cargo tree -p wingfret-acoustic-core` free of electric definitions.
+
+A0a first isolates offline `wingfret-cli/src/analysis.rs` in `wingfret-measure`
+with only rustfft as a direct external dependency. Re-export as `wingfret_cli::analysis`.
+Rerun unchanged CLI tests and compare known synthetic pitch, T60 and level fixtures.
+A0b can test event order without this dependency. Use the same estimators for A3 and A8.
+
+## A0b headless harness
 
 ```text
-host events -> sample offset ordering -> family gestures -> excitation
-    -> resonator and feedback -> transducers -> mix and optional buses -> host
-editor -> validated state prepared off thread -> block boundary activation
-audio -> bounded display snapshots -> editor
+host events -> ordered spans -> gestures -> excitation -> coupled body -> transducers -> buses
+prepared state -> block boundary activation -> old engine returned to worker
 ```
 
-Illustrative Rust boundary for a headless slice. Each family supplies concrete types.
+Illustrative test interface. Production adapters can use concrete types directly.
 
 ```rust
 struct Timed<E> { offset_samples: u32, event: E }
-trait Engine {
+struct Transport { playing: bool, pos_beats: Option<f64>, tempo_bpm: Option<f64>, jump: bool }
+enum Main<'a> { Mono(&'a mut [f32]), Stereo(&'a mut [f32], &'a mut [f32]) }
+struct OutputBuses<'a> {
+    main: Main<'a>,
+    mic: Option<(&'a mut [f32], &'a mut [f32])>,
+    piezo: Option<&'a mut [f32]>,
+}
+trait RenderHarness: Sized {
     type Capacity;
     type Event;
+    type Controls;
     type Error;
-    fn prepare(rate_hz: f64, limits: Self::Capacity) -> Result<Self, Self::Error>
-        where Self: Sized;
-    fn render(&mut self, events: &[Timed<Self::Event>], out: &mut [&mut [f32]]);
+    fn prepare(rate_hz: f32, limits: Self::Capacity) -> Result<Self, Self::Error>;
+    fn render(&mut self, transport: Transport, controls: &Self::Controls,
+              events: &[Timed<Self::Event>], out: OutputBuses<'_>);
+    fn latency_samples(&self) -> u32;
+    fn is_silent(&self) -> bool;
     fn reset(&mut self);
 }
 ```
 
-The caller provides equal-length channels in declared bus order and stable, ordered
-events in the half-open block interval. Split oversized blocks and rebase offsets,
-preserve same-offset host order, and carry boundary events into the next span.
-Handle zero frames without advancing time. Stream events in bounded chunks. Reserve
-release capacity and force a bounded all-notes-off on unrecoverable overflow.
-Reject malformed routes before indexing. Reset clears histories, pedals and held notes.
+* Validate routes and equal buffer lengths before dispatch. Missing stems keep their
+  identity. Report algorithmic latency before first render, align parallel paths and
+  report a live tail while any delayed event, voice or filter remains audible.
+* Controls include the initial snapshot and timestamped ramp segments independent
+  of note storage. Smooth per sample. Stream ordered events in bounded chunks.
+  For N frames use [0,N). Split oversized blocks and rebase offsets without sorting
+  ties. Queue an event at N for offset zero before the next block's events. Reject
+  offsets beyond N. On zero frames apply parameter flushes, queue notes in order and
+  advance no timers. On seek clear pending notes, histories and pedals and reseed
+  from stored seed and song position. Derive variation from the note index since reset.
+* Start with 1,024 events per queue, at most 768 controllers and 896 total
+  non-releases. Coalesce or drop excess controls. Count rejected newest attacks
+  and account for their matching releases. Use reserved release
+  storage without changing playback order. Only exhaustion of release storage
+  triggers bounded all-notes-off and queue clearing. Never panic on a CC flood.
+* In free voice pools steal quietest released then oldest active, with stable ties
+  and a bounded fade. Fretted families retake playable courses through the solver.
+* Prepare all buffers, scratch, events, delay lines and modes off thread including on
+  rate changes. Reject oversize definitions before activation. Follow the
+  [Handover and Builder pattern](../../crates/wingfret-plugin/src/swap.rs) for
+  block-boundary exchange and worker retirement. Extract shared code only under
+  A0d gates. Coalesce requests by generation and budget overlap or fade through
+  silence. No allocation, final heap drops, locking, logging, I/O or system calls
+  in processing.
 
-Prepare sizes delay lines for minimum pitch and maximum rate, allocates voices, modes,
-scratch space, event storage, oversampling and optional buses. Reject excessive definitions
-before activation. At capacity steal the quietest released voice first, then oldest active
-with a short bounded fade and deterministic ties. Protect paired voices together.
-No allocation, final heap drops, locks, logging, system calls or I/O on the callback.
-Publish a prepared slot index at a block boundary, acknowledge retirement to a worker,
-and coalesce edits if both slots are busy. Budget overlap or fade through silence.
-Smooth continuous automation. Report fixed algorithmic latency to the host before
-processing and align parallel paths. Preserve physical arrival delays as musical time.
+Test 0, 1, maximum and maximum + 17 frames with tied and boundary events, missing
+auxes, a 10 kHz control stream, 2,000 CCs over a held chord and four times capacity
+attacks followed by releases. Check counters, no stuck notes and no global reset.
+Separately exhaust release storage and verify silence. Rapidly request 1,000 model
+changes under allocation assertions and verify the last request wins.
 
 ## Compatibility and migration
 
@@ -82,20 +124,30 @@ processing and align parallel paths. Preserve physical arrival delays as musical
 | Wingfret Guitars | `io.github.wingfret.guitars` | `WingfretGuitars1` |
 | Wingfret Bass | `io.github.wingfret.bass` | `WingfretBass0001` |
 
-1. Snapshot both formats, parameter IDs, ranges, defaults, bus order, factory discovery,
-   preset locations and projects with automation and embedded definitions. Keep the
-   `Wingfret Guitars` bundle filename for both classes. Preserve all existing file paths.
-   The workspace repository URL changes the plugin website metadata on rebuild.
-2. Build Acoustic alongside F00. Register each new bundle's filename, vendor, CLAP ID,
-   16-byte VST3 ID, state version and preset namespace centrally before distribution.
-   Test uniqueness in CI across all bundles. Add per-package bundler entries, build,
-   validator and install matrices. Installing or removing one must leave siblings intact.
-3. For new products store family ID, schema version, model ID, embedded validated
-   definition, parameter values by persistent key and deterministic variation seed.
-   Migrate older versions in explicit steps off thread. Supply defaults for missing
-   optional fields. Clamp bounded values, reject nonfinite/oversized data, unknown
-   required versions and foreign families atomically, retaining the current sound.
-   Retire parameter IDs permanently. Keep display names independent of storage keys.
-4. Extract one shared component per follow-up with both consumers and an F00 regression
-   report. Revert that extraction if recall or metrics regress. Do not rewrite old
-   projects or require a new bundle to open them.
+**A0a** pins literal layout order for both classes. Stereo Main with 13 mono auxes
+(`String 1` through `String 12` then `Piezo`), stereo alone, mono alone. Assert 13
+independently of MAX_STRINGS. Snapshot parameter IDs, ranges, defaults, factory paths,
+discovery and automated sessions with embedded definitions. Keep the `Wingfret Guitars`
+bundle name. Exclude the changed repository URL from identity checks. The private
+website requires access until a public homepage is chosen.
+
+**A0c** builds a data-only registry of bundle name, package, vendor, CLAP ID,
+16-byte VST3 ID, schema version and preset namespace. Test uniqueness per class and
+per bundle, disjoint preset paths and bundler coverage without linking plugin export
+symbols together. Check F00 against its own exports in isolation. New adapters and
+preset writers import registry constants. Switch F00 only in a gated follow-up.
+
+**A7** builds, validates, exports presets and archives each package separately. Run
+`scripts/check-glibc.sh 2.35` per bundle. Stage copies under temporary user roots,
+verify scan and recall together, then remove only files on the selected bundle's
+manifest and compare sibling checksums. No system installer required. Test Windows
+VST3 preset class ID field byte order against native exports and Linux fixtures before
+claiming cross-platform recall.
+
+**New state** keeps parameter values solely in framework parameter IDs. A versioned
+persisted blob owns family, model key, embedded definition, mappings and seed.
+The embedded definition wins over updated factory data. Migrate known versions off
+thread with explicit defaults. Clamp bounded controls. Reject malformed, oversized,
+nonfinite or foreign data atomically. Preserve an unknown future blob byte-for-byte
+on save until an explicit instrument edit replaces it. Test schema 99 round-trip.
+Never reuse retired IDs. Roll back failed extractions without rewriting projects.

@@ -13,9 +13,16 @@ and modal filters only after profiling overlapping tails.
 Offer a General MIDI compatible map, velocity, CC4 pedal travel, foot chick and splash,
 edge and bell zones and pressure choke. Optional limb scheduling prevents impossible
 overlaps while direct pad mode preserves timing. Draw overhead wing arcs around playable
-zones. Offer Dry Studio and Open Room mixes with close, overhead and room stems.
+zones. Offer Dry Studio and Wide Kit mixes with close and overhead stems.
+Reuse the string-independent A2 delay and direction stage. Leave room effects to the host.
 
 ## Feasibility and delivery
+
+P1 uses state-preserving resonators for moving hats and energy-bounded unilateral
+wire contact. Compare against oversampled reference hits. Check alias energy above
+12 kHz in a 16 hit/s roll at 44.1 kHz. Sweep CC4 open, closed and open over 30 ms
+on a ringing full-strength hit and check finite decay and clicks. P2 compares linear
+and cubic-coupled plate spectra at three velocities.
 
 P1 sweeps pedal travel during rolls and compares wire-on and wire-off decay and chick
 timing to permitted isolated hits. Test 32 ringing hits and repeated chokes without

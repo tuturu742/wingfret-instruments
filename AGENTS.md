@@ -12,8 +12,8 @@ worktrees for concurrent work. Keep owner-specific Spinus learning, exports and 
    system calls. All buffers are sized in `prepare()` from `Capacity`.
 2. **Crate direction.** `plugin -> perform -> core`, `perform -> instrument`, `core -> instrument`.
    `core` never depends on `perform`. Only plugin adapters may depend on the plugin framework.
-   Today the sole adapter is `wingfret-plugin`. Keep shared DSP independent of family definitions.
-3. **Units.** For strings, positions in metres from the bridge; vibrating length is set only by the stop (fretting);
+   Today the sole adapter is `wingfret-plugin`. Extracted DSP leaf crates must be independent of family definitions.
+3. **Units.** Each family specifies its physical units in its brief. For strings, positions in metres from the bridge; vibrating length is set only by the stop (fretting);
    bends/vibrato/whammy change tension (wave speed). Harmonic nodes are fractions of vibrating length.
    Name variables with their unit when it is not obvious (`_m`, `_hz`, `_ms`, `_samples`).
 4. **Never unstable.** Every loop filter must be passive; values from files are clamped on load.

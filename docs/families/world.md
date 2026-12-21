@@ -1,4 +1,6 @@
-# F13 · Wingfret World Strings
+# F13 · Regional string studies (internal research label)
+
+Choose release names per instrument with players.
 
 Develop individual instruments with players. Start with oud slides and sitar
 sympathetic response as separate studies. Consider shamisen, qanun, gusli and dulcimer.

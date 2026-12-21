@@ -16,6 +16,7 @@ Offer Soft Tine, Reed Bark and Muted Clav with dry and stereo processed outputs.
 
 ## Feasibility and delivery
 
+P3 evaluates the electric pickup, amp and cabinet interfaces under the A0d extraction rules.
 P3 compares three strike velocities at low, middle and high notes against measured
 attack spectra. Require repeatable velocity-dependent brightness and a stable fundamental.
 Stress 32 held voices and fast pedal changes. Compare oversampling with a bounded pickup

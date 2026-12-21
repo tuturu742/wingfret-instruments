@@ -17,7 +17,7 @@ A family can run its experiment before another ships. Names are working titles.
 | [F00 · Electric guitars and bass](../families/electric.md) | Preserve both plugins | Existing string engine | Recall and sustain baselines |
 | [F01 · Acoustic](../families/acoustic.md) | Steel and nylon, twelve-string, uke | Electric string primitives | Passive body and paired courses |
 | [F02 · Drums](../families/drums.md) | Acoustic kit | Independent impact study | Snare, continuous hat and plate cost |
-| [F03 · Electric Keys](../families/keys.md) | Tine, reed and clavinet | Impact envelope | Velocity-dependent pickup spectrum |
+| [F03 · Electric Keys](../families/keys.md) | Tine, reed and clavinet | Pickup and impact response | Velocity-dependent pickup spectrum |
 | [F04 · Bellows](../families/bellows.md) | Accordion and bayan | Independent pressure study | Reversal under chord load |
 | [F05 · Mallets](../families/mallets.md) | Tuned percussion | Keys impact, Drums modes | Bar and resonator decay |
 | [F06 · Folk](../families/folk.md) | Fretted folk strings | Acoustic courses | Membrane coupling |
@@ -27,7 +27,7 @@ A family can run its experiment before another ships. Names are working titles.
 | [F10 · Brass](../families/brass.md) | Lip-driven horns | Woodwinds bore | Playable partial selection |
 | [F11 · Piano](../families/piano.md) | Grand and upright | Keys hammers, Harps bank | Three-string unison cost |
 | [F12 · Organ](../families/organ.md) | Electric and pipe organs | Keys controls, wind studies | Drawbar headroom and routing |
-| [F13 · World Strings](../families/world.md) | Regional string techniques | Acoustic, Harps and Mallets | Player-validated technique |
+| [F13 · Regional string studies](../families/world.md) | Regional string techniques | Acoustic, Harps and Mallets | Player-validated technique |
 | [F14 · Voices](../families/voices.md) | Vowels and ensembles | Independent tract study | Intelligible sustained vowels |
 
 ## Delivery sequence
@@ -37,7 +37,7 @@ A family can run its experiment before another ships. Names are working titles.
 2. **Prove one new bundle.** Build a headless six-string steel instrument, then the
    playable Linux adapter. Add nylon, courses and reentrant tuning behind tested model
    definitions. Complete the four-model acceptance suite before a family release.
-3. **Test independent engines.** While Acoustic matures, run bounded Drums, Keys and
+3. **Test independent engines.** After the A7b steel scan, run bounded Drums, Keys and
    Bellows experiments. Promote one at a time based on listening evidence, CPU and reviewer
    availability. Share a primitive only after demonstrating a second use.
 4. **Expand from evidence.** Group Mallets, Folk and Harps around proven components.
@@ -57,6 +57,11 @@ A family can run its experiment before another ships. Names are working titles.
 | Portability throughout | Path handling, clocks, editor embedding and host integration confined to adapters or tools | No Linux-only dependencies in DSP, portable state fixtures, explicit feature checks for SIMD and scalar tests |
 | Windows | x86_64 native bundles and user preset discovery | Native CI, fresh install, both formats in compatible hosts, path and scaling checks, cross-load Linux state |
 | macOS | Apple silicon and Intel builds subject to dependency support | Native CI, bundle metadata, signing and distribution review, editor scaling, both formats and cross-load tests |
+
+A0c should trial `cargo check` for definition, core and performance crates on
+`x86_64-pc-windows-gnu` and `aarch64-apple-darwin` in Linux CI before adding
+native hosts. Include a negative test using a Unix-only import. Add a Markdown link
+and family coverage check to that task with a deliberately broken fixture.
 
 Start native ports after the Linux packaging and identity rules survive a second family.
 Treat availability of native test hosts and signing credentials as release dependencies.

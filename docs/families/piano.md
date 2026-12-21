@@ -11,7 +11,7 @@ bank work. Preserve individual dampers and una corda strike offsets.
 
 Velocity, release, CC64 half-pedal, CC66 sostenuto and CC67 soft pedal feed the
 action. Show a wing-shaped soundboard and damper state. Chamber Grand and Felt Evening
-offer stereo close and room perspectives plus mechanical noise trim.
+offer stereo close perspectives with room effects left to the host plus mechanical noise trim.
 
 ## Feasibility and delivery
 

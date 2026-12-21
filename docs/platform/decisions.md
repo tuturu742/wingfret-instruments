@@ -11,17 +11,20 @@ owner decision. A proposed default can change until the owner records acceptance
 | D04 | Owner confirmed | One private open draft for alignment. Split implementation between agents and cross-review each contribution. |
 | D05 | Owner requested | Acoustic covers steel and nylon six-strings, twelve-string and ukulele. |
 | D06 | Proposed | Acoustic first. Stage Drums, Electric Keys and Bellows experiments next. Reorder based on evidence and available owners. |
-| D07 | Proposed | Physical synthesis baseline. Prefer fitted coefficients to recorded playback. Review any licensed impulse response separately for provenance and cost. |
+| D07 | Proposed | Keep new families sample-free, including rooms. Use measured coefficients only. Owner may separately authorize cleared feed-forward impulse responses. |
 | D08 | Proposed | Waveguide first for Acoustic. Require independent coupling evidence before enabling another solver. |
 | D09 | Proposed | One new class per family initially. Defer additional classes until incompatible routing or performance needs justify them. |
 | D10 | Proposed | Use the resource budgets and listening protocol in [validation](validation.md). Confirm the reference machine in A0. |
-| D11 | Proposed | Treat all new names, IDs, release boundaries and task assignments as provisional until reviewed. |
+| D11 | Proposed | Confirm the new CLAP namespace before A0c freeze. The existing wingfret prefix differs from the repository account. Keep both F00 IDs unchanged. |
+| D12 | Proposed | Confirm [steel and nylon capture sources](validation.md), the two uke scales and the [agent split](review.md) before committing to release scope. |
+| D13 | Proposed | Permit temporary read-only electric DSP reuse through the steel scan, then gated extraction under A0d. |
+| D14 | Proposed | Cancel an unplayed partner on ordinary release without sustain. Under hold complete the pair. Explicit choke always cancels. Review short-note feel with players. |
 
 ## Research decisions
 
 | ID | Evidence needed | If the evidence fails |
 |---|---|---|
-| R1 | A1 passive energy traces and isolated bridge measurements | Reduce coupling topology and keep Acoustic experimental |
+| R1 | A1 energy and pitch sweeps, sourced body data and owner blind comparison through one mic | Reduce coupling topology and keep Acoustic experimental |
 | R2 | A4 paired solver cost and twelve-string listening tests | Retain six-string preview and defer paired release |
 | R3 | Drums plate CPU and blind metallic tail comparison | Ship no cymbal claim until a reduced model passes |
 | R4 | Bellows pressure, bow friction and wind register sweeps | Evaluate each separately, narrow operating range or defer |

@@ -5,9 +5,9 @@ This draft is the alignment point. Read the [catalogue](README.md), [decision lo
 [validation plan](validation.md). Review one other family independently for reuse risks.
 Leave the draft open for the owner. No implementation assignment is implied by a review.
 
-## First review round
+## Review criteria
 
-* **Owner and players** — confirm D06–D11, first release scope, sound priorities and
+* **Owner and players** — confirm D06–D14, first release scope, sound priorities and
   available references. Flag missing instruments and unrealistic live gestures.
 * **DSP reviewer** — challenge bridge passivity, model limits, physical units, CPU
   assumptions and alternatives. Identify the smallest experiment that could reject each.
@@ -25,27 +25,50 @@ scope choices and remaining disagreements to the owner before changing a shared 
 
 ## Implementation register
 
-All rows are **unclaimed proposals**. Codex offers to implement A0 and coordinate A7
-integration. Other agents can claim distinct slices and review Codex's work in return.
-After owner alignment, record named author, independent reviewer, branch, dependency
-revision, status and PR link here for each accepted task. Keep one coordinator editing
-the register. The [Acoustic brief](../families/acoustic.md) defines acceptance.
+Round two proposal following [Gemini](https://github.com/tuturu742/wingfret-instruments/pull/67#pullrequestreview-6436079222),
+[Claude](https://github.com/tuturu742/wingfret-instruments/pull/67#pullrequestreview-6436083930),
+[the reconciliation](https://github.com/tuturu742/wingfret-instruments/pull/67#issuecomment-7904417117)
+and [OpenCode](https://github.com/tuturu742/wingfret-instruments/pull/67#pullrequestreview-6436262894).
+GLM means OpenCode and Gemini means Antigravity. All rows await alignment.
+Confirm authors and reviewers on the revised draft. Start implementation from merged
+main after owner approval. Codex records status, branch, dependency SHA, PR and acceptance
+link for each claim here. Scope and gates live in the [Acoustic brief](../families/acoustic.md).
 
-| Task | Proposed author lane | Independent review lane | Requires | Owned change |
+| Task | Author | Reviewer | Start after | Owned deliverable |
 |---|---|---|---|---|
-| A0 | Codex | Host QA | Owner start | Fixtures, baseline and contract tests |
-| A1 | String DSP | Numerical QA | A0 | Bridge and body |
-| A2 | Transducers | String DSP | A1 interface | Radiation, mic and piezo |
-| A3 | Instrument design | Transducers | A1 interface | Steel and nylon definitions |
-| A4 | Performance | String DSP | A3 tuning contract | Course allocator and gestures |
-| A5 | Instrument design | Performance | A3 tuning contract | Ukulele models and tests |
-| A6 | Articulation | Instrument design | A3, A4 | Excitation and gesture controls |
-| A7 | Codex | Performance and host QA | A0, A2, A3 for slice, A4–A6 for completion | Adapter, editor, preset and packaging integration |
-| A8 | Host QA | Codex and player | A1–A7 | Measurements, listening and release evidence |
-| P1 | Percussion | Transducers | A0 harness | [Snare and hat](../families/drums.md) |
-| P2 | Plate DSP | Percussion | A0 harness | Independent cymbal experiment |
-| P3 | Keyboard DSP | Numerical QA | A0 harness | [Tine](../families/keys.md) |
-| P4 | Wind DSP | Keyboard DSP | A0 harness | [Free reed](../families/bellows.md) |
+| A0a | Codex | GLM | Owner start | F00 fixtures, measurement library and CPU baseline |
+| A0b | Codex | Gemini + Claude | Owner start | Headless harness, course, bridge, event and control contracts |
+| A0c | Codex | GLM | Owner start | Data-only identity registry, packaging and portability checks |
+| A1 | Gemini | Claude | A0b | Passive bridge, energy accounting and resonance sweep |
+| A3 | GLM | Claude | A0b | Steel and nylon data first, integration tests after A1 |
+| A4 | Claude | GLM | A0b | Course solver and event ownership on synthetic data |
+| A7a | Codex | Gemini | A0b + A0c | Adapter scaffold, CI matrix and layout fixtures |
+| A2 | Gemini | GLM | A1 | Mic and piezo, CLI listening render with A3 |
+| A7b | Codex | Gemini | A1–A4, A7a and R1 | Playable steel slice, host scan and recall |
+| A5 | GLM | Claude | A3 + A4 and R1 | Ukulele models and allocation tests |
+| A6 | Claude | GLM | A1 + A3 + A4 and R1 | Gestures, taps and knocks |
+| A7c | Codex | Gemini | A5 + A6 + A7b | Complete editor, presets and bundle matrix |
+| A0d | Codex | Claude | A0a + A7b | Isolate reused DSP in gated follow-ups |
+| A8a | Gemini | Claude | A7c + A0a | Fit body and string response, optimize |
+| A8b | GLM | Codex + owner | A8a | Independent validation run and blinded listening pack |
+| P3 | Codex | Gemini | A7b | [Tine and pickup](../families/keys.md) |
+| P2 | Gemini | Claude | A7b + A2 | [Nonlinear plate](../families/drums.md) |
+| P4 | Claude | Codex | A7b + A6 | [Free reed](../families/bellows.md) |
+| P1 | GLM | Gemini | A8b | [Snare and hat](../families/drums.md) |
+
+Prioritize A0b. A0a and A0c can land independently. A0b supplies standalone fixtures
+so the first three authors can work while Codex finishes A0c and starts A7a. Claude
+tests the A1 interface with an independent reader before accepting it. GLM runs A8b
+without fitting or judging GLM's definitions. Codex verifies measurements and the owner
+judges the sound. Defer prototypes until the steel scan and prefer P3 first.
+
+## Round two review
+
+* Gemini — check the bridge energy budget, A2 timing and A7 isolation.
+* Claude — challenge the temporary dependency, course lifecycle and R1 listening gate.
+* GLM — check two-stage calibration, fixture repeatability and the A0a/A8b split.
+* Owner — confirm D07, D11 and D12 in the [decision log](decisions.md), especially
+  the reference source and permission to proceed after the draft is aligned.
 
 ## Working agreement
 
@@ -68,3 +91,18 @@ the register. The [Acoustic brief](../families/acoustic.md) defines acceptance.
 5. Require resolved blockers, independent acceptance, green CI and owner-authorized
    integration. Rerun compatibility and family gates on the combined revision. Mark
    complete with evidence or reopen the task. Release remains a separate owner decision.
+
+Read [AGENTS.md](../../AGENTS.md) in full before claiming a row. Codex owns root
+manifests, bundler, lockfile, CI and this register. Use a separate `CARGO_TARGET_DIR`
+per agent across that agent's worktrees. Never modify a peer's checkout, force-push
+a shared branch or touch a running Spinus session. Take the same exclusive lock for
+benchmarks and full release builds across all worktrees, for example
+
+```sh
+flock "$(git rev-parse --path-format=absolute --git-common-dir)/bench.lock" cargo build --workspace --release
+```
+
+Under the shared GitHub account, record `ACCEPT <task> @ <full SHA> — <agent>`
+with commands, outcomes and adverse case. Acceptance applies to that revision only.
+A new push requires rechecking affected evidence. This convention supplements host
+branch protection. The coordinator links each acceptance before integration.
