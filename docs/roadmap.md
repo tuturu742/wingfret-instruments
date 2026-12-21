@@ -285,6 +285,15 @@ could report success while leaving the default instrument selected.
 3. Builds are Linux x86_64 only; Windows and macOS are not started.
 4. An acoustic guitar is planned as a separate plugin, not part of this one.
 
+## Acoustic development
+
+The `wingfret-acoustic-def` crate defines the headless rendering interfaces, event
+timing, controls and validation for the separate acoustic instruments. Course
+stops must fall within absolute frets 0–36. The plugin and sound model are pending.
+In local six-mode body trials, isolated open G3 exceeded the ±1 cent target on
+both steel models. Test phase correction or reduced coupling near resonance
+and repeat the pitch measurements after fitting string losses.
+
 ## How the comparisons are made
 
 - Render the same notes (six pitches per string set, velocity 0.8, DI, effects off) through the
