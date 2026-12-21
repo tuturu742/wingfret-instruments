@@ -1487,3 +1487,32 @@ fn ramps_are_identical_for_every_block_cut() {
         assert!(reference == run(sizes), "host blocks {sizes:?} changed the result");
     }
 }
+
+/// Codex: a ramp replaced on one of its grid steps, or on its last sample, starts from the
+/// same value for every block size.
+#[test]
+fn codex_ramp_replacement_on_grid_and_at_endpoint() {
+    for at in [32, 64] {
+        let run = |sizes: &[usize]| {
+            let mut e = engine(&steel6(), 1);
+            let changes =
+                [(0, ramp(Control::GainDb, -14., 64)), (at, ramp(Control::GainDb, 0., 32))];
+            run_ramps(&mut e, &changes, at + 16, sizes, Control::GainDb);
+            e.controls().get(Control::GainDb)
+        };
+        assert_eq!(run(&[128]), run(&[1]), "at {at}");
+        assert_eq!(run(&[128]), (-6. - at as f32 / 8.) * 0.5);
+    }
+}
+
+/// Codex: a reset keeps the value a ramp had reached and stops the ramp.
+#[test]
+fn codex_ramp_reset_keeps_current_value() {
+    let mut e = engine(&steel6(), 1);
+    run_ramps(&mut e, &[(0, ramp(Control::GainDb, -14., 64))], 32, &[64], Control::GainDb);
+    assert_eq!(e.controls().get(Control::GainDb), -10.);
+    e.reset();
+    assert_eq!(e.controls().get(Control::GainDb), -10.);
+    run_ramps(&mut e, &[], 64, &[64], Control::GainDb);
+    assert_eq!(e.controls().get(Control::GainDb), -10., "the ramp does not resume");
+}

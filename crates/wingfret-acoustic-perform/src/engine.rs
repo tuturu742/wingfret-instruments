@@ -992,6 +992,10 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
         loop {
             // Automation first, then host gestures, then partners that are due. What the
             // previous block left on its boundary comes before this block's own offset zero.
+            // Running ramps reach this sample before anything replaces them, so a change on a
+            // grid step or on a ramp's last sample starts from the same value however the
+            // host cut its blocks.
+            self.advance_ramps();
             if std::mem::take(&mut carried) {
                 for i in 0..CARRY_CHANGES {
                     if let Some(change) = self.carried_changes[i].take() {
@@ -1010,7 +1014,6 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
                 self.change(change.event);
                 next_change += 1;
             }
-            self.advance_ramps();
             if frames == 0 {
                 // A call with no frames flushes controls and queues its notes: nothing may
                 // sound, and no partner may fire ahead of an event the next call brings for
@@ -1105,12 +1108,8 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
     }
 
     fn reset(&mut self) {
-        // Controls are kept across a reset, so a running ramp ends at its target.
-        for control in Control::ALL {
-            if let Some(ramp) = self.ramps[control as usize].take() {
-                self.controls.set(control, ramp.to);
-            }
-        }
+        // Controls keep the values they have now; unfinished ramps stop where they are.
+        self.ramps.fill(None);
         self.bank.reset();
         self.transducers.reset();
         self.bank.set_reference_hz(self.controls.get(Control::ReferenceHz));
