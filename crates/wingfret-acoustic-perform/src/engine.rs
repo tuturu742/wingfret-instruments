@@ -804,16 +804,20 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
             // dropped; its releases, chokes and controllers still apply, so nothing sticks.
             self.pairs.cancel_all();
             self.cancel_sweep();
-            for slot in &mut self.carried_events {
-                if matches!(
-                    slot,
-                    Some(
+            // What is kept is closed up in order, so events queued after the jump follow it.
+            let mut kept = 0;
+            for i in 0..CARRY_EVENTS {
+                match self.carried_events[i].take() {
+                    None
+                    | Some(
                         AcousticEvent::NoteOn { .. }
-                            | AcousticEvent::Strum { .. }
-                            | AcousticEvent::BodyKnock { .. }
-                    )
-                ) {
-                    *slot = None;
+                        | AcousticEvent::Strum { .. }
+                        | AcousticEvent::BodyKnock { .. },
+                    ) => {}
+                    event => {
+                        self.carried_events[kept] = event;
+                        kept += 1;
+                    }
                 }
             }
         }

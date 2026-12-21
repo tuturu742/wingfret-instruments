@@ -1061,3 +1061,20 @@ fn a_jump_drops_queued_attacks_and_keeps_releases_and_the_new_note() {
     assert!(e.ledger().is_empty());
     assert_eq!(dampings(&e), [(64, 0, 0.5)]);
 }
+
+/// Codex's probe at 6cb83ac, kept under its name: a release kept across a jump stays ahead of
+/// an attack queued after it, so the stale release cannot end the new note.
+#[test]
+fn codex_empty_seek_preserves_fifo() {
+    let mut e = engine(&steel6(), 1);
+    let at_zero = |event| Timed { offset_samples: 0, event };
+    let out = OutputBuses { main: Main::Mono(&mut []), mic: None, piezo: None };
+    let old = [at_zero(on_course(40, 0)), at_zero(off(40))];
+    e.render(Transport::default(), &[], &old, out).unwrap();
+    let out = OutputBuses { main: Main::Mono(&mut []), mic: None, piezo: None };
+    let jump = Transport { jump: true, ..Transport::default() };
+    e.render(jump, &[], &[at_zero(on_course(40, 0))], out).unwrap();
+    play(&mut e, &[], 1, &[1]);
+    assert!(!e.ledger().is_empty(), "old release killed the new attack");
+    assert_eq!(excites(&e), [(0, 0)]);
+}
