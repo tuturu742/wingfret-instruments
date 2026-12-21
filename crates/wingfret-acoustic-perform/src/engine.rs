@@ -5,8 +5,8 @@
 //! control change or a due partner, so output cannot depend on host block sizes.
 //!
 //! Implemented: note on/off, choke, CC64, CC120, CC123, panic, body knock, stepped control
-//! changes, capo, reference pitch, transport jump, reset, triggered strum. Not yet: bend,
-//! pressure, note tuning, gestures beyond the excitation kind, control ramps (a ramp steps to
+//! changes, capo, reference pitch, transport jump, reset, triggered strum, channel bend, note tuning. Not yet:
+//! pressure, gestures beyond the excitation kind, control ramps (a ramp steps to
 //! its target at its start). Those are counted in [`Diagnostics::unsupported`], never silently
 //! dropped. An offset equal to the block length is carried and applied with the next block's
 //! offset zero, ahead of that block's own events; larger offsets are counted as dropped.
@@ -16,11 +16,14 @@ use crate::pairs::{Pairs, Strike};
 use crate::solver::{Board, CourseUse, HAND_REACH_FRETS, Occupancy, Placement, Request, Solver};
 use wingfret_acoustic_def::{
     AcousticDef, AcousticEvent, AcousticExcitation, AcousticExcitationKind, AcousticTermination,
-    AcousticVoiceBank, BodyKnock, BridgePortOutput, Control, ControlChange, Controls, CourseIndex,
-    Gesture, Glide, MAX_COURSES, Note, NoteTarget, OutputBuses, RenderCounters, RenderHarness,
-    Stroke, Timed, Transducers, Transport,
+    AcousticVoiceBank, BodyKnock, BridgePortOutput, CONTROL_GRID_SAMPLES, Control, ControlChange,
+    Controls, CourseIndex, Gesture, Glide, MAX_COURSES, Note, NoteTarget, OutputBuses,
+    RenderCounters, RenderHarness, Stroke, Timed, Transducers, Transport,
 };
 
+/// Largest pitch offset from bend, note tuning and pair detune together, in semitones: a wave
+/// speed ratio of 0.25 to 4.
+pub const MAX_PITCH_OFFSET_ST: f32 = 24.0;
 /// Fade of the outgoing vibration when a sounding member is struck again.
 pub const RETAKE_FADE_MS: f32 = 8.0;
 const CONTACT_MS: f32 = 1.0;
@@ -60,6 +63,8 @@ struct CourseState {
     note: Note,
     struck_at: u64,
     struck: bool,
+    /// Per-note tuning of the note on this course, in semitones. A new attack starts at zero.
+    tuning_st: f32,
     /// A choke may still silence this course: set by a strike, cleared by a full choke, so a
     /// second choke moves on to the next string. `struck` stays for the solver's level reading.
     chokeable: bool,
@@ -85,6 +90,8 @@ pub struct Engine<B, T> {
     pedal: [bool; 16],
     /// Fret under the index finger and when a fretted note last set it.
     hand: Option<(u8, u64)>,
+    /// Channel pitch bend in semitones, as the last bend event on each channel set it.
+    bend_st: [f32; 16],
     /// Courses of the running triggered stroke, in stroke order, and when it is complete
     /// (last course plus the pair spacing). Releases wait for that; see `damp_after_sweep`.
     sweep: [Option<Step>; MAX_COURSES],
@@ -116,6 +123,7 @@ const IDLE: CourseState = CourseState {
     note: BLANK.note,
     struck_at: 0,
     struck: false,
+    tuning_st: 0.0,
     chokeable: false,
     stop_frets: 0,
     velocity: 0.0,
@@ -264,6 +272,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 note,
                 struck_at: self.clock,
                 struck: true,
+                tuning_st: 0.0,
                 chokeable: true,
                 stop_frets,
                 velocity,
@@ -333,11 +342,10 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
         let member = strike.member;
         let open = state.stop_frets == self.first_fret[c];
         let term = if open { AcousticTermination::Open } else { AcousticTermination::HardFret };
-        let partner = self.count[c] == 2 && member == self.members[c][1];
-        let detune = if partner { self.controls.get(Control::PairDetuneCents) } else { 0.0 };
+        let ratio = self.wave_speed_ratio(c, member);
         self.bank.retake(member, RETAKE_FADE_MS);
         self.bank.set_stop(member, f32::from(state.stop_frets), term, Glide::default());
-        self.bank.set_wave_speed_ratio(member, 2f32.powf(detune / 1200.0), Glide::default());
+        self.bank.set_wave_speed_ratio(member, ratio, Glide::default());
         self.bank.set_damping(member, 0.0);
         let kind = match state.gesture {
             Gesture::Pick | Gesture::Harmonic => {
@@ -360,6 +368,68 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 upstroke: state.stroke == Stroke::Up,
             },
         );
+    }
+
+    /// Wave speed ratio of one member: channel bend, the note's own tuning and, on the second
+    /// member of a pair, the pair detune, added in semitones and clamped once to the range the
+    /// bank supports. A clamped result is counted.
+    fn wave_speed_ratio(&mut self, course: usize, member: u8) -> f32 {
+        let state = self.course[course];
+        let partner = self.count[course] == 2 && member == self.members[course][1];
+        let detune_st =
+            if partner { self.controls.get(Control::PairDetuneCents) / 100.0 } else { 0.0 };
+        let channel = usize::from(state.note.channel).min(15);
+        let semitones = self.bend_st[channel] + state.tuning_st + detune_st;
+        if semitones.abs() > MAX_PITCH_OFFSET_ST {
+            bump(&mut self.counters.pitch_clamps);
+        }
+        (semitones.clamp(-MAX_PITCH_OFFSET_ST, MAX_PITCH_OFFSET_ST) / 12.0).exp2()
+    }
+
+    /// Sends the current pitch offset of a sounding course to the bank, gliding over one
+    /// control step so a stream of bend messages does not zip.
+    fn repitch(&mut self, course: usize) {
+        let glide = Glide { samples: CONTROL_GRID_SAMPLES, stepped: false };
+        for slot in 0..usize::from(self.count[course]) {
+            let member = self.members[course][slot];
+            let ratio = self.wave_speed_ratio(course, member);
+            self.bank.set_wave_speed_ratio(member, ratio, glide);
+        }
+    }
+
+    /// Channel bend: a fraction of the bend range as it is now. Every course whose note is on
+    /// the channel follows; notes struck later on the channel start bent.
+    fn bend(&mut self, channel: u8, amount: f32) {
+        let Some(slot) = self.bend_st.get_mut(usize::from(channel)) else { return };
+        *slot = amount * self.controls.get(Control::BendRange);
+        for c in 0..self.solver.courses() {
+            if self.course[c].struck && self.course[c].note.channel == channel {
+                self.repitch(c);
+            }
+        }
+    }
+
+    /// Per-note tuning of the held notes `target` selects: one note for a MIDI target, every
+    /// match for a selector. A note that is no longer held is not retuned.
+    fn tune(&mut self, target: NoteTarget, semitones: f32) {
+        let one = matches!(target, NoteTarget::Oldest { .. });
+        let mut hit = [false; MAX_COURSES];
+        for entry in self.ledger.entries() {
+            let c = usize::from(entry.course.0);
+            if entry.stolen || c >= MAX_COURSES || !target.selects(entry.note) {
+                continue;
+            }
+            hit[c] = true;
+            if one {
+                break;
+            }
+        }
+        for (c, &hit) in hit.iter().enumerate() {
+            if hit {
+                self.course[c].tuning_st = semitones;
+                self.repitch(c);
+            }
+        }
     }
 
     fn pair_samples(&self) -> u32 {
@@ -604,6 +674,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 note: step.note,
                 struck_at: self.clock,
                 struck: true,
+                tuning_st: 0.0,
                 chokeable: true,
                 stop_frets: step.stop_frets,
                 velocity: step.velocity,
@@ -726,11 +797,11 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 }
                 // In direct mode keys sound themselves; a stroke event has nothing to do there.
                 AcousticEvent::Strum { stroke } if self.triggered() => self.strum(stroke),
+                AcousticEvent::Bend { channel, amount } => self.bend(channel, amount),
+                AcousticEvent::NoteTuning { target, semitones } => self.tune(target, semitones),
                 AcousticEvent::Cc { .. }
                 | AcousticEvent::Strum { .. }
-                | AcousticEvent::Bend { .. }
-                | AcousticEvent::Pressure { .. }
-                | AcousticEvent::NoteTuning { .. } => bump(&mut self.diagnostics.unsupported),
+                | AcousticEvent::Pressure { .. } => bump(&mut self.diagnostics.unsupported),
             }
         }
     }
@@ -766,6 +837,7 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
             course: [IDLE; MAX_COURSES],
             pedal: [false; 16],
             hand: None,
+            bend_st: [0.0; 16],
             sweep: [None; MAX_COURSES],
             sweep_end: None,
             damp_after_sweep: [None; MAX_COURSES],
@@ -945,6 +1017,7 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
         self.course = [IDLE; MAX_COURSES];
         self.pedal = [false; 16];
         self.hand = None;
+        self.bend_st = [0.0; 16];
         self.cancel_sweep();
         self.gathered = 0;
         self.carried_events = [None; CARRY_EVENTS];

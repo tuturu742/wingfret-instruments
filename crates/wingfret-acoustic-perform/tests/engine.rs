@@ -1078,3 +1078,178 @@ fn codex_empty_seek_preserves_fifo() {
     assert!(!e.ledger().is_empty(), "old release killed the new attack");
     assert_eq!(excites(&e), [(0, 0)]);
 }
+
+// --- Channel bend and per-note tuning ---
+
+/// `(sample, member, ratio, glide samples)` of every wave speed call.
+fn wave_speeds(e: &Fake) -> Vec<(u64, u8, f32, u32)> {
+    e.bank()
+        .log
+        .iter()
+        .filter_map(|(t, c)| match c {
+            BankCall::WaveSpeed { member, ratio, glide } => {
+                Some((*t, *member, *ratio, glide.samples))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn bend(channel: u8, amount: f32) -> AcousticEvent {
+    AcousticEvent::Bend { channel, amount }
+}
+
+fn ratio(semitones: f32) -> f32 {
+    (semitones / 12.0).exp2()
+}
+
+#[test]
+fn a_bend_moves_the_notes_of_its_channel_and_later_notes_start_bent() {
+    let mut e = engine(&steel6(), 1);
+    let other = Note { channel: 3, key: 45, note_id: None };
+    let on_3 = AcousticEvent::NoteOn {
+        note: other,
+        velocity: 0.8,
+        course: None,
+        stroke: Stroke::Down,
+        gesture: Gesture::Pick,
+    };
+    let events = [
+        (0, on_course(40, 0)),
+        (0, on_3),
+        (100, bend(0, 1.0)),
+        (200, on_course(64, 5)),
+        (300, bend(0, -0.5)),
+    ];
+    play(&mut e, &events, 400, &[64]);
+    assert_eq!(
+        wave_speeds(&e),
+        [
+            (0, 0, 1.0, 0),
+            (0, 1, 1.0, 0),
+            // Full bend at the default range of two semitones: only channel 0's string moves,
+            // gliding over one control step.
+            (100, 0, ratio(2.0), 16),
+            // A note struck while the wheel is up starts bent, with no glide.
+            (200, 5, ratio(2.0), 0),
+            (300, 0, ratio(-1.0), 16),
+            (300, 5, ratio(-1.0), 16),
+        ]
+    );
+    assert_eq!(e.counters(), RenderCounters::default());
+    assert_eq!(e.diagnostics().unsupported, 0);
+}
+
+#[test]
+fn a_new_bend_range_applies_from_the_next_bend_event() {
+    let mut e = engine(&steel6(), 1);
+    let mut buf = [0.0f32; 64];
+    let mut block =
+        |e: &mut Fake, changes: &[Timed<ControlChange>], events: &[Timed<AcousticEvent>]| {
+            let out = OutputBuses { main: Main::Mono(&mut buf), mic: None, piezo: None };
+            e.render(Transport::default(), changes, events, out).unwrap();
+        };
+    let at_0 = |event| Timed { offset_samples: 0, event };
+    block(&mut e, &[], &[at_0(on_course(40, 0)), at_0(bend(0, 1.0))]);
+    let range = Timed {
+        offset_samples: 0,
+        event: ControlChange { control: Control::BendRange, target: 12.0, duration_samples: 0 },
+    };
+    block(&mut e, &[range], &[]);
+    block(&mut e, &[], &[at_0(bend(0, 1.0))]);
+    let ratios: Vec<f32> = wave_speeds(&e).iter().map(|w| w.2).collect();
+    // The strike, the bend that follows it on the same sample, then the bend at the new range.
+    assert_eq!(ratios, [1.0, ratio(2.0), ratio(12.0)], "the range change alone moves nothing");
+}
+
+#[test]
+fn note_tuning_reaches_its_note_adds_to_the_bend_and_is_clamped_and_counted() {
+    let mut e = engine(&steel6(), 1);
+    let tune =
+        |key: u8, semitones| AcousticEvent::NoteTuning { target: note(key).into(), semitones };
+    let events = [
+        (0, on_course(40, 0)),
+        (0, on_course(45, 1)),
+        (10, tune(45, 0.5)),
+        (20, bend(0, 1.0)),
+        (30, tune(45, 30.0)),
+        (40, tune(99, 1.0)), // nothing held on that key
+        // A new attack on the course starts with no tuning of its own.
+        (50, off(45)),
+        (60, on_course(46, 1)),
+    ];
+    play(&mut e, &events, 100, &[64]);
+    assert_eq!(
+        wave_speeds(&e),
+        [
+            (0, 0, 1.0, 0),
+            (0, 1, 1.0, 0),
+            (10, 1, ratio(0.5), 16),
+            (20, 0, ratio(2.0), 16),
+            (20, 1, ratio(2.5), 16),
+            (30, 1, 4.0, 16),
+            (60, 1, ratio(2.0), 0),
+        ]
+    );
+    assert_eq!(e.counters().pitch_clamps, 1);
+}
+
+#[test]
+fn a_selector_tunes_every_match_and_the_pair_detune_is_added_on_the_second_member() {
+    let mut controls = Controls::default();
+    controls.set(Control::PiezoMix, 1.0);
+    controls.set(Control::PairDetuneCents, 6.0);
+    let mut e: Fake = Engine::prepare(&steel12(), 48_000.0, 64, controls, 1).unwrap();
+    let all = NoteTarget::Matching { channel: Some(0), key: None, note_id: None };
+    let events = [
+        (0, on_course(40, 0)),
+        (0, on_course(45, 1)),
+        (200, AcousticEvent::NoteTuning { target: all, semitones: -1.0 }),
+    ];
+    play(&mut e, &events, 300, &[64]);
+    let detuned = ratio(0.06);
+    assert_eq!(
+        wave_speeds(&e),
+        [
+            (0, 0, 1.0, 0),
+            (0, 2, 1.0, 0),
+            (96, 1, detuned, 0),
+            (96, 3, detuned, 0),
+            (200, 0, ratio(-1.0), 16),
+            (200, 1, ratio(-0.94), 16),
+            (200, 2, ratio(-1.0), 16),
+            (200, 3, ratio(-0.94), 16),
+        ]
+    );
+}
+
+#[test]
+fn bends_and_tuning_are_identical_for_every_block_cut() {
+    let mut events = vec![(0, cc(64, 127))];
+    events.extend(E_MAJOR.iter().map(|&k| (0, on(k, Stroke::Down))));
+    for i in 0..200u64 {
+        let amount = ((i as f32) * 0.37).sin();
+        events.push((100 + i * 13, bend(0, amount)));
+        if i % 7 == 0 {
+            let target = note(E_MAJOR[(i % 6) as usize]).into();
+            events.push((
+                100 + i * 13,
+                AcousticEvent::NoteTuning { target, semitones: amount * 3.0 },
+            ));
+        }
+    }
+    events.sort_by_key(|e| e.0);
+    let run = |sizes: &[usize]| {
+        let mut e = engine(&steel12(), 1);
+        let audio = play(&mut e, &events, 3000, sizes);
+        assert!(!e.bank().log_overflowed);
+        (audio, e.bank().log.clone(), e.counters())
+    };
+    let reference = run(&[1]);
+    assert!(
+        reference.1.iter().filter(|(_, c)| matches!(c, BankCall::WaveSpeed { .. })).count() > 2000
+    );
+    for sizes in [&[64][..], &[512], &[7, 1, 300, 64, 65, 2, 129]] {
+        assert!(reference == run(sizes), "host blocks {sizes:?} changed the result");
+    }
+}
