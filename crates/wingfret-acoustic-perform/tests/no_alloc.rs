@@ -4,6 +4,8 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use wingfret_acoustic_def::{AcousticDef, Main, OutputBuses, Timed};
+use wingfret_acoustic_perform::fake::{FakeBank, FakeTransducers};
 
 thread_local! {
     static WATCHING: Cell<bool> = const { Cell::new(false) };
@@ -155,4 +157,137 @@ fn ledger_and_pairs_do_not_allocate() {
     assert_eq!(EVENTS.with(Cell::get), 0, "allocations or frees in the ledger or pair scheduler");
     assert!(ledger.counters().rejected_full > 0, "the overflow path ran");
     assert_eq!(sounded, 0, "each attack replaced the pending partner before it was due");
+}
+
+/// transport jump, a full ledger, events on the block boundary, panic and reset.
+#[test]
+fn engine_render_neither_allocates_nor_frees() {
+    use wingfret_acoustic_def::{
+        AcousticEvent, Control, ControlChange, Controls, CourseDef, Gesture, MemberDef, Note,
+        NoteTarget, RenderHarness, Stroke, Transport,
+    };
+    use wingfret_acoustic_perform::engine::Engine;
+
+    let opens: [[u8; 2]; 6] = [[52, 40], [57, 45], [62, 50], [67, 55], [59, 59], [64, 64]];
+    let primary = [1, 1, 1, 1, 0, 0];
+    let mut members = Vec::new();
+    let mut courses = Vec::new();
+    for (c, pair) in opens.iter().enumerate() {
+        for &open_midi in pair {
+            members.push(MemberDef {
+                open_midi,
+                scale_length_m: 0.648,
+                linear_density_kg_per_m: 0.001,
+                diameter_m: 0.0004,
+                wound: false,
+                detune_cents: 0.0,
+                t60_low_s: 4.0,
+                t60_high_s: 1.0,
+                loss_corner_hz: 1500.0,
+                inharmonicity: 0.0,
+                intonation_cents: 0.0,
+                pluck_offset_m: 0.0,
+            });
+        }
+        courses.push(CourseDef {
+            members: [2 * c as u8, 2 * c as u8 + 1],
+            count: 2,
+            primary_member: primary[c],
+            first_fret: 0,
+            last_fret: 20,
+        });
+    }
+    let def = AcousticDef {
+        piezo_trim_db: 0.0,
+        tight_timing: false,
+        hf_radiation_gain: 0.0,
+        hf_radiation_corner_hz: 2000.0,
+        courses,
+        members,
+        modes: vec![],
+    };
+    let on = |key: u8, channel: u8| AcousticEvent::NoteOn {
+        note: Note { channel, key, note_id: None },
+        velocity: 0.8,
+        course: None,
+        stroke: if key.is_multiple_of(2) { Stroke::Down } else { Stroke::Up },
+        gesture: Gesture::Pick,
+    };
+    let off = |key: u8, channel: u8| AcousticEvent::NoteOff {
+        target: NoteTarget::Oldest { channel, key },
+        velocity: 0.0,
+    };
+    let cc = |cc: u8, value: u8| AcousticEvent::Cc { channel: 0, cc, value };
+    let at = |offset_samples: u32, event| Timed { offset_samples, event };
+    let chord = [40u8, 47, 52, 56, 59, 64];
+
+    // Block A, direct: a chord, the pedal, a knock, repeats, releases, chokes, boundary events.
+    let mut a = vec![at(0, cc(64, 127))];
+    a.extend(chord.iter().map(|&k| at(0, on(k, 0))));
+    a.push(at(5, AcousticEvent::BodyKnock { strength: 0.5, brightness: 0.5 }));
+    a.extend(chord.iter().map(|&k| at(20, off(k, 0))));
+    a.extend(chord.iter().map(|&k| at(40, on(k, 0))));
+    a.push(at(50, AcousticEvent::Choke { target: NoteTarget::Oldest { channel: 0, key: 64 } }));
+    a.push(at(60, cc(120, 0)));
+    // More attacks than the ledger holds, then a wildcard release, then keys on the boundary.
+    a.extend((0..80u32).map(|i| at(70 + i, on(45 + (i % 20) as u8, 1))));
+    a.push(at(200, AcousticEvent::Cc { channel: 1, cc: 123, value: 0 }));
+    a.push(at(210, AcousticEvent::Strum { stroke: Stroke::Down })); // unsupported in direct mode
+    a.extend(chord.iter().map(|&k| at(256, on(k, 0))));
+    // Block B, triggered: held targets, strokes, a release during the sweep, sound-off, panic.
+    let mut b: Vec<_> = chord.iter().map(|&k| at(0, on(k, 2))).collect();
+    b.push(at(0, on(64, 2)));
+    b.push(at(1, AcousticEvent::Strum { stroke: Stroke::Down }));
+    b.push(at(30, off(64, 2)));
+    b.push(at(100, AcousticEvent::Strum { stroke: Stroke::Up }));
+    b.push(at(150, AcousticEvent::Cc { channel: 2, cc: 120, value: 0 }));
+    b.push(at(200, AcousticEvent::Panic));
+    let change = |control, target| Timed {
+        offset_samples: 0,
+        event: ControlChange { control, target, duration_samples: 0 },
+    };
+    let to_triggered = [change(Control::StrumMode, 1.0), change(Control::Capo, 2.0)];
+    let to_direct = [
+        change(Control::StrumMode, 0.0),
+        change(Control::ReferenceHz, 432.0),
+        change(Control::Capo, 0.0),
+    ];
+
+    let mut controls = Controls::default();
+    controls.set(Control::PiezoMix, 1.0);
+    let mut e: Engine<FakeBank, FakeTransducers> =
+        Engine::prepare(&def, 48_000.0, 256, controls, 7).unwrap();
+    let (mut l, mut right, mut piezo) = ([0.0_f32; 256], [0.0_f32; 256], [0.0_f32; 256]);
+
+    WATCHING.with(|w| w.set(true));
+    for round in 0..3 {
+        for (changes, events, jump) in
+            [(&to_direct[..], &a[..], false), (&to_triggered[..], &b[..], round == 1)]
+        {
+            let out = OutputBuses {
+                main: Main::Stereo(&mut l, &mut right),
+                mic: None,
+                piezo: Some(&mut piezo),
+            };
+            let transport = Transport { jump, ..Transport::default() };
+            e.render(transport, changes, events, out).unwrap();
+        }
+        // Silent blocks so partners and the stroke's later courses fall due.
+        for _ in 0..8 {
+            let out =
+                OutputBuses { main: Main::Stereo(&mut l, &mut right), mic: None, piezo: None };
+            e.render(Transport::default(), &[], &[], out).unwrap();
+        }
+        let _ = (e.counters(), e.diagnostics(), e.is_silent(), e.latency_samples());
+        if round == 1 {
+            e.reset();
+        }
+    }
+    WATCHING.with(|w| w.set(false));
+
+    assert!(e.diagnostics().refused > 0, "the full-ledger path ran");
+    assert!(e.diagnostics().unsupported > 0, "the unsupported-event path ran");
+    assert!(e.pairs().counters().partners_sounded > 0, "partners fell due");
+    assert!(!e.bank().log_overflowed, "the fake's log stayed inside its reserved space");
+    assert_eq!(EVENTS.with(Cell::get), 0, "allocations or frees during render");
 }

@@ -1,0 +1,943 @@
+//! The acoustic engine (A4 and A4b): `AcousticEvent`s in, bank calls and audio out.
+//!
+//! Wires the solver, the pair scheduler and the ledger to a voice bank and transducers behind
+//! `RenderHarness`. Everything is timed on the sample clock: a span never crosses an event, a
+//! control change or a due partner, so output cannot depend on host block sizes.
+//!
+//! Implemented: note on/off, choke, CC64, CC120, CC123, panic, body knock, stepped control
+//! changes, capo, reference pitch, transport jump, reset, triggered strum. Not yet: bend,
+//! pressure, note tuning, gestures beyond the excitation kind, control ramps (a ramp steps to
+//! its target at its start). Those are counted in [`Diagnostics::unsupported`], never silently
+//! dropped. An offset equal to the block length is carried and applied with the next block's
+//! offset zero, ahead of that block's own events; larger offsets are counted as dropped.
+
+use crate::ledger::{Entry, LEDGER_CAPACITY, Ledger, Rejected, UNASSIGNED};
+use crate::pairs::{Pairs, Strike};
+use crate::solver::{Board, CourseUse, HAND_REACH_FRETS, Occupancy, Placement, Request, Solver};
+use wingfret_acoustic_def::{
+    AcousticDef, AcousticEvent, AcousticExcitation, AcousticExcitationKind, AcousticTermination,
+    AcousticVoiceBank, BodyKnock, BridgePortOutput, Control, ControlChange, Controls, CourseIndex,
+    Gesture, Glide, MAX_COURSES, Note, NoteTarget, OutputBuses, RenderCounters, RenderHarness,
+    Stroke, Timed, Transducers, Transport,
+};
+
+/// Fade of the outgoing vibration when a sounding member is struck again.
+pub const RETAKE_FADE_MS: f32 = 8.0;
+const CONTACT_MS: f32 = 1.0;
+/// How long the hand position is remembered after the last fretted note was struck, when no
+/// fretted note is held. A step, not a fade; the value awaits a listening decision.
+pub const HAND_MEMORY_MS: f32 = 2000.0;
+
+#[derive(Debug)]
+pub enum PrepareError<B, T> {
+    Bank(B),
+    Transducers(T),
+    ZeroBlock,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderError {
+    /// Output buses differ in length.
+    Layout,
+}
+
+/// Counters beside `RenderCounters`, for tests and diagnostics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Diagnostics {
+    /// Events or changes that are not implemented yet.
+    pub unsupported: u64,
+    /// Attacks refused by the ledger (full, draining or quarantined key).
+    pub refused: u64,
+}
+
+/// What the latest attack on a course needs when its partner sounds.
+#[derive(Clone, Copy, Debug)]
+struct CourseState {
+    /// Key and time of the latest attack; `struck` is false until the first one.
+    key: u8,
+    /// The note of the latest attack, kept after its release so a later choke or channel
+    /// sound-off can still find a string that rings under the pedal.
+    note: Note,
+    struck_at: u64,
+    struck: bool,
+    /// A choke may still silence this course: set by a strike, cleared by a full choke, so a
+    /// second choke moves on to the next string. `struck` stays for the solver's level reading.
+    chokeable: bool,
+    stop_frets: u8,
+    velocity: f32,
+    gesture: Gesture,
+    stroke: Stroke,
+    /// The owning note ended under this channel's pedal; damp when the pedal lifts.
+    damp_at_pedal_up: Option<u8>,
+}
+
+pub struct Engine<B, T> {
+    bank: B,
+    transducers: T,
+    solver: Solver,
+    pairs: Pairs,
+    ledger: Ledger,
+    controls: Controls,
+    members: [[u8; 2]; MAX_COURSES],
+    count: [u8; MAX_COURSES],
+    first_fret: [u8; MAX_COURSES],
+    course: [CourseState; MAX_COURSES],
+    pedal: [bool; 16],
+    /// Fret under the index finger and when a fretted note last set it.
+    hand: Option<(u8, u64)>,
+    /// Courses of the running triggered stroke, in stroke order, and when it is complete
+    /// (last course plus the pair spacing). Releases wait for that; see `damp_after_sweep`.
+    sweep: [Option<Step>; MAX_COURSES],
+    sweep_end: Option<u64>,
+    damp_after_sweep: [Option<f32>; MAX_COURSES],
+    port: Vec<BridgePortOutput>,
+    released: [Entry; LEDGER_CAPACITY],
+    group: [Attack; MAX_COURSES],
+    gathered: usize,
+    /// Events and changes whose offset equalled the previous block's length.
+    carried_events: [Option<AcousticEvent>; CARRY_EVENTS],
+    carried_changes: [Option<ControlChange>; CARRY_CHANGES],
+    clock: u64,
+    seed: u64,
+    random: u64,
+    samples_per_ms: f32,
+    counters: RenderCounters,
+    diagnostics: Diagnostics,
+}
+
+type Attack = (Note, f32, Option<CourseIndex>, Stroke, Gesture);
+const NO_ATTACK: Attack = (BLANK.note, 0.0, None, Stroke::Down, Gesture::Pick);
+/// Events and control changes that may sit exactly on a block boundary.
+pub const CARRY_EVENTS: usize = 64;
+pub const CARRY_CHANGES: usize = 16;
+
+const IDLE: CourseState = CourseState {
+    key: 0,
+    note: BLANK.note,
+    struck_at: 0,
+    struck: false,
+    chokeable: false,
+    stop_frets: 0,
+    velocity: 0.0,
+    gesture: Gesture::Pick,
+    stroke: Stroke::Down,
+    damp_at_pedal_up: None,
+};
+
+const BLANK: Entry = Entry {
+    note: Note { channel: 0, key: 0, note_id: None },
+    course: CourseIndex(0),
+    stop_frets: 0,
+    generation: 0,
+    stolen: false,
+    velocity: 0,
+    requested: None,
+    gesture: Gesture::Pick,
+    serial: 0,
+};
+
+/// One course of a triggered stroke that has not sounded yet.
+#[derive(Clone, Copy, Debug)]
+struct Step {
+    at: u64,
+    course: CourseIndex,
+    stop_frets: u8,
+    note: Note,
+    /// The ledger admission this step sounds.
+    serial: u64,
+    velocity: f32,
+    gesture: Gesture,
+    stroke: Stroke,
+}
+
+impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
+    pub fn clock(&self) -> u64 {
+        self.clock
+    }
+
+    pub fn bank(&self) -> &B {
+        &self.bank
+    }
+
+    pub fn transducers(&self) -> &T {
+        &self.transducers
+    }
+
+    pub fn ledger(&self) -> &Ledger {
+        &self.ledger
+    }
+
+    pub fn pairs(&self) -> &Pairs {
+        &self.pairs
+    }
+
+    pub fn diagnostics(&self) -> Diagnostics {
+        self.diagnostics
+    }
+
+    fn change(&mut self, change: ControlChange) {
+        if !self.controls.set(change.control, change.target) {
+            bump(&mut self.counters.invalid);
+            return;
+        }
+        if change.duration_samples > 0 && !change.control.spec().discrete {
+            bump(&mut self.diagnostics.unsupported);
+        }
+        if change.control == Control::ReferenceHz {
+            self.bank.set_reference_hz(self.controls.get(Control::ReferenceHz));
+        }
+    }
+
+    /// Solves the gathered same-sample attacks together and sounds them in stroke order.
+    fn attack(&mut self, group: &[Attack]) {
+        if group.is_empty() {
+            return;
+        }
+        let mut requests = [Request { key: 0, course: None }; MAX_COURSES];
+        let mut admitted = [false; MAX_COURSES];
+        // Room is reserved here, before anything is solved or scheduled, so a refused attack
+        // cannot disturb a pending partner or a generation.
+        let mut room = LEDGER_CAPACITY - self.ledger.len();
+        for (i, &(note, _, course, _, _)) in group.iter().enumerate() {
+            let verdict = match self.ledger.check(note) {
+                Ok(()) if room == 0 => Err(Rejected::Full),
+                other => other,
+            };
+            match verdict {
+                Ok(()) => {
+                    admitted[i] = true;
+                    room -= 1;
+                }
+                Err(why) => {
+                    self.ledger.reject(note, why);
+                    bump(&mut self.diagnostics.refused);
+                }
+            }
+            requests[i] = Request { key: note.key, course };
+        }
+        // Refused notes keep their slot but ask for a course that does not exist.
+        for (i, request) in requests.iter_mut().enumerate().take(group.len()) {
+            if !admitted[i] {
+                request.course = Some(CourseIndex(u8::MAX));
+            }
+        }
+        let board = self.board();
+        if board.hand.is_none() {
+            // A lapsed position is forgotten, not carried into the next phrase.
+            self.hand = None;
+        }
+        let mut placed: [Option<Placement>; MAX_COURSES] = [None; MAX_COURSES];
+        self.solver.solve(&board, &requests[..group.len()], &mut placed);
+
+        // Physical stroke order: bass side first going down, treble side first going up.
+        let up = group[0].3 == Stroke::Up;
+        for step in 0..self.solver.courses() {
+            let c = if up { self.solver.courses() - 1 - step } else { step };
+            let Some(i) =
+                (0..group.len()).find(|&i| placed[i].is_some_and(|p| usize::from(p.course.0) == c))
+            else {
+                continue;
+            };
+            let (note, velocity, _, stroke, gesture) = group[i];
+            let stop_frets = placed[i].map_or(0, |p| p.stop_frets);
+            let course = CourseIndex(c as u8);
+            let pair_samples = self.pair_samples();
+            let Some(attack) = self.pairs.attack(course, self.clock, pair_samples, stroke, false)
+            else {
+                continue;
+            };
+            let entry = Entry {
+                note,
+                course,
+                stop_frets,
+                generation: attack.generation,
+                velocity: quantize(velocity),
+                gesture,
+                ..BLANK
+            };
+            if self.ledger.admit(entry).is_err() {
+                bump(&mut self.diagnostics.refused);
+                continue;
+            }
+            self.course[c] = CourseState {
+                key: note.key,
+                note,
+                struck_at: self.clock,
+                struck: true,
+                chokeable: true,
+                stop_frets,
+                velocity,
+                gesture,
+                stroke,
+                damp_at_pedal_up: None,
+            };
+            if stop_frets > self.first_fret[c].max(board.capo) {
+                // As the electric plugins track it: the hand moves only as far as it must.
+                let hand = self.hand.map_or(stop_frets, |(hand, _)| {
+                    hand.min(stop_frets).max(stop_frets.saturating_sub(HAND_REACH_FRETS))
+                });
+                self.hand = Some((hand, self.clock));
+            }
+            self.strike(attack.first);
+            if let Some(second) = attack.second {
+                self.strike(second);
+            }
+        }
+        for (i, slot) in placed.iter().enumerate().take(group.len()) {
+            if admitted[i] && slot.is_none() {
+                bump(&mut self.counters.unplaced);
+            }
+        }
+    }
+
+    /// The board as the solver sees it now: held notes from the ledger, ringing courses from the
+    /// bank's levels, and the hand position while it is remembered.
+    fn board(&self) -> Board {
+        let held = self.ledger.held();
+        let mut board = Board { capo: self.controls.get(Control::Capo) as u8, ..Board::default() };
+        let mut fretted_held = false;
+        for c in 0..self.solver.courses() {
+            let state = self.course[c];
+            let mut level = 0.0f32;
+            for slot in 0..usize::from(self.count[c]) {
+                level = level.max(self.bank.member_level(self.members[c][slot]));
+            }
+            let occupancy = match held[c] {
+                Some(stop) => {
+                    fretted_held |= stop > self.first_fret[c].max(board.capo);
+                    Occupancy::Held
+                }
+                None if state.struck && level > 0.0 => Occupancy::Ringing,
+                None => Occupancy::Free,
+            };
+            board.courses[c] = CourseUse {
+                occupancy,
+                stop_frets: held[c].unwrap_or(state.stop_frets),
+                key: state.key,
+                level,
+                age_samples: u32::try_from(self.clock - state.struck_at).unwrap_or(u32::MAX),
+            };
+        }
+        let memory = (HAND_MEMORY_MS * self.samples_per_ms) as u64;
+        board.hand = self
+            .hand
+            .filter(|&(_, at)| fretted_held || self.clock - at <= memory)
+            .map(|(fret, _)| fret);
+        board
+    }
+
+    /// Retake, stop, wave speed, damping, excite: the order the bank contract asks for.
+    fn strike(&mut self, strike: Strike) {
+        let c = usize::from(strike.course.0);
+        let state = self.course[c];
+        let member = strike.member;
+        let open = state.stop_frets == self.first_fret[c];
+        let term = if open { AcousticTermination::Open } else { AcousticTermination::HardFret };
+        let partner = self.count[c] == 2 && member == self.members[c][1];
+        let detune = if partner { self.controls.get(Control::PairDetuneCents) } else { 0.0 };
+        self.bank.retake(member, RETAKE_FADE_MS);
+        self.bank.set_stop(member, f32::from(state.stop_frets), term, Glide::default());
+        self.bank.set_wave_speed_ratio(member, 2f32.powf(detune / 1200.0), Glide::default());
+        self.bank.set_damping(member, 0.0);
+        let kind = match state.gesture {
+            Gesture::Pick | Gesture::Harmonic => {
+                AcousticExcitationKind::Pick { stiffness: self.controls.get(Control::Hardness) }
+            }
+            Gesture::Finger => AcousticExcitationKind::Finger,
+            Gesture::Thumb => AcousticExcitationKind::Thumb,
+            Gesture::Nail => AcousticExcitationKind::Nail,
+            Gesture::StringTap => AcousticExcitationKind::StringTap,
+            Gesture::Hammer => AcousticExcitationKind::Hammer,
+            Gesture::Dead => AcousticExcitationKind::Dead,
+        };
+        self.bank.excite(
+            member,
+            &AcousticExcitation {
+                position_m: self.controls.get(Control::PluckPosM),
+                strength: state.velocity,
+                kind,
+                contact_ms: CONTACT_MS,
+                upstroke: state.stroke == Stroke::Up,
+            },
+        );
+    }
+
+    fn pair_samples(&self) -> u32 {
+        (self.controls.get(Control::PairMs) * self.samples_per_ms).round() as u32
+    }
+
+    fn damp(&mut self, course: usize, amount: f32) {
+        for slot in 0..usize::from(self.count[course]) {
+            self.bank.set_damping(self.members[course][slot], amount);
+        }
+    }
+
+    /// Ends the notes `target` selects. A choke damps fully and ignores the pedal.
+    fn release(&mut self, target: NoteTarget, choke: bool) {
+        let mut released = self.released;
+        let n = self.ledger.release(target, &mut released);
+        let mute = self.controls.get(Control::ReleaseMute);
+        let mut choked = [false; MAX_COURSES];
+        for entry in &released[..n] {
+            let c = usize::from(entry.course.0);
+            if choke {
+                // A choked key drops out of a running stroke, sounded or not.
+                for slot in &mut self.sweep {
+                    if slot.is_some_and(|step| step.serial == entry.serial) {
+                        *slot = None;
+                    }
+                }
+            }
+            if entry.course == UNASSIGNED {
+                continue;
+            }
+            if choke {
+                if !entry.stolen {
+                    choked[c] = true;
+                    self.pairs.choke(entry.course);
+                    self.course[c].chokeable = false;
+                    self.course[c].damp_at_pedal_up = None;
+                    self.damp(c, 1.0);
+                }
+                continue;
+            }
+            let pedal = self.pedal[usize::from(entry.note.channel)].then_some(entry.note.channel);
+            self.pairs.release(entry.course, entry.generation, mute > 0.0, pedal);
+            if entry.stolen {
+                continue;
+            }
+            match pedal {
+                Some(channel) => self.course[c].damp_at_pedal_up = Some(channel),
+                // A triggered stroke completes every course before a normal release takes effect.
+                None if mute > 0.0 && self.sweep_end.is_some() => {
+                    self.damp_after_sweep[c] = Some(mute)
+                }
+                None if mute > 0.0 => self.damp(c, mute),
+                None => {}
+            }
+        }
+        // A MIDI choke has one target: the entry it consumed, or else one ringing string.
+        // A selector reaches every matching string, held or ringing.
+        let one = matches!(target, NoteTarget::Oldest { .. });
+        if choke && !(one && n > 0) {
+            // Steps of a running stroke whose key was released already are no longer in the
+            // ledger; the choke still stops them before they sound.
+            let mut cancelled = false;
+            for slot in &mut self.sweep {
+                if slot.is_some_and(|step| target.selects(step.note)) && !(one && cancelled) {
+                    if let Some(step) = slot.take() {
+                        self.damp_after_sweep[usize::from(step.course.0)] = None;
+                    }
+                    cancelled = true;
+                }
+            }
+            if !(one && cancelled) {
+                self.silence_ringing(target, &choked, one);
+            }
+        }
+    }
+
+    /// A choke also reaches notes that were already released and only ring on, under the pedal
+    /// or with no release damping: their partner is cancelled and both members are damped.
+    /// `done` marks courses this choke has already damped. With `oldest_only` just the string
+    /// struck longest ago is silenced.
+    fn silence_ringing(
+        &mut self,
+        target: NoteTarget,
+        done: &[bool; MAX_COURSES],
+        oldest_only: bool,
+    ) {
+        let held = self.ledger.held();
+        let mut order = [0usize; MAX_COURSES];
+        for (c, slot) in order.iter_mut().enumerate() {
+            *slot = c;
+        }
+        let courses = self.solver.courses();
+        order[..courses].sort_unstable_by_key(|&c| (self.course[c].struck_at, c));
+        for &c in &order[..courses] {
+            let state = self.course[c];
+            if state.chokeable && !done[c] && held[c].is_none() && target.selects(state.note) {
+                // A course that has died away, with no partner still to come, is not a
+                // target: the choke goes to a string that can be heard.
+                let mut level = 0.0f32;
+                for slot in 0..usize::from(self.count[c]) {
+                    level = level.max(self.bank.member_level(self.members[c][slot]));
+                }
+                if level <= 0.0 && !self.pairs.is_pending(CourseIndex(c as u8)) {
+                    self.course[c].chokeable = false;
+                    continue;
+                }
+                self.pairs.choke(CourseIndex(c as u8));
+                self.course[c].chokeable = false;
+                self.course[c].damp_at_pedal_up = None;
+                self.damp_after_sweep[c] = None;
+                self.damp(c, 1.0);
+                if oldest_only {
+                    return;
+                }
+            }
+        }
+    }
+
+    fn pedal(&mut self, channel: u8, down: bool) {
+        self.pedal[usize::from(channel)] = down;
+        if down {
+            return;
+        }
+        self.pairs.pedal_up(channel);
+        let mute = self.controls.get(Control::ReleaseMute);
+        for c in 0..self.solver.courses() {
+            if self.course[c].damp_at_pedal_up == Some(channel) {
+                self.course[c].damp_at_pedal_up = None;
+                if mute > 0.0 {
+                    self.damp(c, mute);
+                }
+            }
+        }
+    }
+
+    fn triggered(&self) -> bool {
+        self.controls.get(Control::StrumMode) >= 0.5
+    }
+
+    fn cancel_sweep(&mut self) {
+        self.sweep = [None; MAX_COURSES];
+        self.sweep_end = None;
+        self.damp_after_sweep = [None; MAX_COURSES];
+    }
+
+    /// A triggered stroke: the held targets are placed together, then sounded across the strum
+    /// time in physical stroke order. The first course sounds on this sample. A target that
+    /// already has a course keeps it, so repeated strokes keep their fingering. A new stroke
+    /// replaces what is left of the previous one.
+    fn strum(&mut self, stroke: Stroke) {
+        self.sweep = [None; MAX_COURSES];
+        let mut targets = [BLANK; MAX_COURSES];
+        let mut count = 0;
+        for entry in self.ledger.entries().filter(|e| !e.stolen) {
+            if count == MAX_COURSES {
+                bump(&mut self.counters.unplaced);
+                continue;
+            }
+            targets[count] = *entry;
+            count += 1;
+        }
+        let mut requests = [Request { key: 0, course: None }; MAX_COURSES];
+        for (request, target) in requests.iter_mut().zip(&targets[..count]) {
+            // A target that owns a course keeps it; otherwise the course it asked for, if any.
+            let course =
+                if target.course == UNASSIGNED { target.requested } else { Some(target.course) };
+            *request = Request { key: target.note.key, course };
+        }
+        let board = self.board();
+        if board.hand.is_none() {
+            self.hand = None;
+        }
+        let mut placed: [Option<Placement>; MAX_COURSES] = [None; MAX_COURSES];
+        let sounding = self.solver.solve(&board, &requests[..count], &mut placed);
+        self.counters.unplaced = self.counters.unplaced.saturating_add((count - sounding) as u64);
+
+        let spread = self.controls.get(Control::StrumMs) * self.samples_per_ms;
+        let courses = self.solver.courses();
+        let mut index = 0;
+        for step in 0..courses {
+            let c = if stroke == Stroke::Up { courses - 1 - step } else { step };
+            let Some(i) =
+                (0..count).find(|&i| placed[i].is_some_and(|p| usize::from(p.course.0) == c))
+            else {
+                continue;
+            };
+            let target = targets[i];
+            let stop_frets = placed[i].map_or(0, |p| p.stop_frets);
+            let course = CourseIndex(c as u8);
+            // The ledger learns the placement now; another note's claim on the course ends.
+            for entry in self.ledger.entries_mut() {
+                if entry.serial == target.serial {
+                    entry.course = course;
+                    entry.stop_frets = stop_frets;
+                } else if entry.course == course {
+                    entry.stolen = true;
+                }
+            }
+            let onset =
+                if sounding > 1 { index as f32 * spread / (sounding - 1) as f32 } else { 0.0 };
+            self.sweep[index] = Some(Step {
+                at: self.clock + onset.round() as u64,
+                course,
+                stop_frets,
+                note: target.note,
+                serial: target.serial,
+                velocity: f32::from(target.velocity) / f32::from(u16::MAX),
+                gesture: target.gesture,
+                stroke,
+            });
+            index += 1;
+        }
+        self.sweep_end = (index > 0).then(|| {
+            self.clock
+                + spread.round() as u64 * u64::from(sounding > 1)
+                + u64::from(self.pair_samples())
+        });
+        self.sweep_now();
+    }
+
+    /// Sounds the courses of the running stroke that are due, and ends the stroke when its last
+    /// partner has had its turn: releases that arrived meanwhile take effect then.
+    fn sweep_now(&mut self) {
+        for i in 0..MAX_COURSES {
+            let Some(step) = self.sweep[i].filter(|step| step.at <= self.clock) else { continue };
+            self.sweep[i] = None;
+            let c = usize::from(step.course.0);
+            let pair_samples = self.pair_samples();
+            let Some(attack) =
+                self.pairs.attack(step.course, self.clock, pair_samples, step.stroke, true)
+            else {
+                continue;
+            };
+            for entry in self.ledger.entries_mut() {
+                if entry.serial == step.serial {
+                    entry.generation = attack.generation;
+                }
+            }
+            self.course[c] = CourseState {
+                key: step.note.key,
+                note: step.note,
+                struck_at: self.clock,
+                struck: true,
+                chokeable: true,
+                stop_frets: step.stop_frets,
+                velocity: step.velocity,
+                gesture: step.gesture,
+                stroke: step.stroke,
+                damp_at_pedal_up: self.course[c].damp_at_pedal_up,
+            };
+            let capo = self.controls.get(Control::Capo) as u8;
+            if step.stop_frets > self.first_fret[c].max(capo) {
+                let hand = self.hand.map_or(step.stop_frets, |(hand, _)| {
+                    hand.min(step.stop_frets).max(step.stop_frets.saturating_sub(HAND_REACH_FRETS))
+                });
+                self.hand = Some((hand, self.clock));
+            }
+            self.strike(attack.first);
+            if let Some(second) = attack.second {
+                self.strike(second);
+            }
+        }
+        if self.sweep_end.is_some_and(|end| end <= self.clock)
+            && self.sweep.iter().all(Option::is_none)
+        {
+            self.sweep_end = None;
+            for c in 0..MAX_COURSES {
+                if let Some(amount) = self.damp_after_sweep[c].take() {
+                    self.damp(c, amount);
+                }
+            }
+        }
+    }
+
+    fn panic(&mut self) {
+        self.release(NoteTarget::ALL, true);
+        self.pairs.cancel_all();
+        self.cancel_sweep();
+        self.ledger.clear();
+        self.pedal = [false; 16];
+        for c in 0..self.solver.courses() {
+            self.course[c].chokeable = false;
+            self.course[c].damp_at_pedal_up = None;
+            self.damp(c, 1.0);
+        }
+    }
+
+    fn next_random(&mut self) -> u32 {
+        // SplitMix64: one deterministic stream per prepare seed.
+        self.random = self.random.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.random;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 32) as u32
+    }
+
+    /// Solves and sounds the note-ons gathered so far on this sample.
+    fn flush(&mut self) {
+        let group = self.group;
+        let gathered = std::mem::take(&mut self.gathered);
+        self.attack(&group[..gathered]);
+    }
+
+    /// Applies one event at the current sample, in host order. Consecutive note-ons are
+    /// gathered and solved together; any other event first flushes the gathered attacks.
+    /// Call [`Self::flush`] after the last event of the sample.
+    fn event(&mut self, event: AcousticEvent) {
+        {
+            if !event.is_valid(self.solver.courses()) {
+                bump(&mut self.counters.invalid);
+                return;
+            }
+            if let AcousticEvent::NoteOn { note, velocity, course, gesture, .. } = event
+                && self.triggered()
+            {
+                // A held target: no sound until a stroke.
+                self.flush();
+                let target = Entry {
+                    note,
+                    course: UNASSIGNED,
+                    velocity: quantize(velocity),
+                    requested: course,
+                    gesture,
+                    ..BLANK
+                };
+                if self.ledger.admit(target).is_err() {
+                    bump(&mut self.diagnostics.refused);
+                }
+                return;
+            }
+            if let AcousticEvent::NoteOn { note, velocity, course, stroke, gesture } = event {
+                if self.gathered == MAX_COURSES {
+                    self.flush();
+                }
+                self.group[self.gathered] = (note, velocity, course, stroke, gesture);
+                self.gathered += 1;
+                return;
+            }
+            self.flush();
+            match event {
+                AcousticEvent::NoteOn { .. } => {}
+                AcousticEvent::NoteOff { target, .. } => self.release(target, false),
+                AcousticEvent::Choke { target } => self.release(target, true),
+                AcousticEvent::Cc { channel, cc: 64, value } => self.pedal(channel, value >= 64),
+                AcousticEvent::Cc { channel, cc: 123, .. } => {
+                    self.release(
+                        NoteTarget::Matching { channel: Some(channel), key: None, note_id: None },
+                        false,
+                    );
+                    self.ledger.forgive(channel);
+                }
+                AcousticEvent::Cc { channel, cc: 120, .. } => {
+                    self.release(
+                        NoteTarget::Matching { channel: Some(channel), key: None, note_id: None },
+                        true,
+                    );
+                }
+                AcousticEvent::Panic => self.panic(),
+                AcousticEvent::BodyKnock { strength, brightness } => {
+                    let knock = BodyKnock { seed: self.next_random(), strength, brightness };
+                    self.bank.body_knock(&knock);
+                    self.transducers.knock_noise(&knock);
+                }
+                // In direct mode keys sound themselves; a stroke event has nothing to do there.
+                AcousticEvent::Strum { stroke } if self.triggered() => self.strum(stroke),
+                AcousticEvent::Cc { .. }
+                | AcousticEvent::Strum { .. }
+                | AcousticEvent::Bend { .. }
+                | AcousticEvent::Pressure { .. }
+                | AcousticEvent::NoteTuning { .. } => bump(&mut self.diagnostics.unsupported),
+            }
+        }
+    }
+}
+
+impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
+    type PrepareError = PrepareError<B::Error, T::Error>;
+    type RenderError = RenderError;
+
+    fn prepare(
+        def: &AcousticDef,
+        rate_hz: f32,
+        max_block: usize,
+        initial: Controls,
+        seed: u64,
+    ) -> Result<Self, Self::PrepareError> {
+        if max_block == 0 {
+            return Err(PrepareError::ZeroBlock);
+        }
+        let mut bank = B::prepare(def, rate_hz, max_block).map_err(PrepareError::Bank)?;
+        let transducers = T::prepare(def, rate_hz, max_block).map_err(PrepareError::Transducers)?;
+        bank.set_reference_hz(initial.get(Control::ReferenceHz));
+        let mut engine = Self {
+            bank,
+            transducers,
+            solver: Solver::new(def),
+            pairs: Pairs::new(def),
+            ledger: Ledger::new(),
+            controls: initial,
+            members: [[0; 2]; MAX_COURSES],
+            count: [0; MAX_COURSES],
+            first_fret: [0; MAX_COURSES],
+            course: [IDLE; MAX_COURSES],
+            pedal: [false; 16],
+            hand: None,
+            sweep: [None; MAX_COURSES],
+            sweep_end: None,
+            damp_after_sweep: [None; MAX_COURSES],
+            port: vec![BridgePortOutput::default(); max_block],
+            released: [BLANK; LEDGER_CAPACITY],
+            group: [NO_ATTACK; MAX_COURSES],
+            gathered: 0,
+            carried_events: [None; CARRY_EVENTS],
+            carried_changes: [None; CARRY_CHANGES],
+            clock: 0,
+            seed,
+            random: seed,
+            samples_per_ms: rate_hz * 0.001,
+            counters: RenderCounters::default(),
+            diagnostics: Diagnostics::default(),
+        };
+        for (c, course) in def.courses.iter().take(MAX_COURSES).enumerate() {
+            engine.members[c] = course.members;
+            engine.count[c] = course.count.clamp(1, 2);
+            engine.first_fret[c] = course.first_fret;
+        }
+        Ok(engine)
+    }
+
+    fn render(
+        &mut self,
+        transport: Transport,
+        changes: &[Timed<ControlChange>],
+        events: &[Timed<AcousticEvent>],
+        mut out: OutputBuses<'_>,
+    ) -> Result<(), RenderError> {
+        let frames = out.checked_len().ok_or(RenderError::Layout)?;
+        if transport.jump {
+            // Seek: nothing pending may sound, ringing strings keep ringing.
+            self.pairs.cancel_all();
+            self.cancel_sweep();
+        }
+        let (mut next_change, mut next_event, mut done) = (0, 0, 0);
+        let mut carried = true;
+        loop {
+            // Automation first, then host gestures, then partners that are due. What the
+            // previous block left on its boundary comes before this block's own offset zero.
+            if std::mem::take(&mut carried) {
+                for i in 0..CARRY_CHANGES {
+                    if let Some(change) = self.carried_changes[i].take() {
+                        self.change(change);
+                    }
+                }
+            }
+            while let Some(change) = changes.get(next_change) {
+                let offset = change.offset_samples as usize;
+                if offset > done || offset == frames && frames > 0 {
+                    break;
+                }
+                if offset < done {
+                    bump(&mut self.counters.late);
+                }
+                self.change(change.event);
+                next_change += 1;
+            }
+            if done == 0 {
+                for i in 0..CARRY_EVENTS {
+                    if let Some(event) = self.carried_events[i].take() {
+                        self.event(event);
+                    }
+                }
+            }
+            while let Some(event) = events.get(next_event) {
+                let offset = event.offset_samples as usize;
+                if offset > done || offset == frames && frames > 0 {
+                    break;
+                }
+                if offset < done {
+                    bump(&mut self.counters.late);
+                }
+                self.event(event.event);
+                next_event += 1;
+            }
+            if done == frames && frames > 0 {
+                // The block's last sample is rendered. Events on the boundary wait for the next
+                // block, so they meet that block's offset-zero events and its due partners.
+                break;
+            }
+            self.flush();
+            let mut due =
+                [Strike { course: CourseIndex(0), member: 0, generation: 0, at: 0 }; MAX_COURSES];
+            let n = self.pairs.take_due(self.clock, &mut due);
+            for strike in &due[..n] {
+                self.strike(*strike);
+            }
+            self.sweep_now();
+            if frames == 0 {
+                break;
+            }
+            let mut n = (frames - done).min(self.port.len());
+            let next_offsets = [
+                changes.get(next_change).map(|c| c.offset_samples as usize),
+                events.get(next_event).map(|e| e.offset_samples as usize),
+            ];
+            for offset in next_offsets.into_iter().flatten() {
+                n = n.min(offset.min(frames) - done);
+            }
+            let sweep = self.sweep.iter().flatten().map(|step| step.at).min();
+            for at in [self.pairs.next_due(), sweep, self.sweep_end].into_iter().flatten() {
+                n = n.min(usize::try_from(at - self.clock).unwrap_or(usize::MAX));
+            }
+            let port = &mut self.port[..n];
+            self.bank.render_port(port);
+            let span = out.span(done, n).ok_or(RenderError::Layout)?;
+            self.transducers.process(port, &self.controls.mic(), span);
+            self.clock += n as u64;
+            done += n;
+        }
+        // On the boundary: carried. Past it, or beyond the carry space: counted, not played.
+        for change in &changes[next_change..] {
+            let free = self.carried_changes.iter_mut().find(|slot| slot.is_none());
+            match free {
+                Some(slot) if change.offset_samples as usize == frames => {
+                    *slot = Some(change.event)
+                }
+                _ => bump(&mut self.counters.dropped),
+            }
+        }
+        for event in &events[next_event..] {
+            let free = self.carried_events.iter_mut().find(|slot| slot.is_none());
+            match free {
+                Some(slot) if event.offset_samples as usize == frames => *slot = Some(event.event),
+                _ => bump(&mut self.counters.dropped),
+            }
+        }
+        Ok(())
+    }
+
+    fn counters(&self) -> RenderCounters {
+        self.counters
+    }
+
+    fn latency_samples(&self) -> u32 {
+        0
+    }
+
+    fn is_silent(&self) -> bool {
+        self.pairs.next_due().is_none()
+            && self.sweep_end.is_none()
+            && self.bank.is_silent()
+            && self.transducers.is_silent()
+    }
+
+    fn reset(&mut self) {
+        self.bank.reset();
+        self.transducers.reset();
+        self.bank.set_reference_hz(self.controls.get(Control::ReferenceHz));
+        self.pairs.reset();
+        self.ledger.reset();
+        self.course = [IDLE; MAX_COURSES];
+        self.pedal = [false; 16];
+        self.hand = None;
+        self.cancel_sweep();
+        self.gathered = 0;
+        self.carried_events = [None; CARRY_EVENTS];
+        self.carried_changes = [None; CARRY_CHANGES];
+        self.clock = 0;
+        self.random = self.seed;
+        self.counters = RenderCounters::default();
+        self.diagnostics = Diagnostics::default();
+    }
+}
+
+fn bump(counter: &mut u64) {
+    *counter = counter.saturating_add(1);
+}
+
+fn quantize(velocity: f32) -> u16 {
+    (velocity.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16
+}
