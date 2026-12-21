@@ -15,9 +15,9 @@
 //!   rigid models here ring longer than the reference.
 //! * **Loss elsewhere.** The twelve-string takes the six-string's values by pitch, with its
 //!   octave strings interpolated between them. Nylon and ukulele loss are placeholders.
-//! * **Stiffness.** Estimated from the electric family's own strings: plain steel between its
-//!   two nearest plain strings, wound steel by gauge. Nylon and ukulele stiffness are
-//!   placeholders.
+//! * **Stiffness.** Estimated. Plain steel takes its pinned-end value times 1.25, the ratio
+//!   measured on the two plain strings of the steel reference. Wound steel takes the electric
+//!   family's value by gauge. Nylon and ukulele stiffness are placeholders.
 //! * **No body.** Body modes are a separate fit. Every model here has a rigid bridge, so the
 //!   microphone bus carries nothing, and the piezo trim, measured on a provisional body, has
 //!   nothing to balance until a body is fitted.
@@ -56,10 +56,12 @@ const UKULELE_PLAIN: Loss = (4.0, 0.8, 4000.0);
 const UKULELE_WOUND: Loss = (3.0, 0.8, 4000.0);
 const UKULELE_STIFFNESS: f32 = 2.0e-5;
 
-/// The electric family's plain steel strings at a 648 mm scale: diameter in millimetres,
-/// tension in newtons and stiffness. Its three do not follow one power of gauge and tension.
-const ELECTRIC_PLAIN_STEEL: [(f64, f64, f32); 3] =
-    [(0.254, 72.0, 4.0e-5), (0.330, 68.0, 6.0e-5), (0.432, 74.0, 1.2e-4)];
+/// Young's modulus of music wire, pascals.
+const STEEL_PA: f64 = 200.0e9;
+/// Stiffness of a plain steel string as a multiple of its pinned-end value. The two plain
+/// strings of the steel reference measure 1.18 and 1.28 times it. The electric family's two
+/// thicker plain strings sit at 1.1 and 1.5; its thinnest sits at 3.0 and is not followed.
+const PLAIN_STEEL_FACTOR: f64 = 1.25;
 /// The electric family's wound steel strings: diameter in millimetres and stiffness.
 const ELECTRIC_WOUND_STEEL: [(f64, f32); 4] =
     [(0.660, 4.0e-5), (0.914, 5.0e-5), (1.168, 6.0e-5), (1.499, 8.0e-5)];
@@ -88,26 +90,13 @@ fn steel_loss(open_midi: u8) -> Loss {
     (between(lo.0, hi.0), between(lo.1, hi.1), between(lo.2, hi.2))
 }
 
-/// Stiffness of a plain steel string from the electric family's. Between its two nearest
-/// strings the estimate is interpolated in `d^4 / T`, the dependence of the pinned-end
-/// formula; beyond them it follows the nearest with that dependence. Another scale length
-/// changes it with the inverse square of its length.
+/// Stiffness of a plain steel string: its pinned-end value, `pi^2 E I / (T L^2)` for a solid
+/// round section, times [`PLAIN_STEEL_FACTOR`].
 fn plain_steel_stiffness(diameter_m: f64, tension_n: f64, scale_m: f64) -> f32 {
-    const ELECTRIC_SCALE_M: f64 = 0.648;
-    let x = (diameter_m * 1e3).powi(4) / tension_n;
-    let fits = ELECTRIC_PLAIN_STEEL.map(|(d, t, b)| (d.powi(4) / t, f64::from(b)));
-    let slope = |a: (f64, f64), b: (f64, f64)| (b.1 / a.1).ln() / (b.0 / a.0).ln();
-    let (anchor_x, anchor_b, exponent) = if x <= fits[0].0 {
-        (fits[0].0, fits[0].1, 1.0)
-    } else if x < fits[1].0 {
-        (fits[0].0, fits[0].1, slope(fits[0], fits[1]))
-    } else if x < fits[2].0 {
-        (fits[1].0, fits[1].1, slope(fits[1], fits[2]))
-    } else {
-        (fits[2].0, fits[2].1, 1.0)
-    };
-    let stiffness = anchor_b * (x / anchor_x).powf(exponent);
-    (stiffness * (ELECTRIC_SCALE_M / scale_m).powi(2)) as f32
+    let pi = std::f64::consts::PI;
+    let second_moment = pi * diameter_m.powi(4) / 64.0;
+    let pinned = pi * pi * STEEL_PA * second_moment / (tension_n * scale_m * scale_m);
+    (PLAIN_STEEL_FACTOR * pinned) as f32
 }
 
 /// Stiffness of a wound steel string by gauge: linear between the electric family's wound
@@ -210,8 +199,10 @@ pub fn steel6() -> AcousticDef {
 ///
 /// Each course lists its members in downstroke order. The four bass courses carry the octave
 /// string first, and the solver matches the fundamental, which is member 1 there. The two
-/// treble courses are unison pairs. Loss is the six-string's by pitch; the octave strings
-/// wait for a twelve-string reference.
+/// treble courses are unison pairs. Loss is the six-string's by pitch. That interpolation
+/// ignores construction: the A3 octave string, plain, lies between a wound and a plain
+/// neighbour, and the G4 octave string takes the high E's values unchanged. No octave
+/// string's loss is fitted.
 pub fn steel12() -> AcousticDef {
     let scale = 0.635;
     // Open pitch, linear density and diameter of each string, course by course in downstroke
@@ -336,34 +327,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plain_steel_stiffness_reproduces_the_electric_family_at_its_own_strings() {
-        for (diameter_mm, tension_n, stiffness) in ELECTRIC_PLAIN_STEEL {
-            let got = plain_steel_stiffness(diameter_mm * 1e-3, tension_n, 0.648);
-            assert!(
-                (got - stiffness).abs() <= stiffness * 1e-5,
-                "{diameter_mm} mm at {tension_n} N: {got:.3e} against {stiffness:.3e}"
-            );
-        }
-    }
-
-    #[test]
-    fn plain_steel_stiffness_rises_and_follows_gauge_and_tension_beyond_the_fits() {
-        // Between two of the electric family's strings the estimate lies between them.
-        let between = plain_steel_stiffness(0.305e-3, 104.2, 0.648);
-        assert!(4.0e-5 < between && between < 6.0e-5, "{between:.3e}");
-        // A thicker string at the same tension is never less stiff.
-        let thin = plain_steel_stiffness(0.356e-3, 76.5, 0.635);
-        let thick = plain_steel_stiffness(0.457e-3, 76.5, 0.635);
-        assert!(thin < thick, "{thin:.3e} against {thick:.3e}");
-        // Below the thinnest fit, the gauge that doubles d^4 doubles the stiffness, and twice
-        // the tension halves it.
+    fn plain_steel_stiffness_is_the_pinned_end_value_times_the_factor() {
+        // By hand for 0.406 mm at 104 N on 648 mm: I = 1.333e-15 m^4 with E = 200 GPa, so the
+        // pinned-end value is 6.03e-5 before the factor.
+        let got = plain_steel_stiffness(0.406e-3, 104.0, 0.648);
+        let want = 6.03e-5 * PLAIN_STEEL_FACTOR;
+        assert!((f64::from(got) / want - 1.0).abs() < 0.01, "{got:.3e} against {want:.3e}");
+        // The factor is no more than the evidence for it: between the two ratios measured on
+        // the plain strings of the reference.
+        assert!((1.18..=1.28).contains(&PLAIN_STEEL_FACTOR), "{PLAIN_STEEL_FACTOR}");
+        // The fourth power of the diameter, the inverse tension, the inverse square of the length.
         let base = plain_steel_stiffness(0.2032e-3, 62.9, 0.635);
         assert!(
             (plain_steel_stiffness(0.2032e-3 * 2.0f64.powf(0.25), 62.9, 0.635) / base - 2.0).abs()
                 < 1e-4
         );
         assert!((plain_steel_stiffness(0.2032e-3, 125.8, 0.635) / base - 0.5).abs() < 1e-4);
-        // A longer scale lowers the stiffness with the square of its length.
         let long = plain_steel_stiffness(0.2032e-3, 62.9, 0.635 * 2.0f64.sqrt());
         assert!((long / base - 0.5).abs() < 1e-4);
     }

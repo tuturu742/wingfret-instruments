@@ -26,8 +26,9 @@ They are not all alike, so each field states its kind.
   body takes energy on top. The fit was made with a provisional body in the bank, so the
   values are refitted when a body is fitted for the repository. The twelve-string takes them
   by pitch, with its octave strings interpolated between the six-string's.
-- **Stiffness: estimated.** From the electric family's own strings: plain steel between its
-  two nearest plain strings, wound steel by gauge.
+- **Stiffness: estimated.** Plain steel takes its pinned-end value times 1.25, the ratio
+  measured on the two plain strings of the steel reference. Wound steel takes the electric
+  family's value by gauge.
 - **Piezo trim: a starting value.** Measured per model on a provisional body. It balances the
   microphone and piezo stems only once a body is fitted.
 - **Placeholders.** Nylon and ukulele loss and stiffness, until a reference exists for them.
@@ -40,8 +41,10 @@ The sources are named in a provenance note kept outside the repository.
 
 - **No body.** Every model has a rigid bridge. The strings sound on the piezo bus and nothing
   reaches the microphone bus. They also ring longer than a real instrument, because no body
-  drains them. Body modes are a separate fit and are added when that fit is cleared for the
-  repository.
+  drains them: the steel six-string's open strings ring 9 to 19 s in the low band here against
+  5 to 14 s on the reference. Say so in the first listening note that uses these models, so
+  that a long ring is not reported as a defect. Body modes are a separate fit and are added
+  when that fit is cleared for the repository.
 - **No intonation and no pluck offset.** Both are zero until measured.
 - **No stored tension.** The contract derives tension from the open pitch, so none is kept.
 
