@@ -109,10 +109,24 @@ impl Biquad {
 
     #[inline]
     fn process(&mut self, x: f32) -> f32 {
-        let y = flush_denormal_f32(self.b0 * x + self.z1);
-        self.z1 = flush_denormal_f32(self.b1 * x - self.a1 * y + self.z2);
-        self.z2 = flush_denormal_f32(self.b2 * x - self.a2 * y);
-        y
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        if y.abs() < crate::radiation::DENORMAL_FLOOR_F32
+            && self.z1.abs() < crate::radiation::DENORMAL_FLOOR_F32
+            && self.z2.abs() < crate::radiation::DENORMAL_FLOOR_F32
+        {
+            self.z1 = 0.0;
+            self.z2 = 0.0;
+            0.0
+        } else {
+            y
+        }
+    }
+
+    #[inline]
+    fn is_at_rest(&self) -> bool {
+        self.z1 == 0.0 && self.z2 == 0.0
     }
 
     fn is_silent(&self) -> bool {
@@ -340,6 +354,46 @@ impl Transducers for AcousticTransducers {
             self.delay_sched.set_target(target_delay);
         }
 
+        // Exact-zero idle fast path: when all internal states are exact zero, controls have
+        // converged, and the entire input block is exact zero, zero the outputs directly.
+        if self.out_peak == 0.0
+            && !self.knock.is_active()
+            && !self.delay_sched.is_fading()
+            && self.angle_cur == target_angle
+            && self.width_cur == target_width
+            && self.piezo_mix_cur == target_mix
+            && self.gain_cur == target_gain
+            && self.dist_gain_cur == target_dist_gain
+            && self.hf_hp.is_at_rest()
+            && self.hf_lp.is_at_rest()
+            && self.piezo_hp.is_at_rest()
+            && self.piezo_presence.is_at_rest()
+            && self.piezo_top.is_at_rest()
+            && self.mic_l_delay.is_at_rest()
+            && self.mic_r_delay.is_at_rest()
+            && self.piezo_align_delay.is_at_rest()
+            && port.iter().take(n).all(|s| {
+                let active = usize::from(s.active_modes).min(self.mode_count);
+                s.saddle_force_n == 0.0 && s.mode_velocities_mps[..active].iter().all(|&v| v == 0.0)
+            })
+        {
+            match &mut out.main {
+                Main::Mono(m) => m[..n].fill(0.0),
+                Main::Stereo(l, r) => {
+                    l[..n].fill(0.0);
+                    r[..n].fill(0.0);
+                }
+            }
+            if let Some((ml, mr)) = &mut out.mic {
+                ml[..n].fill(0.0);
+                mr[..n].fill(0.0);
+            }
+            if let Some(p) = &mut out.piezo {
+                p[..n].fill(0.0);
+            }
+            return;
+        }
+
         let a = self.smooth_alpha;
         let b = 1.0 - a;
 
@@ -388,11 +442,19 @@ impl Transducers for AcousticTransducers {
             let mix = self.piezo_mix_cur;
             let (w_piezo, w_mic) = (mix * FRAC_PI_2).sin_cos();
             let g = self.gain_cur;
-            let main_l = flush_denormal_f32((w_mic * mic_l + w_piezo * piezo_aligned) * g);
-            let main_r = flush_denormal_f32((w_mic * mic_r + w_piezo * piezo_aligned) * g);
+            let mut main_l = (w_mic * mic_l + w_piezo * piezo_aligned) * g;
+            let mut main_r = (w_mic * mic_r + w_piezo * piezo_aligned) * g;
+            let quiet_out = self.out_peak < 1.0e-18;
+            if quiet_out {
+                main_l = flush_denormal_f32(main_l);
+                main_r = flush_denormal_f32(main_r);
+            }
 
             match &mut out.main {
-                Main::Mono(m) => m[i] = flush_denormal_f32(0.5 * (main_l + main_r)),
+                Main::Mono(m) => {
+                    let mono = 0.5 * (main_l + main_r);
+                    m[i] = if quiet_out { flush_denormal_f32(mono) } else { mono };
+                }
                 Main::Stereo(l, r) => {
                     l[i] = main_l;
                     r[i] = main_r;
@@ -406,14 +468,13 @@ impl Transducers for AcousticTransducers {
                 p[i] = piezo_immediate;
             }
 
-            self.out_peak = flush_denormal_f32(
-                (self.out_peak * self.peak_decay)
-                    .max(main_l.abs())
-                    .max(main_r.abs())
-                    .max(mic_l.abs())
-                    .max(mic_r.abs())
-                    .max(piezo_immediate.abs()),
-            );
+            let next_peak = (self.out_peak * self.peak_decay)
+                .max(main_l.abs())
+                .max(main_r.abs())
+                .max(mic_l.abs())
+                .max(mic_r.abs())
+                .max(piezo_immediate.abs());
+            self.out_peak = if quiet_out { flush_denormal_f32(next_peak) } else { next_peak };
         }
     }
 
@@ -1783,5 +1844,56 @@ mod tests {
                 assert_eq!(sub, 0, "mix={mix} {bus}: found {sub} subnormal f32 samples");
             }
         }
+    }
+
+    #[test]
+    fn transducer_idle_fast_path_preserves_bit_identity_and_wakes_cleanly() {
+        let fs = 48_000.0f32;
+        let def = test_def(false);
+        let ctl = MicControls {
+            mic_distance_m: 0.35,
+            mic_angle_deg: 20.0,
+            width: 0.4,
+            piezo_mix: 0.5,
+            gain_db: -6.0,
+        };
+        let idle_len = 24_000usize;
+        let wake_len = 12_000usize;
+        let total = idle_len + wake_len;
+
+        let render = |block: usize| {
+            let mut tr = AcousticTransducers::prepare(&def, fs, block).unwrap();
+            let mut port = vec![BridgePortOutput::default(); total];
+            // Wake from idle at `idle_len` with a finite saddle & modal impulse.
+            port[idle_len] = BridgePortOutput {
+                saddle_force_n: 2.5,
+                active_modes: 1,
+                mode_velocities_mps: [0.02, 0.0, 0.0, 0.0, 0.0, 0.0],
+            };
+            let (mut l, mut r) = (vec![1.0f32; total], vec![1.0f32; total]);
+            let (mut ml, mut mr) = (vec![1.0f32; total], vec![1.0f32; total]);
+            let mut p = vec![1.0f32; total];
+            for off in (0..total).step_by(block) {
+                let end = (off + block).min(total);
+                tr.process(
+                    &port[off..end],
+                    &ctl,
+                    OutputBuses {
+                        main: Main::Stereo(&mut l[off..end], &mut r[off..end]),
+                        mic: Some((&mut ml[off..end], &mut mr[off..end])),
+                        piezo: Some(&mut p[off..end]),
+                    },
+                );
+            }
+            (l, r, ml, mr, p)
+        };
+
+        let (l128, r128, ml128, mr128, p128) = render(128);
+        let (l31, r31, ml31, mr31, p31) = render(31);
+        assert!(l128[..idle_len].iter().all(|&x| x == 0.0));
+        assert!(ml128[..idle_len].iter().all(|&x| x == 0.0));
+        assert!(p128[..idle_len].iter().all(|&x| x == 0.0));
+        assert!(l128[idle_len..].iter().any(|&x| x.abs() > 1e-3), "must wake cleanly from idle");
+        assert_eq!((l128, r128, ml128, mr128, p128), (l31, r31, ml31, mr31, p31));
     }
 }

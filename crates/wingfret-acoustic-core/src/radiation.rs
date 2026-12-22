@@ -171,18 +171,21 @@ pub struct TapDelayChannel {
     peak_decay: f32,
     max_delay_samples: usize,
     tail_left: usize,
+    zero_run: usize,
 }
 
 impl TapDelayChannel {
     pub fn new(delay_len: usize, fs_hz: f32) -> Self {
         let max_delay_samples =
             ((MAX_MIC_DISTANCE_M / SPEED_OF_SOUND_MPS) * fs_hz).ceil() as usize + 4;
+        let max_delay_samples = max_delay_samples.min(delay_len);
         Self {
             line: DelayLine::new(delay_len),
             peak_track: 0.0,
             peak_decay: (-1.0 / (PEAK_DECAY_MS * 0.001 * fs_hz.max(1.0))).exp(),
-            max_delay_samples: max_delay_samples.min(delay_len),
+            max_delay_samples,
             tail_left: 0,
+            zero_run: max_delay_samples + 1,
         }
     }
 
@@ -193,21 +196,45 @@ impl TapDelayChannel {
     /// `x`, `get(1)` and `get(2)`.
     #[inline]
     pub fn process(&mut self, x: f32, delay_a: f32, delay_b: f32, blend: f32) -> f32 {
-        let x = if x.is_finite() { flush_denormal_f32(x) } else { 0.0 };
+        let quiet = self.peak_track < 1.0e-18;
+        let x = if !x.is_finite() {
+            0.0
+        } else if quiet {
+            flush_denormal_f32(x)
+        } else {
+            x
+        };
         let y_a = self.read_with_current(x, delay_a);
-        let y = flush_denormal_f32(if blend > 0.0 {
+        let mut y = if blend > 0.0 {
             let y_b = self.read_with_current(x, delay_b);
             y_a * (1.0 - blend) + y_b * blend
         } else {
             y_a
-        });
+        };
         self.line.push(x);
-        let level = x.abs().max(y.abs());
-        self.peak_track = flush_denormal_f32((self.peak_track * self.peak_decay).max(level));
-        if level >= TRANSDUCER_SILENCE_THRESHOLD {
-            self.tail_left = self.max_delay_samples;
+        if quiet {
+            y = flush_denormal_f32(y);
+            let level = x.abs().max(y.abs());
+            self.peak_track = flush_denormal_f32((self.peak_track * self.peak_decay).max(level));
+            self.tail_left = if level >= TRANSDUCER_SILENCE_THRESHOLD {
+                self.max_delay_samples
+            } else {
+                self.tail_left.saturating_sub(1)
+            };
+            if x == 0.0 && y == 0.0 {
+                self.zero_run = self.zero_run.saturating_add(1);
+            } else {
+                self.zero_run = 0;
+            }
         } else {
-            self.tail_left = self.tail_left.saturating_sub(1);
+            let level = x.abs().max(y.abs());
+            self.peak_track = (self.peak_track * self.peak_decay).max(level);
+            if level >= TRANSDUCER_SILENCE_THRESHOLD {
+                self.tail_left = self.max_delay_samples;
+            } else {
+                self.tail_left = self.tail_left.saturating_sub(1);
+            }
+            self.zero_run = 0;
         }
         y
     }
@@ -233,10 +260,17 @@ impl TapDelayChannel {
         self.tail_left == 0 && self.peak_track < TRANSDUCER_SILENCE_THRESHOLD
     }
 
+    /// True only once every cell in flight and tracked peak are exact zero.
+    #[inline]
+    pub fn is_at_rest(&self) -> bool {
+        self.tail_left == 0 && self.peak_track == 0.0 && self.zero_run > self.max_delay_samples
+    }
+
     pub fn reset(&mut self) {
         self.line.clear();
         self.peak_track = 0.0;
         self.tail_left = 0;
+        self.zero_run = self.max_delay_samples + 1;
     }
 }
 

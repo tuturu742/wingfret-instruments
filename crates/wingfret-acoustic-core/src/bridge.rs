@@ -42,10 +42,11 @@ const MODAL_VELOCITY_LIMIT_MPS: f64 = 100.0;
 /// Maximum modal velocity magnitude (m/s) reachable via repeated `body_knock` injections.
 const KNOCK_VELOCITY_CAP_MPS: f64 = 0.20;
 /// Per-sample output denormal floor (`-480 dB`) so `BridgePortOutput` never emits `f32`
-/// subnormals (`< 1.18e-38`) and idle modes settle deterministically to exact zero.
+/// subnormals (`< 1.18e-38`).
 const PORT_DENORMAL_FLOOR: f64 = 1.0e-24;
-/// Per-mode energy floor (J, matching `0.5 * m * (1e-24)^2`) for passive exact-zero settling.
-const MODE_REST_ENERGY_J: f64 = 1.0e-48;
+/// Body modal energy threshold (`-180 dB` equivalent, 60 dB below `is_silent()`'s `1e-18 J`)
+/// required alongside string sleep before the bank clears residual state and sleeps.
+const SLEEP_BODY_ENERGY_J: f64 = 1.0e-24;
 
 #[inline]
 fn flush_port_f32(x: f64) -> f32 {
@@ -290,15 +291,8 @@ impl PassiveBridge {
             {
                 broken = true;
             }
-            let next_energy =
-                0.5 * (m.mass_kg * v_next * v_next + m.stiffness_n_per_m * x_next * x_next);
-            if next_energy < MODE_REST_ENERGY_J {
-                m.v_mps = 0.0;
-                m.x_m = 0.0;
-            } else {
-                m.v_mps = v_next;
-                m.x_m = x_next;
-            }
+            m.v_mps = v_next;
+            m.x_m = x_next;
             diss += m.damping_ns_per_m * v_bar_k * v_bar_k;
             out.mode_velocities_mps[k] = flush_port_f32(v_bar_k);
         }
@@ -364,10 +358,9 @@ impl PassiveBridge {
         self.body_energy_j() < 1.0e-18
     }
 
-    /// True only once every modal state has settled to exact zero and knock cooldown has expired.
-    pub fn is_at_rest(&self) -> bool {
-        self.knock_cooldown_left == 0
-            && self.modes[..self.mode_count].iter().all(|m| m.v_mps == 0.0 && m.x_m == 0.0)
+    /// True once knock cooldown has expired and modal energy is below the `-180 dB` sleep floor.
+    pub fn is_below_sleep(&self) -> bool {
+        self.knock_cooldown_left == 0 && self.body_energy_j() < SLEEP_BODY_ENERGY_J
     }
 
     pub fn reset(&mut self) {
