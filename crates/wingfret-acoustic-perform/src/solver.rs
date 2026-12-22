@@ -10,11 +10,17 @@
 //! 3. missed retakes: a key whose own pitch still rings on a released course goes back to
 //!    that course, as a player re-striking a note picks the same string;
 //! 4. ringing courses of another pitch cut short (a silent course is preferred);
-//! 5. hand span in frets over all fretted notes, new and still held (open strings are free);
-//! 6. hand shift: frets outside the reach of the remembered hand position;
-//! 7. sum of frets above the capo;
-//! 8. level, then youth, of the ringing notes cut: the quieter and older one goes first;
-//! 9. the assignment that gives lower keys to lower-numbered courses.
+//! 5. stretch: the distance along the neck, beyond what a hand covers, between the lowest and
+//!    highest fretted notes, new and still held (open strings are free);
+//! 6. hand span in frets over the same notes;
+//! 7. hand shift: frets outside the reach of the remembered hand position;
+//! 8. sum of frets above the capo;
+//! 9. level, then youth, of the ringing notes cut: the quieter and older one goes first;
+//! 10. the assignment that gives lower keys to lower-numbered courses.
+//!
+//! Reach is a distance, [`HAND_REACH_M`], not a count of frets: frets narrow up the neck and
+//! with a shorter scale, so the same hand covers three frets above the first on a long scale,
+//! six from the twelfth, and five in first position on a concert ukulele.
 //!
 //! A chosen course is honoured or refused; it is never moved to satisfy a preference.
 //! The solver keeps no state: the engine passes the board, including the hand position it
@@ -49,8 +55,13 @@ pub struct Placement {
 /// ideal string: a harmonic is a whole multiple of the string's pitch, not a tempered note.
 pub const HARMONIC_KEYS: [(u8, u8); 4] = [(12, 2), (19, 3), (24, 4), (28, 5)];
 
-/// Frets the hand covers without moving, index to little finger.
-pub const HAND_REACH_FRETS: u8 = 3;
+/// The distance along the neck a hand covers without moving, index to little finger, in
+/// metres. Frets 1 to 4 on a 648 mm scale are 97 mm apart.
+pub const HAND_REACH_M: f64 = 0.100;
+
+/// Fret positions are tabulated up to this fret; a higher one counts as this one.
+const FRET_TABLE: usize = 48;
+const REACH_TENTH_MM: u16 = (HAND_REACH_M * 10_000.0) as u16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Occupancy {
@@ -107,6 +118,8 @@ struct Cost {
     /// Sum of the partial numbers of the harmonics: the lowest partial that can sound a key
     /// is the strongest and the easiest to play.
     partials: u8,
+    /// Tenths of a millimetre by which the fretted notes span more than a hand covers.
+    stretch: u16,
     span: u8,
     shift: u16,
     frets: u16,
@@ -121,6 +134,8 @@ pub struct Solver {
     open: [u8; MAX_COURSES],
     first: [u8; MAX_COURSES],
     last: [u8; MAX_COURSES],
+    /// Distance of each absolute fret from the nut, in tenths of a millimetre.
+    fret_pos: [u16; FRET_TABLE],
 }
 
 struct Search<'a> {
@@ -141,7 +156,11 @@ impl Solver {
             open: [0; MAX_COURSES],
             first: [0; MAX_COURSES],
             last: [0; MAX_COURSES],
+            fret_pos: [0; FRET_TABLE],
         };
+        // The neck's scale: a course's scale length is defined at its first fret, so the
+        // whole neck is that length carried back to the nut. The longest course decides.
+        let mut neck_m = 0.0f64;
         for (c, course) in def.courses.iter().take(MAX_COURSES).enumerate() {
             let slot =
                 usize::from(course.primary_member.min(course.count.saturating_sub(1)).min(1));
@@ -149,8 +168,46 @@ impl Solver {
             s.open[c] = def.members.get(member).map_or(0, |m| m.open_midi);
             s.first[c] = course.first_fret;
             s.last[c] = course.last_fret;
+            let scale_m = def.members.get(member).map_or(0.0, |m| m.scale_length_m);
+            if scale_m.is_finite() && scale_m > 0.0 {
+                neck_m = neck_m.max(scale_m * (f64::from(course.first_fret) / 12.0).exp2());
+            }
+        }
+        for (fret, pos) in s.fret_pos.iter_mut().enumerate() {
+            let from_nut_m = neck_m * (1.0 - (-(fret as f64) / 12.0).exp2());
+            *pos = (from_nut_m * 10_000.0).round().clamp(0.0, f64::from(u16::MAX)) as u16;
         }
         s
+    }
+
+    /// Distance of an absolute fret from the nut, in tenths of a millimetre.
+    fn fret_pos(&self, fret: u8) -> u16 {
+        self.fret_pos[usize::from(fret).min(FRET_TABLE - 1)]
+    }
+
+    /// The highest fret a hand whose index finger is at `hand` covers without moving.
+    pub fn reach_top(&self, hand: u8) -> u8 {
+        let limit = self.fret_pos(hand).saturating_add(REACH_TENTH_MM);
+        let mut top = hand;
+        while usize::from(top) + 1 < FRET_TABLE && self.fret_pos(top + 1) <= limit {
+            top += 1;
+        }
+        top
+    }
+
+    /// The lowest index-finger fret from which a hand still covers `fret`.
+    pub fn reach_bottom(&self, fret: u8) -> u8 {
+        let fret = fret.min(FRET_TABLE as u8 - 1);
+        let mut bottom = fret;
+        while bottom > 0 && self.fret_pos(fret) - self.fret_pos(bottom - 1) <= REACH_TENTH_MM {
+            bottom -= 1;
+        }
+        bottom
+    }
+
+    /// Where the hand is after fretting `fret`: it moves only as far as it must.
+    pub fn hand_after(&self, hand: Option<u8>, fret: u8) -> u8 {
+        hand.map_or(fret, |hand| hand.min(fret).max(self.reach_bottom(fret)))
     }
 
     pub fn courses(&self) -> usize {
@@ -272,6 +329,7 @@ impl Search<'_> {
             missed_retakes: 0,
             ringing_cut: 0,
             partials: 0,
+            stretch: 0,
             span: 0,
             shift: 0,
             frets: 0,
@@ -311,7 +369,7 @@ impl Search<'_> {
                 low = low.min(p.stop_frets);
                 high = high.max(p.stop_frets);
                 if let Some(hand) = board.hand {
-                    let reach = hand.saturating_add(HAND_REACH_FRETS);
+                    let reach = self.solver.reach_top(hand);
                     cost.shift += u16::from(hand.saturating_sub(p.stop_frets))
                         + u16::from(p.stop_frets.saturating_sub(reach));
                 }
@@ -328,6 +386,10 @@ impl Search<'_> {
             }
         }
         cost.span = high.saturating_sub(low);
+        if high > low {
+            let apart = self.solver.fret_pos(high) - self.solver.fret_pos(low);
+            cost.stretch = apart.saturating_sub(REACH_TENTH_MM);
+        }
         cost
     }
 

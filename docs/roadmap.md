@@ -373,6 +373,15 @@ Stiffness sharpens every partial further, by up to
 are right is for the fit to say. On an octave pair both strings are touched, so the course
 sounds the harmonic and its octave. Fretted harmonics are not supported.
 
+The solver measures the hand's reach along the neck, 100 mm, where it used to count three
+frets. Frets narrow up the neck and with a shorter scale, so the same hand covers three frets
+above the first on a long scale, four from the seventh, six from the twelfth, and five in
+first position on a concert ukulele. A span wider than the hand is the first thing avoided
+among fingerings; within the hand, the span in frets still prefers the compact shape. Low on
+a long neck nothing changes. With the hand remembered at the sixth fret or above, a note one
+fret under the hand that used to move the hand down is now taken higher on the string below,
+inside the hand. Whether that is the better choice for tone is for listening.
+
 The engine gives an editor a display snapshot on request: a fixed-size value of 800 bytes
 with, for each course, whether it is idle, held, ringing or damped, the fret, gesture and
 stroke of its latest attack, each string's sounding pitch, latest strike and level, and a
