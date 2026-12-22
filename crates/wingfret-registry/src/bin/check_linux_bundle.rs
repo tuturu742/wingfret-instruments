@@ -5,7 +5,36 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Path;
-use wingfret_registry::PACKAGED;
+use wingfret_registry::{Bundle, PACKAGED};
+
+// A release stage belongs to one package. Never apply this to shared user preset roots.
+fn check_dirs(dir: &Path, expected: &[&str]) -> io::Result<()> {
+    for entry in dir.read_dir().map_err(|e| io::Error::other(format!("{}: {e}", dir.display())))? {
+        let entry = entry?;
+        let known = entry.file_name().to_str().is_some_and(|s| expected.contains(&s));
+        if !known || !entry.file_type()?.is_dir() {
+            return Err(io::Error::other(format!(
+                "unexpected preset entry {}",
+                entry.path().display()
+            )));
+        }
+    }
+    for name in expected {
+        let path = dir.join(name);
+        if !path.is_dir() {
+            return Err(io::Error::other(format!("missing preset directory {}", path.display())));
+        }
+    }
+    Ok(())
+}
+
+fn check_preset_tree(root: &Path, bundle: &Bundle) -> io::Result<()> {
+    let classes: Vec<_> = bundle.classes.iter().map(|class| class.preset_dir).collect();
+    check_dirs(root, &["clap", "vst3"])?;
+    check_dirs(&root.join("clap"), &classes)?;
+    check_dirs(&root.join("vst3"), &[bundle.vendor])?;
+    check_dirs(&root.join("vst3").join(bundle.vendor), &classes)
+}
 
 fn require_file(path: &Path) -> io::Result<()> {
     if !path.is_file() || path.metadata()?.len() == 0 {
@@ -64,6 +93,7 @@ fn main() -> io::Result<()> {
     let name = bundle.name;
     require_file(&root.join(format!("{name}.clap")))?;
     require_file(&root.join(format!("{name}.vst3/Contents/x86_64-linux/{name}.so")))?;
+    check_preset_tree(&root.join("presets"), bundle)?;
     for class in bundle.classes {
         let clap = root.join("presets/clap").join(class.preset_dir);
         let vst = root.join("presets/vst3").join(bundle.vendor).join(class.preset_dir);
@@ -109,4 +139,28 @@ fn rejects_a_different_class_state_or_chunk_layout() {
         bad[i] ^= 1;
         assert!(!matching_state(&bad, vst, id), "changed CLAP byte {i}");
     }
+}
+
+#[test]
+fn rejects_stale_classes_and_vendors_in_a_single_bundle_stage() -> io::Result<()> {
+    use wingfret_registry::ELECTRIC;
+    let root = std::env::temp_dir().join(format!("wingfret-stage-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let clap = root.join("clap");
+    let vst = root.join("vst3").join(ELECTRIC.vendor);
+    for class in ELECTRIC.classes {
+        fs::create_dir_all(clap.join(class.preset_dir))?;
+        fs::create_dir_all(vst.join(class.preset_dir))?;
+    }
+    check_preset_tree(&root, &ELECTRIC)?;
+    for parent in [&root, &clap, &root.join("vst3"), &vst] {
+        let extra = parent.join("Stale");
+        fs::create_dir(&extra)?;
+        let error = check_preset_tree(&root, &ELECTRIC).unwrap_err();
+        assert!(error.to_string().contains("Stale"));
+        fs::remove_dir(extra)?;
+    }
+    fs::remove_dir(vst.join(ELECTRIC.classes[0].preset_dir))?;
+    assert!(check_preset_tree(&root, &ELECTRIC).is_err());
+    fs::remove_dir_all(root)
 }

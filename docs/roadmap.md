@@ -321,7 +321,9 @@ that both electric plugin files are present and nonempty. For each registered
 class it compares CLAP and VST3 preset names and state bytes, then checks the
 VST3 preset class ID against the registry. The exporter's read-only `--check`
 compares each class directory with the factory catalogue, catching missing,
-extra or outdated presets even when both formats agree. Multi-bundle
+extra or outdated presets even when both formats agree. The registry check rejects
+unexpected formats, vendors and classes in an isolated package staging directory.
+Shared installation directories can contain other packages. Multi-bundle
 packaging checks and native host tests remain open.
 
 ## Acoustic development
