@@ -14,8 +14,8 @@ once, at excitation, using `velocity.powf(velocity_exponent)`. The neutral value
 Course assignment uses the original velocity. The bank receives the mapped
 strength, and body knocks supply their own strength directly.
 
-Two independent slopes describe how a pick strike brightens with velocity.
-Both are zero in all current models. Engine integration and fitting are pending.
+Two independent slopes describe how a plucked strike brightens with velocity.
+Both default to zero in the launch models.
 Use the normalized velocity before the strength curve, with `d = velocity - 0.60`.
 
 * `velocity_hardness` ranges from 0 to 1. Pick stiffness is
@@ -25,6 +25,9 @@ Use the normalized velocity before the strength curve, with `d = velocity - 0.60
   as velocity rises. At the maximum slope the duration falls from 9.85 ms to
   0.218 ms, inside the bank's 0.1 to 10 ms limits.
 
+Picks and picked harmonics use both slopes. Finger, thumb and nail strokes
+use the contact slope alone. Neither slope changes taps, hammers or dead notes.
+
 ## Controls
 
 `Controls` uses physical units. Finite updates clamp to the supported range.
@@ -33,7 +36,7 @@ checked against `Control::ALL`.
 
 | Persistent key | Range | Default |
 |---|---|---|
-| `pluck_pos_m` | 0.03–0.30 m from bridge | 0.12 m |
+| `pluck_pos_m` | 0.03–0.30 m from bridge, maximum for harmonics | 0.12 m |
 | `hardness` | 0 soft to 1 hard | 0.45 |
 | `palm_mute` | 0–1 | 0 |
 | `strum_ms` | 0–120 ms across chord | 24 ms in strum mode |
@@ -49,6 +52,13 @@ checked against `Control::ALL`.
 | `reference_hz` | 415–466 Hz | 440 Hz |
 | `bend_range` | 1–12 semitones | 2 |
 | `release_mute` | 0 ringing to 1 damped | 0.5 |
+
+For a natural harmonic, the finger touches the string at `L / n` from the
+bridge. The pick strikes at `min(pluck_pos_m, L / (2 * n))` so it stays at
+or before the first antinode. Here `L` is each member's vibrating length in
+metres after applying the capo, and `n` is the requested partial (2 through 5).
+For example, on a 0.64 m string the fourth harmonic limits the default 0.12 m
+strike to 0.08 m. The control value stays unchanged for the next ordinary note.
 
 ## Performance rules
 
