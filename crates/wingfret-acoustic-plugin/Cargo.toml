@@ -8,6 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+nice-plug = { version = "0.4.2", features = ["assert_process_allocs"] }
 wingfret-acoustic-perform = { path = "../wingfret-acoustic-perform" }
 wingfret-acoustic-def = { path = "../wingfret-acoustic-def" }
 wingfret-registry = { path = "../wingfret-registry" }

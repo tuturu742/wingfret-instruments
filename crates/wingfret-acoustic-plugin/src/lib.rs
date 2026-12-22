@@ -1,5 +1,7 @@
 //! Host-facing acoustic routing. No plugin symbols are exported until the playable
 //! adapter is ready. Keep the electric plugin out of this dependency graph.
+mod host;
+pub use host::AUDIO_IO_LAYOUTS;
 
 use wingfret_acoustic_def::{
     AcousticEvent, AcousticVoiceBank, ControlChange, Main, OutputBuses, RenderHarness, Timed,

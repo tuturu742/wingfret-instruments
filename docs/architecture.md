@@ -340,7 +340,7 @@ A simple, usable rig for testing and for players without external amp plugins. B
 ## 9. Plugin shell
 
 ### 9.1 Framework
-Keep framework-specific code inside each family's plugin adapter.
+Each plugin adapter uses `nice-plug` directly. Keep the adapters independent of one another.
 Electric guitars and basses continue to share `wingfret-plugin`. Acoustic instruments use
 `wingfret-acoustic-plugin`. Each adapter translates host layouts and events into the engine's
 own types so the same engine can run in a headless renderer.

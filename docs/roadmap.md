@@ -345,8 +345,10 @@ Each family can now use the plugin framework in its own adapter. The existing
 electric guitar and bass bundle keeps its identities and saved state.
 
 The acoustic adapter library `wingfret-acoustic-plugin` pins stereo Main with stereo Mic and mono Piezo,
-then stereo alone and mono alone. It binds host channels without copying and
-tests a steel six-string render. Bufferless event flushes are supported. On
+then stereo alone and mono alone. Framework layout descriptors round-trip through
+initialization lookup with explicit bus names and channel counts. The adapter binds
+host channels without copying. A steel six-string render exercises all three layouts.
+Bufferless event flushes are supported. On
 malformed output layouts the adapter clears only the active frames and advances
 the full block through a preallocated discard buffer, preserving timed releases
 and automation. Framework exports, the editor, host recall and
