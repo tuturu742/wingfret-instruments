@@ -2922,6 +2922,14 @@ dependencies = [
  "wingfret-core",
  "wingfret-instrument",
  "wingfret-perform",
+ "wingfret-registry",
+]
+
+[[package]]
+name = "wingfret-registry"
+version = "0.1.0"
+dependencies = [
+ "toml",
 ]
 
 [[package]]

@@ -674,6 +674,25 @@ mod tests {
     }
 
     #[test]
+    fn exported_classes_match_the_registry() {
+        use wingfret_registry::{BASS, Class, ELECTRIC, GUITARS};
+
+        fn check_class<P: ClapPlugin + Vst3Plugin>(identity: Class) {
+            assert_eq!(P::NAME, identity.name);
+            assert_eq!(P::VENDOR, ELECTRIC.vendor);
+            assert_eq!(P::CLAP_ID, identity.clap_id);
+            assert_eq!(P::VST3_CLASS_ID, identity.vst3_id);
+            assert_eq!(state::STATE_VERSION, identity.state_version);
+            assert_eq!(P::NAME, identity.preset_dir);
+        }
+
+        assert_eq!(env!("CARGO_PKG_NAME"), ELECTRIC.package);
+        assert_eq!(ELECTRIC.classes, &[GUITARS, BASS]);
+        check_class::<WingfretGuitars>(GUITARS);
+        check_class::<WingfretBass>(BASS);
+    }
+
+    #[test]
     fn guitar_entry_keeps_its_ids() {
         assert_eq!(Guitars::CLAP_ID, "io.github.wingfret.guitars");
         assert_eq!(&Guitars::VST3_ID, b"WingfretGuitars1");
