@@ -615,27 +615,7 @@ impl AcousticVoiceBank for AcousticBank {
         };
         let u0 = (pos_m / vib_len_m).clamp(0.02, 0.90);
         let n_line = v.n_line.clamp(MIN_LOOP_SAMPLES, self.max_loop);
-        let half = 0.5 * n_line;
         let last = n_line.ceil() as usize;
-
-        let contact_ms = if e.contact_ms.is_finite() { e.contact_ms.clamp(0.1, 10.0) } else { 1.0 };
-        let (width_frac, amp_scale, is_strike) = match e.kind {
-            AcousticExcitationKind::Pick { stiffness } => {
-                let st = stiffness.clamp(0.0, 1.0);
-                (0.015 + (1.0 - st) * 0.045, 1.0, false)
-            }
-            AcousticExcitationKind::Nail => (0.025, 0.95, false),
-            AcousticExcitationKind::Finger => (0.065, 0.85, false),
-            AcousticExcitationKind::Thumb => (0.095, 0.90, false),
-            AcousticExcitationKind::Hammer => (0.045, 0.25, true),
-            AcousticExcitationKind::StringTap => (0.035, 0.35, true),
-            AcousticExcitationKind::Dead => (0.05, 0.45, false),
-        };
-        // Combine spatial contact width with release slip duration.
-        let slip_frac = (contact_ms * 0.001 * fs / half.max(1.0)).clamp(0.005, 0.18);
-        let w = (width_frac + 0.35 * slip_frac).clamp(0.01, 0.25);
-        let sign = if e.upstroke { -1.0 } else { 1.0 };
-        let peak = sign * PLUCK_PEAK_MPS * strength * amp_scale;
 
         // The delay line omits the time spent in the bridge and nut filters.
         // Centre each at its physical endpoint, as in the electric waveguide.
@@ -643,33 +623,141 @@ impl AcousticVoiceBank for AcousticBank {
         let offset = 0.5 * (v.loss_delay + v.bridge_delay).max(0.0);
         let period = n_line + 2.0 * offset + v.fold_delay;
         let length = 0.5 * period;
-        let profile = |z: f32| {
-            let z = if z >= period { z.rem_euclid(period) } else { z };
-            let right = z <= length;
-            let u = if right { z } else { period - z };
-            wave_profile(u / length, u0, w, is_strike, right)
+        let inv_len = 1.0 / length.max(1.0);
+
+        let contact_ms = if e.contact_ms.is_finite() { e.contact_ms.clamp(0.1, 10.0) } else { 1.0 };
+        let (tau_slow_ms, crisp, amp_scale, is_strike) = match e.kind {
+            AcousticExcitationKind::Pick { stiffness } => {
+                let st = if stiffness.is_finite() { stiffness.clamp(0.0, 1.0) } else { 0.5 };
+                let tau_s = 0.08 + (1.0 - st) * 0.14 + 0.03 * contact_ms;
+                let cr = (0.08 + 0.36 * st) / (1.0 + 0.25 * contact_ms);
+                (tau_s, cr, 1.0, false)
+            }
+            AcousticExcitationKind::Nail => {
+                (0.10 + 0.03 * contact_ms, 0.24 / (1.0 + 0.25 * contact_ms), 0.95, false)
+            }
+            AcousticExcitationKind::Finger => {
+                (0.24 + 0.04 * contact_ms, 0.03 / (1.0 + 0.25 * contact_ms), 0.85, false)
+            }
+            AcousticExcitationKind::Thumb => (0.38 + 0.06 * contact_ms, 0.01, 0.90, false),
+            AcousticExcitationKind::Hammer => (0.045, 0.0, 0.25, true),
+            AcousticExcitationKind::StringTap => (0.035, 0.0, 0.35, true),
+            AcousticExcitationKind::Dead => (0.24 + 0.04 * contact_ms, 0.05, 0.45, false),
         };
-        // Remove DC over the whole period, including the stretches in the filters.
+        // Convert physical release time constants (ms) to normalized string coordinates using the
+        // full physical half-period (including bridge/nut filter delays) so excitation corner
+        // frequencies stay pitch- and sample-rate-invariant and contact_ms remains active across
+        // all strings and frets.
+        let min_w = (0.5 * inv_len).min(0.25);
+        let (w_slow, w_fast) = if is_strike {
+            let slip = (0.035 * contact_ms * 0.001 * fs * inv_len).clamp(0.0, 0.35);
+            ((tau_slow_ms + slip).clamp(0.01, 0.35), min_w)
+        } else {
+            let tau_fast_ms = 0.022 + 0.010 * contact_ms;
+            let ws = (tau_slow_ms * 0.001 * fs * inv_len).clamp(min_w, 0.45);
+            let wf = (tau_fast_ms * 0.001 * fs * inv_len).clamp(min_w, ws.max(min_w));
+            (ws, wf)
+        };
+        let sign = if e.upstroke { -1.0 } else { 1.0 };
+        let peak = sign * PLUCK_PEAK_MPS * strength * amp_scale;
+
         let count = period.ceil() as usize;
-        let mean = (0..count).map(|k| profile(k as f32 * (period / count as f32))).sum::<f32>()
-            / count as f32;
-        let wave = |z| peak * (profile(z) - mean);
-        // Cell 1 is the last sample pushed. Include the extra interpolation tap.
-        for cell in 1..=last + 1 {
-            let z = (cell - 1) as f32 + offset + if cell >= v.fold { v.fold_delay } else { 0.0 };
-            v.line.add(cell, wave(z));
-        }
-        // Seed the two filters from the same travelling wave. Add only the
-        // new excitation, preserving the existing state on a ringing string.
-        // The fold reads after the next push, the loss filter before it.
+        let preroll = |d: f32| ((4.0 * d + 64.0).min(period) as usize).min(4096);
         let mut disp = v.disp.zeroed();
         let mut loss = v.loss.zeroed();
-        let preroll = |d: f32| ((4.0 * d + 64.0).min(period) as usize).min(4096);
-        for i in (1..=preroll(v.fold_delay)).rev() {
-            disp.process(wave(v.fold as f32 - 2.0 + offset + i as f32));
-        }
-        for i in (1..=preroll(v.loss_delay)).rev() {
-            loss.process(wave(period - offset - 1.0 + i as f32));
+
+        if is_strike {
+            let profile = |z: f32| {
+                let z = if z >= period { z.rem_euclid(period) } else { z };
+                let right = z <= length;
+                let u = if right { z } else { period - z };
+                strike_profile(u * inv_len, u0, w_slow, right)
+            };
+            let mean = (0..count).map(|k| profile(k as f32 * (period / count as f32))).sum::<f32>()
+                / count as f32;
+            let wave = |z| peak * (profile(z) - mean);
+            for cell in 1..=last + 1 {
+                let z =
+                    (cell - 1) as f32 + offset + if cell >= v.fold { v.fold_delay } else { 0.0 };
+                v.line.add(cell, wave(z));
+            }
+            for i in (1..=preroll(v.fold_delay)).rev() {
+                disp.process(wave(v.fold as f32 - 2.0 + offset + i as f32));
+            }
+            for i in (1..=preroll(v.loss_delay)).rev() {
+                loss.process(wave(period - offset - 1.0 + i as f32));
+            }
+        } else {
+            let k_slow = PeriodicLaplaceKernel::new(u0, w_slow);
+            let k_fast = PeriodicLaplaceKernel::new(u0, w_fast);
+            let w_s = 1.0 - crisp;
+            let w_f = crisp;
+
+            // Remove DC over the whole period, including the stretches in the filters, in O(1).
+            let dz = period / count as f32;
+            let du = dz * inv_len;
+            let n_r = ((length / dz).floor() as usize + 1).min(count);
+            let n_l = count - n_r;
+            let u_l_start = (period - n_r as f32 * dz) * inv_len;
+            let sum_s = k_slow.sum_segment(0.0, du, n_r) + k_slow.sum_segment(u_l_start, -du, n_l);
+            let sum_f = k_fast.sum_segment(0.0, du, n_r) + k_fast.sum_segment(u_l_start, -du, n_l);
+            let mean = (w_s * sum_s + w_f * sum_f) / count as f32;
+            let mean_shift = -peak * mean;
+
+            let wave = |z: f32| {
+                let z = if z >= period { z.rem_euclid(period) } else { z };
+                let u = (if z <= length { z } else { period - z }) * inv_len;
+                peak * (w_s * k_slow.eval(u) + w_f * k_fast.eval(u) - mean)
+            };
+
+            // Cell 1 is the last sample pushed. Include the extra interpolation tap.
+            // Split at v.fold into two uniform-z spans and fill with zero per-cell exp().
+            let fold = v.fold.min(last + 2);
+            let pre_len = fold.saturating_sub(1);
+            if pre_len > 0 {
+                add_pluck_z_span(
+                    &mut v.line,
+                    1,
+                    pre_len,
+                    offset,
+                    period,
+                    length,
+                    inv_len,
+                    &k_slow,
+                    &k_fast,
+                    peak * w_s,
+                    peak * w_f,
+                    mean_shift,
+                );
+            }
+            if fold <= last + 1 {
+                let post_len = last + 2 - fold;
+                let z_start = (fold - 1) as f32 + offset + v.fold_delay;
+                add_pluck_z_span(
+                    &mut v.line,
+                    fold,
+                    post_len,
+                    z_start,
+                    period,
+                    length,
+                    inv_len,
+                    &k_slow,
+                    &k_fast,
+                    peak * w_s,
+                    peak * w_f,
+                    mean_shift,
+                );
+            }
+
+            // Seed the two filters from the same travelling wave. Add only the
+            // new excitation, preserving the existing state on a ringing string.
+            // The fold reads after the next push, the loss filter before it.
+            for i in (1..=preroll(v.fold_delay)).rev() {
+                disp.process(wave(v.fold as f32 - 2.0 + offset + i as f32));
+            }
+            for i in (1..=preroll(v.loss_delay)).rev() {
+                loss.process(wave(period - offset - 1.0 + i as f32));
+            }
         }
         v.disp.add_state(&disp);
         v.loss.add_state(&loss);
@@ -984,23 +1072,251 @@ fn fold_index(n_line: f32) -> usize {
     (0.5 * n_line).round().max(2.0) as usize
 }
 
-/// Smooth zero-mean-ready travelling velocity profile for pluck (smoothed slope step) or strike
-/// (localized velocity bump).
-#[inline]
-fn wave_profile(u: f32, u0: f32, width: f32, is_strike: bool, right: bool) -> f32 {
-    if is_strike {
-        let d = (u - u0) / width.max(1e-4);
-        let bump = (-0.5 * d * d).exp();
-        if right { bump } else { -bump }
-    } else {
-        // Pluck: slope is +1/u0 on [0, u0] and -1/(1-u0) on [u0, 1], smoothed by tanh at u0.
-        let s_left = 1.0 / u0.max(0.02);
-        let s_right = -1.0 / (1.0 - u0).max(0.02);
-        let blend = 0.5 * (1.0 + ((u - u0) / width.max(1e-4)).tanh());
-        let raw = s_left * (1.0 - blend) + s_right * blend;
-        // Normalize peak magnitude near 1.0 across pluck positions.
-        raw * u0.min(1.0 - u0)
+/// Precomputed per-pluck constants for the exact periodic Laplace-smoothed velocity wave on
+/// `u in [0, 1]` (solving `(1 - w^2 d^2/du^2) v = v_0` with Neumann boundary conditions
+/// `v'(0) = v'(1) = 0`). Every Fourier mode `n` scales by the real factor `1 / (1 + (n*pi*w)^2)`,
+/// keeping harmonic nodes at `u0 = 1/n` exact zeros for every `w > 0` with zero overflow.
+///
+/// Factoring the 4 boundary-reflection exponentials into `c_left` and `c_right` lets uniform
+/// spatial segments run as downward multiplicative recurrences (`r = exp(-|du|/w) < 1`) with
+/// zero per-cell `exp()` calls and O(1) exact discrete sums.
+#[derive(Clone, Copy)]
+struct PeriodicLaplaceKernel {
+    u0: f32,
+    inv_w: f32,
+    left_val: f32,
+    right_val: f32,
+    c_left: f32,
+    c_right: f32,
+}
+
+impl PeriodicLaplaceKernel {
+    #[inline]
+    fn new(u0: f32, width: f32) -> Self {
+        let u0 = u0.clamp(0.02, 0.98);
+        let inv_w = 1.0 / width.max(1e-4);
+        let min_u = u0.min(1.0 - u0);
+        let left_val = min_u / u0;
+        let right_val = -min_u / (1.0 - u0);
+        let scale = min_u / (u0 * (1.0 - u0));
+        let denom = 2.0 * (1.0 - (-2.0 * inv_w).exp()).max(1e-6);
+        let c_left = scale * (1.0 - (-(2.0 - 2.0 * u0) * inv_w).exp()) / denom;
+        let c_right = scale * (1.0 - (-(2.0 * u0) * inv_w).exp()) / denom;
+        Self { u0, inv_w, left_val, right_val, c_left, c_right }
     }
+
+    #[inline]
+    fn eval(&self, u: f32) -> f32 {
+        if u <= self.u0 {
+            let corr = (-(self.u0 - u) * self.inv_w).exp() + (-(self.u0 + u) * self.inv_w).exp();
+            self.left_val - self.c_left * corr
+        } else {
+            let corr =
+                (-(u - self.u0) * self.inv_w).exp() + (-(2.0 - u - self.u0) * self.inv_w).exp();
+            self.right_val + self.c_right * corr
+        }
+    }
+
+    /// Exact sum of `eval(u_start + i * du)` for `i in 0..len` in O(1) using geometric series.
+    #[inline]
+    fn sum_segment(&self, u_start: f32, du: f32, len: usize) -> f32 {
+        if len == 0 {
+            return 0.0;
+        }
+        let step = du.abs();
+        let r = f64::from((-(step * self.inv_w)).exp());
+        let geom = |a: f32, n: usize| -> f32 {
+            if n == 0 {
+                return 0.0;
+            }
+            let sum = if 1.0 - r < 1e-7 { n as f64 } else { (1.0 - r.powi(n as i32)) / (1.0 - r) };
+            (f64::from(a) * sum) as f32
+        };
+
+        let (u_lo, u_hi) = if du >= 0.0 {
+            (u_start, u_start + (len - 1) as f32 * step)
+        } else {
+            (u_start - (len - 1) as f32 * step, u_start)
+        };
+        let n_left = if u_lo > self.u0 {
+            0
+        } else if u_hi <= self.u0 {
+            len
+        } else {
+            (((self.u0 - u_lo) / step).floor() as usize + 1).min(len)
+        };
+        let n_right = len - n_left;
+        let mut total = 0.0f32;
+        if n_left > 0 {
+            let u_l_hi = u_lo + (n_left - 1) as f32 * step;
+            let s1 = geom((-(self.u0 - u_l_hi) * self.inv_w).exp(), n_left);
+            let s2 = geom((-(self.u0 + u_lo) * self.inv_w).exp(), n_left);
+            total += n_left as f32 * self.left_val - self.c_left * (s1 + s2);
+        }
+        if n_right > 0 {
+            let u_r_lo = u_lo + n_left as f32 * step;
+            let u_r_hi = u_lo + (len - 1) as f32 * step;
+            let s1 = geom((-(u_r_lo - self.u0) * self.inv_w).exp(), n_right);
+            let s2 = geom((-(2.0 - u_r_hi - self.u0) * self.inv_w).exp(), n_right);
+            total += n_right as f32 * self.right_val + self.c_right * (s1 + s2);
+        }
+        total
+    }
+
+    /// Add `scale * eval(u_start + i * du) + bias` into `line[cell_start + i]` for `i in 0..len`
+    /// using strictly contracting (`r < 1`) recurrences (zero per-cell `exp()` calls).
+    #[inline]
+    fn add_segment(
+        &self,
+        line: &mut DelayLine,
+        cell_start: usize,
+        len: usize,
+        u_start: f32,
+        du: f32,
+        scale: f32,
+        bias: f32,
+    ) {
+        if len == 0 {
+            return;
+        }
+        let step = du.abs();
+        let r = (-(step * self.inv_w)).exp();
+        let asc = du >= 0.0;
+        let (u_lo, u_hi) = if asc {
+            (u_start, u_start + (len - 1) as f32 * step)
+        } else {
+            (u_start - (len - 1) as f32 * step, u_start)
+        };
+        let n_left = if u_lo > self.u0 {
+            0
+        } else if u_hi <= self.u0 {
+            len
+        } else {
+            (((self.u0 - u_lo) / step).floor() as usize + 1).min(len)
+        };
+        let n_right = len - n_left;
+
+        let cell_at = |idx: usize| -> usize {
+            if asc { cell_start + idx } else { cell_start + (len - 1 - idx) }
+        };
+
+        if n_left > 0 {
+            let base = scale * self.left_val + bias;
+            let sc = -scale * self.c_left;
+            let u_l_hi = u_lo + (n_left - 1) as f32 * step;
+            let mut e_mirror = sc * (-(self.u0 + u_lo) * self.inv_w).exp();
+            for idx in 0..n_left {
+                line.add(cell_at(idx), base + e_mirror);
+                e_mirror *= r;
+            }
+            let mut e_near = sc * (-(self.u0 - u_l_hi) * self.inv_w).exp();
+            for rev in 0..n_left {
+                let idx = n_left - 1 - rev;
+                line.add(cell_at(idx), e_near);
+                e_near *= r;
+            }
+        }
+        if n_right > 0 {
+            let base = scale * self.right_val + bias;
+            let sc = scale * self.c_right;
+            let u_r_lo = u_lo + n_left as f32 * step;
+            let u_r_hi = u_lo + (len - 1) as f32 * step;
+            let mut e_near = sc * (-(u_r_lo - self.u0) * self.inv_w).exp();
+            for off in 0..n_right {
+                line.add(cell_at(n_left + off), base + e_near);
+                e_near *= r;
+            }
+            let mut e_mirror = sc * (-(2.0 - u_r_hi - self.u0) * self.inv_w).exp();
+            for rev in 0..n_right {
+                let off = n_right - 1 - rev;
+                line.add(cell_at(n_left + off), e_mirror);
+                e_mirror *= r;
+            }
+        }
+    }
+}
+
+/// Fill a uniform `z = z_start + i` (`i in 0..len`) span into `line[cell_start + i]` by splitting
+/// at the half-period fold (`z <= length` right-going, `length < z <= period` left-going, and any
+/// wrapped interpolation tap beyond `period`).
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn add_pluck_z_span(
+    line: &mut DelayLine,
+    cell_start: usize,
+    len: usize,
+    z_start: f32,
+    period: f32,
+    length: f32,
+    inv_len: f32,
+    k_slow: &PeriodicLaplaceKernel,
+    k_fast: &PeriodicLaplaceKernel,
+    scale_slow: f32,
+    scale_fast: f32,
+    mean_shift: f32,
+) {
+    let mut off = 0usize;
+    if off < len {
+        let z0 = z_start + off as f32;
+        if z0 <= length {
+            let n_r = (((length - z0).floor() as usize) + 1).min(len - off);
+            k_slow.add_segment(
+                line,
+                cell_start + off,
+                n_r,
+                z0 * inv_len,
+                inv_len,
+                scale_slow,
+                mean_shift,
+            );
+            k_fast.add_segment(line, cell_start + off, n_r, z0 * inv_len, inv_len, scale_fast, 0.0);
+            off += n_r;
+        }
+    }
+    if off < len {
+        let z0 = z_start + off as f32;
+        if z0 <= period {
+            let n_l = (((period - z0).floor() as usize) + 1).min(len - off);
+            k_slow.add_segment(
+                line,
+                cell_start + off,
+                n_l,
+                (period - z0) * inv_len,
+                -inv_len,
+                scale_slow,
+                mean_shift,
+            );
+            k_fast.add_segment(
+                line,
+                cell_start + off,
+                n_l,
+                (period - z0) * inv_len,
+                -inv_len,
+                scale_fast,
+                0.0,
+            );
+            off += n_l;
+        }
+    }
+    while off < len {
+        let z = (z_start + off as f32).rem_euclid(period);
+        let u = (if z <= length { z } else { period - z }) * inv_len;
+        let val = scale_slow * k_slow.eval(u) + scale_fast * k_fast.eval(u) + mean_shift;
+        line.add(cell_start + off, val);
+        off += 1;
+    }
+}
+
+#[inline]
+fn strike_profile(u: f32, u0: f32, width: f32, right: bool) -> f32 {
+    let d = (u - u0) / width.max(1e-4);
+    let bump = (-0.5 * d * d).exp();
+    if right { bump } else { -bump }
+}
+
+#[cfg(test)]
+fn periodic_laplace_pluck(u: f32, u0: f32, width: f32) -> f32 {
+    PeriodicLaplaceKernel::new(u0, width).eval(u)
 }
 
 #[cfg(test)]
@@ -1951,5 +2267,261 @@ mod tests {
             AcousticBank::prepare(&out_of_range, fs, 128).unwrap_err(),
             BankError::Definition(DefinitionError::Course(0))
         );
+    }
+
+    #[test]
+    fn contact_time_remains_active_across_strings_and_frets() {
+        let fs = 48_000.0f32;
+        let def = steel6_def(0.0);
+        for contact_ms in [0.25f32, 0.5, 0.75, 1.0] {
+            for member in 0..6u8 {
+                for fret in [0u8, 7, 12, 20] {
+                    let render = |cm: f32| {
+                        let mut bank = AcousticBank::prepare(&def, fs, 128).unwrap();
+                        for m in 0..6u8 {
+                            bank.set_damping(m, if m == member { 0.0 } else { 1.0 });
+                        }
+                        if fret > 0 {
+                            bank.set_stop(
+                                member,
+                                f32::from(fret),
+                                AcousticTermination::HardFret,
+                                Glide::default(),
+                            );
+                        }
+                        bank.excite(
+                            member,
+                            &AcousticExcitation {
+                                position_m: 0.12,
+                                strength: 0.8,
+                                kind: AcousticExcitationKind::Pick { stiffness: 0.45 },
+                                contact_ms: cm,
+                                upstroke: false,
+                            },
+                        );
+                        let mut port = [BridgePortOutput::default(); 128];
+                        let mut out = Vec::with_capacity(19 * 128);
+                        for _ in 0..19 {
+                            bank.render_port(&mut port);
+                            out.extend(port.iter().map(|p| p.saddle_force_n));
+                        }
+                        out
+                    };
+                    let a = render(contact_ms);
+                    let b = render(2.0);
+                    let max_diff =
+                        a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+                    assert!(
+                        max_diff > 1e-4,
+                        "contact_ms={contact_ms} saturated against 2.0 ms on member={member} fret={fret} (max_diff={max_diff:.2e})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stiffness_monotonically_raises_high_band_energy_at_fixed_contact() {
+        let fs = 48_000.0f32;
+        let mut def = steel6_def(0.0);
+        // Plain treble string with realistic high-band decay and zero dispersion so the test
+        // isolates excitation brightness cleanly from loop decay and filter startup transients.
+        def.members[4].t60_high_s = 2.5;
+        def.members[4].inharmonicity = 0.0;
+        let measure_band_db = |stiffness: f32, lo_hz: f64, hi_hz: f64| -> f64 {
+            let mut bank = AcousticBank::prepare(&def, fs, 128).unwrap();
+            for m in 0..6u8 {
+                bank.set_damping(m, if m == 4 { 0.0 } else { 1.0 });
+            }
+            bank.excite(
+                4,
+                &AcousticExcitation {
+                    position_m: 0.12,
+                    strength: 0.85,
+                    kind: AcousticExcitationKind::Pick { stiffness },
+                    contact_ms: 1.0,
+                    upstroke: false,
+                },
+            );
+            let mut port = [BridgePortOutput::default(); 128];
+            let mut sig = Vec::with_capacity(8192);
+            for _ in 0..64 {
+                bank.render_port(&mut port);
+                sig.extend(port.iter().map(|p| f64::from(p.saddle_force_n)));
+            }
+            let seg = &sig[2048..6144];
+            let n = seg.len();
+            let mut band_p = 0.0f64;
+            let mut tot_p = 0.0f64;
+            let df = f64::from(fs) / n as f64;
+            let k_min = (80.0 / df).ceil() as usize;
+            let k_max = (10_000.0 / df).floor() as usize;
+            for k in k_min..=k_max {
+                let w = 2.0 * PI * k as f64 / n as f64;
+                let (mut re, mut im) = (0.0, 0.0);
+                for (i, &x) in seg.iter().enumerate() {
+                    let win = 0.5 * (1.0 - (2.0 * PI * i as f64 / (n - 1) as f64).cos());
+                    let (sn, cs) = (w * i as f64).sin_cos();
+                    re += x * win * cs;
+                    im += x * win * sn;
+                }
+                let p = re * re + im * im;
+                tot_p += p;
+                let f = k as f64 * df;
+                if f >= lo_hz && f < hi_hz {
+                    band_p += p;
+                }
+            }
+            10.0 * (band_p.max(1e-24) / tot_p.max(1e-24)).log10()
+        };
+
+        let mid_soft = measure_band_db(0.1, 3000.0, 6000.0);
+        let mid_med = measure_band_db(0.5, 3000.0, 6000.0);
+        let mid_hard = measure_band_db(0.9, 3000.0, 6000.0);
+        assert!(
+            mid_med > mid_soft + 2.0 && mid_hard > mid_med + 2.0,
+            "3-6 kHz should rise monotonically with stiffness at 1 ms contact: {mid_soft:.2} / {mid_med:.2} / {mid_hard:.2} dB"
+        );
+
+        let hi_soft = measure_band_db(0.1, 6000.0, 10_000.0);
+        let hi_med = measure_band_db(0.5, 6000.0, 10_000.0);
+        let hi_hard = measure_band_db(0.9, 6000.0, 10_000.0);
+        assert!(
+            hi_med > hi_soft + 2.0 && hi_hard > hi_med + 2.0,
+            "6-10 kHz should rise monotonically with stiffness at 1 ms contact: {hi_soft:.2} / {hi_med:.2} / {hi_hard:.2} dB"
+        );
+    }
+
+    #[test]
+    fn periodic_laplace_pluck_preserves_zero_mean_and_harmonic_nodes() {
+        // Exact Fourier property: for any width w > 0, periodic_laplace_pluck has zero mean
+        // and zero cosine projection at harmonic n when u0 = 1/n.
+        let n_grid = 2048usize;
+        for &w in &[0.005f32, 0.05, 0.25, 0.45] {
+            for &node in &[2usize, 3, 4] {
+                let u0 = 1.0 / node as f32;
+                let mut sum = 0.0f64;
+                let mut proj_n = 0.0f64;
+                let mut proj_prev = 0.0f64;
+                for i in 0..n_grid {
+                    let u = (i as f32 + 0.5) / n_grid as f32;
+                    let v = f64::from(periodic_laplace_pluck(u, u0, w));
+                    sum += v;
+                    proj_n += v * (PI * node as f64 * f64::from(u)).cos();
+                    proj_prev += v * (PI * (node - 1) as f64 * f64::from(u)).cos();
+                }
+                let mean = sum / n_grid as f64;
+                assert!(mean.abs() < 1e-4, "w={w} node={node} mean={mean:.2e}");
+                let ratio_db =
+                    20.0 * (proj_n.abs().max(1e-15) / proj_prev.abs().max(1e-15)).log10();
+                assert!(
+                    ratio_db < -60.0,
+                    "w={w} node={node} expected exact harmonic node, got {ratio_db:.2} dB"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn excitation_spectrum_is_consistent_across_sample_rates() {
+        let def = steel6_def(0.0);
+        let measure_mid_ratio = |fs: f32| -> f64 {
+            let mut bank = AcousticBank::prepare(&def, fs, 128).unwrap();
+            for m in 0..6u8 {
+                bank.set_damping(m, if m == 2 { 0.0 } else { 1.0 });
+            }
+            bank.excite(
+                2,
+                &AcousticExcitation {
+                    position_m: 0.12,
+                    strength: 0.85,
+                    kind: AcousticExcitationKind::Pick { stiffness: 0.45 },
+                    contact_ms: 1.0,
+                    upstroke: false,
+                },
+            );
+            let n_tot = (0.18 * f64::from(fs)) as usize;
+            let mut port = [BridgePortOutput::default(); 128];
+            let mut sig = Vec::with_capacity(n_tot + 128);
+            while sig.len() < n_tot {
+                bank.render_port(&mut port);
+                sig.extend(port.iter().map(|p| f64::from(p.saddle_force_n)));
+            }
+            let i0 = (0.04 * f64::from(fs)) as usize;
+            let i1 = (0.16 * f64::from(fs)) as usize;
+            let seg = &sig[i0..i1];
+            let n = seg.len();
+            let mut p_lo = 0.0f64;
+            let mut p_hi = 0.0f64;
+            let df = f64::from(fs) / n as f64;
+            let k_min = (80.0 / df).ceil() as usize;
+            let k_max = (6000.0 / df).floor() as usize;
+            for k in k_min..=k_max {
+                let f = k as f64 * df;
+                if !(80.0..500.0).contains(&f) && !(1500.0..4000.0).contains(&f) {
+                    continue;
+                }
+                let w = 2.0 * PI * k as f64 / n as f64;
+                let (mut re, mut im) = (0.0, 0.0);
+                for (i, &x) in seg.iter().enumerate() {
+                    let win = 0.5 * (1.0 - (2.0 * PI * i as f64 / (n - 1) as f64).cos());
+                    let (sn, cs) = (w * i as f64).sin_cos();
+                    re += x * win * cs;
+                    im += x * win * sn;
+                }
+                let p = re * re + im * im;
+                if f < 500.0 {
+                    p_lo += p;
+                } else {
+                    p_hi += p;
+                }
+            }
+            10.0 * (p_hi.max(1e-24) / p_lo.max(1e-24)).log10()
+        };
+
+        let r44 = measure_mid_ratio(44_100.0);
+        let r48 = measure_mid_ratio(48_000.0);
+        let r96 = measure_mid_ratio(96_000.0);
+        let r192 = measure_mid_ratio(192_000.0);
+        for (rate, val) in [(44_100, r44), (96_000, r96), (192_000, r192)] {
+            assert!(
+                (val - r48).abs() < 1.5,
+                "1.5-4 kHz / 80-500 Hz ratio drifted at {rate} Hz: {val:.2} vs 48 kHz {r48:.2} dB"
+            );
+        }
+    }
+
+    #[test]
+    fn periodic_laplace_recurrence_matches_point_eval() {
+        let mut line = DelayLine::new(512);
+        for &(u0, w) in &[(0.185f32, 0.08f32), (0.185, 0.008), (0.5, 0.25), (0.82, 0.04)] {
+            let k = PeriodicLaplaceKernel::new(u0, w);
+            for &(u_start, du, len) in &[
+                (0.005f32, 0.005f32, 199usize),
+                (0.992f32, -0.005f32, 198usize),
+                (0.05f32, 0.004f32, 20usize),
+                (0.70f32, 0.004f32, 30usize),
+            ] {
+                let mut ref_sum = 0.0f32;
+                line.clear();
+                k.add_segment(&mut line, 1, len, u_start, du, 1.35, -0.07);
+                for i in 0..len {
+                    let u = u_start + i as f32 * du;
+                    let ev = k.eval(u);
+                    ref_sum += ev;
+                    let got = line.get(1 + i);
+                    let expected = 1.35 * ev - 0.07;
+                    assert!(
+                        (got - expected).abs() < 1e-4,
+                        "u0={u0} w={w} i={i} u={u}: got {got} vs expected {expected}"
+                    );
+                }
+                let got_sum = k.sum_segment(u_start, du, len);
+                assert!(
+                    (got_sum - ref_sum).abs() < 1e-3,
+                    "u0={u0} w={w} sum mismatch: got {got_sum} vs ref {ref_sum}"
+                );
+            }
+        }
     }
 }

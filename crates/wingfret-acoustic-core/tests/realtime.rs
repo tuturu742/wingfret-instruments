@@ -191,3 +191,56 @@ fn acoustic_transducers_audio_path_has_zero_heap_ops() {
     let ops = HEAP_OPS.load(Ordering::SeqCst);
     assert_eq!(ops, 0, "detected {ops} heap alloc/dealloc/realloc ops in transducers");
 }
+
+#[test]
+fn acoustic_bank_excite_handles_nonfinite_stiffness_without_panic_or_alloc() {
+    let def = sample_def();
+    let mut bank = AcousticBank::prepare(&def, 48_000.0, 128).unwrap();
+    let mut port = [BridgePortOutput::default(); 128];
+
+    HEAP_OPS.store(0, Ordering::SeqCst);
+    WATCH.with(|w| w.set(true));
+
+    for (member, stiffness) in
+        [(0u8, f32::NAN), (1, f32::INFINITY), (2, f32::NEG_INFINITY), (3, -0.5), (4, 2.0)]
+    {
+        bank.excite(
+            member,
+            &AcousticExcitation {
+                position_m: 0.12,
+                strength: 1.0,
+                kind: AcousticExcitationKind::Pick { stiffness },
+                contact_ms: 1.0,
+                upstroke: false,
+            },
+        );
+    }
+    // Also exercise combined non-finite position/contact with non-finite stiffness.
+    bank.excite(
+        5,
+        &AcousticExcitation {
+            position_m: f32::NAN,
+            strength: 1.0,
+            kind: AcousticExcitationKind::Pick { stiffness: f32::NAN },
+            contact_ms: f32::NAN,
+            upstroke: false,
+        },
+    );
+
+    let mut peak = 0.0f32;
+    for _ in 0..8 {
+        bank.render_port(&mut port);
+        for frame in &port {
+            assert!(frame.saddle_force_n.is_finite());
+            peak = peak.max(frame.saddle_force_n.abs());
+            for &v in &frame.mode_velocities_mps {
+                assert!(v.is_finite());
+            }
+        }
+    }
+
+    WATCH.with(|w| w.set(false));
+    let ops = HEAP_OPS.load(Ordering::SeqCst);
+    assert_eq!(ops, 0, "detected {ops} heap alloc/dealloc/realloc ops on non-finite excite");
+    assert!(peak > 1e-4, "fallback excitation should produce audible finite saddle force");
+}
