@@ -10,6 +10,7 @@ use wingfret_acoustic_perform::engine::{
     PALM_POSITION_M,
 };
 use wingfret_acoustic_perform::fake::{BankCall, FakeBank, FakeTransducers};
+use wingfret_acoustic_perform::variation::{POSITION_M, STIFFNESS, STRENGTH_DB};
 
 type Fake = Engine<FakeBank, FakeTransducers>;
 const PAIR: u64 = 96; // pair_ms default 2 ms at 48 kHz
@@ -2140,4 +2141,354 @@ fn a_harmonic_does_not_take_the_course_of_a_held_note_in_a_stroke() {
         })
         .collect();
     assert_eq!(strikes, [0, 0], "the held note is struck in both strokes, on its string");
+}
+
+// ---- Seeded variation between strikes ----
+
+fn varied(def: &AcousticDef, amount: f32, seed: u64) -> Fake {
+    let mut controls = Controls::default();
+    controls.set(Control::PiezoMix, 1.0);
+    controls.set(Control::Variation, amount);
+    Engine::prepare(def, 48_000.0, 64, controls, seed).unwrap()
+}
+
+/// Member, strength, position and pick stiffness of every strike, in order.
+fn strike_values(e: &Fake) -> Vec<(u8, f32, f32, f32)> {
+    e.bank()
+        .log
+        .iter()
+        .filter_map(|(_, c)| match c {
+            BankCall::Excite { member, excitation } => Some((
+                *member,
+                excitation.strength,
+                excitation.position_m,
+                match excitation.kind {
+                    AcousticExcitationKind::Pick { stiffness } => stiffness,
+                    _ => f32::NAN,
+                },
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// One key on the sixth course struck every 480 samples and released before the next strike,
+/// so the ledger never fills.
+fn restruck(count: u64, key: u8, velocity: f32, gesture: Gesture) -> Vec<(u64, AcousticEvent)> {
+    (0..count)
+        .flat_map(|i| {
+            let off = AcousticEvent::NoteOff {
+                target: NoteTarget::Oldest { channel: 0, key },
+                velocity: 0.0,
+            };
+            [(i * 480, struck(key, 0, velocity, gesture)), (i * 480 + 400, off)]
+        })
+        .collect()
+}
+
+/// The open sixth string picked at velocity 0.6.
+fn repeated(count: u64) -> Vec<(u64, AcousticEvent)> {
+    restruck(count, 40, 0.6, Gesture::Pick)
+}
+
+#[test]
+fn variation_off_is_the_plain_strike_for_every_seed() {
+    let events = repeated(50);
+    let plain: Vec<_> = {
+        let mut e = varied(&steel6(), 0.0, 1);
+        play(&mut e, &events, 50 * 480, &[64]);
+        e.bank().log.clone()
+    };
+    for seed in [2u64, 67, u64::MAX] {
+        let mut e = varied(&steel6(), 0.0, seed);
+        play(&mut e, &events, 50 * 480, &[64]);
+        assert!(e.bank().log == plain, "seed {seed}");
+    }
+    let mut e = varied(&steel6(), 0.0, 1);
+    play(&mut e, &events, 50 * 480, &[64]);
+    for (_, strength, position_m, stiffness) in strike_values(&e) {
+        assert_eq!((strength, position_m, stiffness), (0.6, 0.12, 0.45));
+    }
+}
+
+#[test]
+fn full_variation_stays_inside_its_bounds_with_no_bias_and_never_repeats() {
+    let count = 400u64;
+    let mut e = varied(&steel6(), 1.0, 67);
+    play(&mut e, &repeated(count), count * 480, &[64]);
+    let values = strike_values(&e);
+    assert_eq!(values.len() as u64, count);
+    let (mut db_sum, mut position_sum, mut stiffness_sum) = (0.0f64, 0.0f64, 0.0f64);
+    for &(_, strength, position_m, stiffness) in &values {
+        let db = 20.0 * (strength / 0.6).log10();
+        assert!(db.abs() <= STRENGTH_DB + 1e-3, "{db} dB");
+        assert!((position_m - 0.12).abs() <= POSITION_M + 1e-6, "{position_m} m");
+        assert!((stiffness - 0.45).abs() <= STIFFNESS + 1e-6, "{stiffness}");
+        db_sum += f64::from(db);
+        position_sum += f64::from(position_m - 0.12);
+        stiffness_sum += f64::from(stiffness - 0.45);
+    }
+    // Away from every clamp, the mean of each quantity is that of the plain strike: within
+    // four standard errors of a triangle's spread over this many strikes.
+    let n = count as f64;
+    let tolerance = |bound: f32| 4.0 * f64::from(bound) / 6f64.sqrt() / n.sqrt();
+    assert!((db_sum / n).abs() < tolerance(STRENGTH_DB), "{} dB", db_sum / n);
+    assert!((position_sum / n).abs() < tolerance(POSITION_M), "{} m", position_sum / n);
+    assert!((stiffness_sum / n).abs() < tolerance(STIFFNESS), "{}", stiffness_sum / n);
+    assert!(values.windows(2).all(|w| w[0].1 != w[1].1 && w[0].2 != w[1].2));
+    // Half the amount, half the excursion of each strike, exactly in stiffness and position.
+    let mut half = varied(&steel6(), 0.5, 67);
+    play(&mut half, &repeated(count), count * 480, &[64]);
+    for (full, half) in values.iter().zip(strike_values(&half)) {
+        assert!(((half.2 - 0.12) - 0.5 * (full.2 - 0.12)).abs() < 1e-6);
+        assert!(((half.3 - 0.45) - 0.5 * (full.3 - 0.45)).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn variation_is_the_same_for_a_seed_and_any_host_blocks_and_differs_between_seeds() {
+    let mut events = repeated(40);
+    events.extend(E_MAJOR.iter().map(|&k| (20_000, on(k, Stroke::Up))));
+    let run = |seed: u64, sizes: &[usize]| {
+        let mut e = varied(&steel12(), 1.0, seed);
+        let audio = play(&mut e, &events, 24_000, sizes);
+        (audio, e.bank().log.clone())
+    };
+    let reference = run(67, &[1]);
+    for sizes in [&[64][..], &[7, 1, 300, 64, 65, 2, 129], &[4096]] {
+        assert!(reference == run(67, sizes), "host blocks {sizes:?} changed the result");
+    }
+    assert!(reference.1 != run(68, &[64]).1, "another seed is another performance");
+}
+
+#[test]
+fn the_strings_of_a_pair_share_strength_and_stiffness_and_each_has_its_own_place() {
+    let mut e = varied(&steel12(), 1.0, 67);
+    let events: Vec<_> = (0..40).map(|i| (i * 960, struck(40, 0, 0.6, Gesture::Pick))).collect();
+    play(&mut e, &events, 40 * 960, &[64]);
+    let values = strike_values(&e);
+    assert_eq!(values.len(), 80);
+    let mut same_place = 0;
+    for pair in values.chunks(2) {
+        assert_ne!(pair[0].0, pair[1].0, "two members");
+        assert_eq!(pair[0].1, pair[1].1, "one hand, one strength");
+        assert_eq!(pair[0].3, pair[1].3, "one pick, one stiffness");
+        same_place += usize::from(pair[0].2 == pair[1].2);
+    }
+    assert_eq!(same_place, 0);
+}
+
+/// From Codex: the amount is read once, at the course attack. A change of the control while
+/// the partner is still pending does not reach it, so the pair is never split.
+#[test]
+fn a_change_of_the_amount_during_the_pair_delay_does_not_split_the_pair() {
+    for (start, target) in [(1.0f32, 0.0f32), (0.0, 1.0)] {
+        let mut e = varied(&steel12(), start, 67);
+        let mut main = [0.0f32; 64];
+        let note = [Timed { offset_samples: 0, event: struck(40, 0, 0.6, Gesture::Pick) }];
+        let out = OutputBuses { main: Main::Mono(&mut main), mic: None, piezo: None };
+        e.render(Transport::default(), &[], &note, out).unwrap();
+        // The partner is due at 96. The control jumps at 64, and ramps would do the same.
+        let change = [Timed {
+            offset_samples: 0,
+            event: ControlChange { control: Control::Variation, target, duration_samples: 0 },
+        }];
+        let out = OutputBuses { main: Main::Mono(&mut main), mic: None, piezo: None };
+        e.render(Transport::default(), &change, &[], out).unwrap();
+        assert_eq!(e.controls().get(Control::Variation), target);
+        let values = strike_values(&e);
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[0].1, values[1].1, "{start} to {target}");
+        assert_eq!(values[0].3, values[1].3, "{start} to {target}");
+        assert_eq!(values[0].1 == 0.6, start == 0.0, "the first member's amount decides");
+        assert_eq!(values[1].2 == 0.12, start == 0.0, "and the partner's position follows it");
+    }
+}
+
+#[test]
+fn a_knock_or_a_refused_note_between_strikes_changes_no_later_strike() {
+    let plain = repeated(30);
+    let run = |extra: &[(u64, AcousticEvent)]| {
+        let mut events = plain.clone();
+        events.extend_from_slice(extra);
+        events.sort_by_key(|(t, _)| *t);
+        let mut e = varied(&steel6(), 1.0, 67);
+        play(&mut e, &events, 30 * 480, &[64]);
+        strike_values(&e)
+    };
+    let reference = run(&[]);
+    let knock = AcousticEvent::BodyKnock { strength: 0.7, brightness: 0.4 };
+    assert_eq!(run(&[(100, knock), (5000, knock), (5001, knock)]), reference);
+    // A key no course can play is counted and takes no place in the sequence.
+    assert_eq!(run(&[(700, struck(127, 0, 0.6, Gesture::Pick))]), reference);
+    // From GLM's review: nor does a note the ledger refuses. Sixty-four held notes fill it;
+    // the note at 500 is refused, and the strike after it is the one it would have been.
+    let full = |extra: bool| {
+        let mut events: Vec<_> = (0..64).map(|t| (t, on_course(50, 2))).collect();
+        if extra {
+            events.push((500, on_course(45, 1)));
+        }
+        events.push((
+            1000,
+            AcousticEvent::NoteOff {
+                target: NoteTarget::Oldest { channel: 0, key: 50 },
+                velocity: 0.0,
+            },
+        ));
+        events.push((1100, struck(40, 0, 0.6, Gesture::Pick)));
+        let mut e = varied(&steel6(), 1.0, 67);
+        play(&mut e, &events, 1200, &[64]);
+        (e.diagnostics().refused, strike_values(&e))
+    };
+    let (refused, with_refusal) = full(true);
+    assert_eq!(refused, 1);
+    assert_eq!(with_refusal, full(false).1);
+    // An accepted note does take a place: the strikes after it move on by one.
+    let with_note = run(&[(700, struck(64, 5, 0.6, Gesture::Pick))]);
+    let later: Vec<_> = with_note.iter().filter(|v| v.0 == 0).skip(2).copied().collect();
+    assert_eq!(later[..5], reference[3..8]);
+}
+
+#[test]
+fn the_index_advances_while_the_amount_is_zero() {
+    // Ten strikes with variation off, then on: the later strikes get the values they would
+    // have had with it on all along.
+    let events = repeated(20);
+    let mut on_throughout = varied(&steel6(), 1.0, 67);
+    play(&mut on_throughout, &events, 20 * 480, &[64]);
+    let mut e = varied(&steel6(), 0.0, 67);
+    play(&mut e, &events[..20], 10 * 480, &[64]);
+    let change = [Timed {
+        offset_samples: 0,
+        event: ControlChange { control: Control::Variation, target: 1.0, duration_samples: 0 },
+    }];
+    let mut main = [0.0f32; 1];
+    let out = OutputBuses { main: Main::Mono(&mut main[..0]), mic: None, piezo: None };
+    e.render(Transport::default(), &change, &[], out).unwrap();
+    play(&mut e, &events, 20 * 480, &[64]);
+    assert_eq!(strike_values(&e)[10..], strike_values(&on_throughout)[10..]);
+}
+
+/// From Codex: after a jump the sequence restarts from the song position. No position, a
+/// non-finite one and either zero are the start; a finite position, negative ones before the
+/// song included, has its own sequence, the same every time it is reached.
+#[test]
+fn a_jump_restarts_variation_from_the_song_position() {
+    let after_jump = |pos_beats: Option<f64>| {
+        let mut e = varied(&steel6(), 1.0, 67);
+        play(&mut e, &repeated(7), 7 * 480, &[64]);
+        let before = strike_values(&e).len();
+        let mut main = [0.0f32; 64];
+        let out = OutputBuses { main: Main::Mono(&mut main), mic: None, piezo: None };
+        e.render(Transport { jump: true, pos_beats, ..Transport::default() }, &[], &[], out)
+            .unwrap();
+        let start = e.clock();
+        let events: Vec<_> = repeated(12).into_iter().map(|(t, ev)| (t + start, ev)).collect();
+        play(&mut e, &events, start + 12 * 480, &[64]);
+        strike_values(&e)[before..].to_vec()
+    };
+    let from_reset = {
+        let mut e = varied(&steel6(), 1.0, 67);
+        play(&mut e, &repeated(12), 12 * 480, &[64]);
+        strike_values(&e)
+    };
+    for start in [None, Some(0.0), Some(-0.0), Some(f64::NAN), Some(f64::INFINITY)] {
+        assert_eq!(after_jump(start), from_reset, "{start:?}");
+    }
+    let bar_nine = after_jump(Some(32.0));
+    assert_eq!(bar_nine, after_jump(Some(32.0)), "the same passage, the same performance");
+    assert_ne!(bar_nine, from_reset);
+    assert_ne!(bar_nine, after_jump(Some(36.0)));
+    let preroll = after_jump(Some(-4.0));
+    assert_ne!(preroll, from_reset, "a negative position is a position");
+    assert_ne!(preroll, after_jump(Some(4.0)));
+    // A reset clears the epoch as well.
+    let mut e = varied(&steel6(), 1.0, 67);
+    let mut main = [0.0f32; 64];
+    let out = OutputBuses { main: Main::Mono(&mut main), mic: None, piezo: None };
+    e.render(
+        Transport { jump: true, pos_beats: Some(32.0), ..Transport::default() },
+        &[],
+        &[],
+        out,
+    )
+    .unwrap();
+    e.reset();
+    play(&mut e, &repeated(12), 12 * 480, &[64]);
+    assert_eq!(strike_values(&e), from_reset);
+}
+
+#[test]
+fn variation_respects_full_strength_the_control_ranges_and_the_harmonic_limit() {
+    let run = |hardness: f32, pluck_m: f32, key: u8, gesture: Gesture| {
+        let mut controls = Controls::default();
+        controls.set(Control::Variation, 1.0);
+        controls.set(Control::Hardness, hardness);
+        controls.set(Control::PluckPosM, pluck_m);
+        let mut e: Fake = Engine::prepare(&steel6(), 48_000.0, 64, controls, 67).unwrap();
+        let events = restruck(200, key, 1.0, gesture);
+        play(&mut e, &events, 200 * 480, &[64]);
+        let length_m = AcousticVoiceBank::vibrating_length_m(e.bank(), 0);
+        (strike_values(&e), length_m)
+    };
+    for (hardness, pluck_m) in [(1.0f32, 0.30f32), (0.0, 0.03)] {
+        let (values, _) = run(hardness, pluck_m, 40, Gesture::Pick);
+        assert!(values.iter().all(|v| v.1 <= 1.0), "full velocity is the ceiling");
+        assert!(values.iter().any(|v| v.1 < 1.0), "and softer strikes still vary below it");
+        assert!(values.iter().all(|v| (0.03..=0.30).contains(&v.2)));
+        assert!(values.iter().all(|v| (0.0..=1.0).contains(&v.3)));
+    }
+    // Partial 5 of the sixth string: never past a tenth of the string, wherever it varies.
+    let (values, length_m) = run(0.45, 0.12, 68, Gesture::Harmonic);
+    assert_eq!(values.len(), 200);
+    assert!(values.iter().all(|v| v.2 <= length_m / 10.0));
+}
+
+#[test]
+fn each_gesture_varies_in_what_it_has() {
+    for gesture in [
+        Gesture::Pick,
+        Gesture::Finger,
+        Gesture::Thumb,
+        Gesture::Nail,
+        Gesture::StringTap,
+        Gesture::Hammer,
+        Gesture::Dead,
+    ] {
+        let mut e = varied(&steel6(), 1.0, 67);
+        let events: Vec<_> = (0..30).map(|i| (i * 480, struck(41, 0, 0.6, gesture))).collect();
+        play(&mut e, &events, 30 * 480, &[64]);
+        let values = strike_values(&e);
+        assert_eq!(values.len(), 30, "{gesture:?}");
+        let plucked = !matches!(gesture, Gesture::StringTap | Gesture::Hammer | Gesture::Dead);
+        // Strength varies for every gesture; the place only where a string is plucked.
+        assert!(values.windows(2).all(|w| w[0].1 != w[1].1), "{gesture:?}");
+        assert_eq!(values.iter().all(|v| v.2 == 0.12), !plucked, "{gesture:?}");
+        assert_eq!(values.iter().all(|v| v.3.is_nan()), gesture != Gesture::Pick, "{gesture:?}");
+    }
+}
+
+#[test]
+fn every_step_of_a_triggered_stroke_takes_its_own_variation() {
+    let run = |sizes: &[usize]| {
+        let mut controls = Controls::default();
+        controls.set(Control::PiezoMix, 1.0);
+        controls.set(Control::StrumMode, 1.0);
+        controls.set(Control::Variation, 1.0);
+        let mut e: Fake = Engine::prepare(&steel6(), 48_000.0, 64, controls, 67).unwrap();
+        let mut events = held_chord();
+        events.push((10, strum(Stroke::Down)));
+        events.push((6000, strum(Stroke::Up)));
+        play(&mut e, &events, 12_000, sizes);
+        strike_values(&e)
+    };
+    let values = run(&[64]);
+    assert_eq!(values.len(), 12);
+    let mut strengths: Vec<u32> = values.iter().map(|v| v.1.to_bits()).collect();
+    strengths.sort_unstable();
+    strengths.dedup();
+    assert_eq!(strengths.len(), 12, "twelve attacks, twelve strengths");
+    for sizes in [&[1][..], &[7, 1, 300, 64, 65, 2, 129]] {
+        assert_eq!(run(sizes), values);
+    }
 }
