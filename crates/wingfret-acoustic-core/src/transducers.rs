@@ -1423,4 +1423,267 @@ mod tests {
             assert!(db(piezo_pk) < -1.0, "{name} sustain piezo peak {:.2} dBFS", db(piezo_pk));
         }
     }
+
+    #[test]
+    fn body_knock_stays_bounded_linear_and_brightens_across_body_scales() {
+        use crate::bank::AcousticBank;
+        use wingfret_acoustic_def::AcousticVoiceBank;
+
+        let fs = 48_000.0f32;
+        let db = |x: f64| 20.0 * x.max(1e-12).log10();
+        let make_mode = |f: f64, y: f64, q: f64, rm: f32, rd: f32, ax: f32| BodyMode {
+            frequency_hz: f,
+            q,
+            effective_mass_kg: q / (2.0 * PI * f * y),
+            radiation_monopole: rm,
+            radiation_dipole: rd,
+            radiation_axis_deg: ax,
+        };
+        let guitar = AcousticDef {
+            velocity_exponent: 1.0,
+            velocity_hardness: 0.0,
+            velocity_contact_octaves: 0.0,
+            piezo_trim_db: -0.68,
+            tight_timing: false,
+            hf_radiation_gain: 0.25,
+            hf_radiation_corner_hz: 2000.0,
+            courses: (0..6)
+                .map(|i| CourseDef {
+                    members: [i, 0],
+                    count: 1,
+                    primary_member: 0,
+                    first_fret: 0,
+                    last_fret: 20,
+                })
+                .collect(),
+            members: [
+                (40, 0.00975886, 0.0013462, true),
+                (45, 0.00635213, 0.0010668, true),
+                (50, 0.0036878, 0.0008128, true),
+                (55, 0.00207808, 0.0006096, true),
+                (59, 0.00101537, 0.0004064, false),
+                (64, 0.000571149, 0.0003048, false),
+            ]
+            .into_iter()
+            .map(|(midi, mu, dia, wound)| MemberDef {
+                open_midi: midi,
+                scale_length_m: 0.648,
+                linear_density_kg_per_m: mu,
+                diameter_m: dia,
+                wound,
+                detune_cents: 0.0,
+                t60_low_s: 14.0,
+                t60_high_s: 1.5,
+                loss_corner_hz: 2000.0,
+                inharmonicity: 5.0e-5,
+                intonation_cents: 0.0,
+                pluck_offset_m: 0.0,
+            })
+            .collect(),
+            modes: [
+                (104.0, 0.045, 16.0),
+                (196.0, 0.080, 22.0),
+                (395.0, 0.040, 18.0),
+                (540.0, 0.030, 20.0),
+                (820.0, 0.022, 24.0),
+                (1320.0, 0.016, 22.0),
+            ]
+            .into_iter()
+            .map(|(f, y, q)| make_mode(f, y, q, 0.7, 0.3, 90.0))
+            .collect(),
+        };
+
+        // Lightweight ukulele-scale body (low string impedance, high modal radiation gain).
+        let uke = AcousticDef {
+            velocity_exponent: 1.0,
+            velocity_hardness: 0.0,
+            velocity_contact_octaves: 0.0,
+            piezo_trim_db: 10.0,
+            tight_timing: false,
+            hf_radiation_gain: 0.22,
+            hf_radiation_corner_hz: 1800.0,
+            courses: (0..4)
+                .map(|i| CourseDef {
+                    members: [i, 0],
+                    count: 1,
+                    primary_member: 0,
+                    first_fret: 0,
+                    last_fret: 15,
+                })
+                .collect(),
+            members: [
+                (67, 4.979e-4, 0.00070),
+                (60, 9.549e-4, 0.00097),
+                (64, 6.824e-4, 0.00082),
+                (69, 4.292e-4, 0.00065),
+            ]
+            .into_iter()
+            .map(|(midi, mu, dia)| MemberDef {
+                open_midi: midi,
+                scale_length_m: 0.380,
+                linear_density_kg_per_m: mu,
+                diameter_m: dia,
+                wound: false,
+                detune_cents: 0.0,
+                t60_low_s: 5.0,
+                t60_high_s: 1.2,
+                loss_corner_hz: 1600.0,
+                inharmonicity: 1.5e-4,
+                intonation_cents: 0.0,
+                pluck_offset_m: 0.0,
+            })
+            .collect(),
+            modes: [
+                (285.3, 0.007, 32.0, 14.0, 2.95, 0.0),
+                (479.8, 0.012, 32.0, 12.0, 4.80, 90.0),
+                (678.6, 0.009, 26.0, 10.3, 4.65, 25.0),
+                (905.8, 0.0075, 26.0, 9.2, 4.30, 130.0),
+                (1141.0, 0.006, 26.0, 8.25, 3.90, 60.0),
+                (1437.0, 0.005, 28.0, 7.5, 3.60, 155.0),
+            ]
+            .into_iter()
+            .map(|(f, y, q, rm, rd, ax)| make_mode(f, y, q, rm, rd, ax))
+            .collect(),
+        };
+
+        let centroid_hz = |sig: &[f64]| -> f64 {
+            let n = 4096usize.min(sig.len());
+            let df = f64::from(fs) / n as f64;
+            let kmax = ((10_000.0 / df) as usize).min(n / 2);
+            let (mut num, mut den) = (0.0, 0.0);
+            for k in 1..=kmax {
+                let w = 2.0 * PI * k as f64 / n as f64;
+                let (mut re, mut im) = (0.0, 0.0);
+                for (i, &x) in sig[..n].iter().enumerate() {
+                    let win = 0.5 * (1.0 - (2.0 * PI * i as f64 / (n - 1) as f64).cos());
+                    let (s, c) = (w * i as f64).sin_cos();
+                    re += x * win * c;
+                    im -= x * win * s;
+                }
+                let m = re.hypot(im);
+                num += (k as f64 * df) * m;
+                den += m;
+            }
+            if den > 0.0 { num / den } else { 0.0 }
+        };
+
+        for (name, def) in [("guitar", &guitar), ("ukulele", &uke)] {
+            let render = |strength: f32, brightness: f32, damped: bool, gain_db: f32| -> Vec<f64> {
+                let mut bank = AcousticBank::prepare(def, fs, 128).unwrap();
+                let mut tr = AcousticTransducers::prepare(def, fs, 128).unwrap();
+                if damped {
+                    for m in 0..def.members.len() as u8 {
+                        bank.set_damping(m, 1.0);
+                    }
+                }
+                let k = BodyKnock { seed: 42, strength, brightness };
+                bank.body_knock(&k);
+                tr.knock_noise(&k);
+                let ctl = MicControls {
+                    mic_distance_m: 0.35,
+                    mic_angle_deg: 20.0,
+                    width: 0.4,
+                    piezo_mix: 0.0,
+                    gain_db,
+                };
+                let (mut port, mut l, mut r) =
+                    ([BridgePortOutput::default(); 128], [0.0f32; 128], [0.0f32; 128]);
+                let mut mono = Vec::with_capacity(24_064);
+                while mono.len() < 24_000 {
+                    bank.render_port(&mut port);
+                    tr.process(
+                        &port,
+                        &ctl,
+                        OutputBuses { main: Main::Stereo(&mut l, &mut r), mic: None, piezo: None },
+                    );
+                    for i in 0..128 {
+                        mono.push(0.5 * f64::from(l[i] + r[i]));
+                    }
+                }
+                mono.truncate(24_000);
+                mono
+            };
+
+            let s0 = render(1.0, 0.0, false, -6.0);
+            let s5 = render(1.0, 0.5, false, -6.0);
+            let s1 = render(1.0, 1.0, false, -6.0);
+            let s1_0db = render(1.0, 1.0, false, 0.0);
+            let s04 = render(0.4, 0.5, false, -6.0);
+            let s5_d = render(1.0, 0.5, true, -6.0);
+
+            let pk = |s: &[f64]| s.iter().fold(0.0f64, |a, &x| a.max(x.abs()));
+            assert!(
+                db(pk(&s1)) < -9.0 && db(pk(&s1_0db)) < -3.0,
+                "{name}: knock peak too hot: -6dB={:.2} dBFS, 0dB={:.2} dBFS",
+                db(pk(&s1)),
+                db(pk(&s1_0db))
+            );
+            let lin_err = (pk(&s04) / pk(&s5) - 0.4).abs();
+            assert!(lin_err < 1e-3, "{name}: knock linearity error {lin_err:.5}");
+
+            let (c0, c5, c1) = (centroid_hz(&s0), centroid_hz(&s5), centroid_hz(&s1));
+            assert!(
+                c5 > c0 + 200.0 && c1 > c5 + 100.0,
+                "{name}: knock brightness centroids did not rise strongly: {c0:.0}/{c5:.0}/{c1:.0} Hz"
+            );
+
+            // With strings damped, body modal tail decays rapidly (> 45 dB down by 300-500 ms).
+            let rms_seg = |s: &[f64]| {
+                (s.iter().map(|x| x * x).sum::<f64>() / s.len() as f64).sqrt().max(1e-12)
+            };
+            let drop_db = db(pk(&s5_d)) - db(rms_seg(&s5_d[14_400..24_000]));
+            assert!(drop_db > 45.0, "{name}: damped body knock decay only {drop_db:.1} dB");
+
+            // Check mix=0.0, 0.5, 1.0 peaks on both a single strike and a rapid 2 ms knock flood.
+            for &mix in &[0.0f32, 0.5, 1.0] {
+                for &strikes in &[1usize, 40usize] {
+                    let mut bank = AcousticBank::prepare(def, fs, 128).unwrap();
+                    let mut tr = AcousticTransducers::prepare(def, fs, 128).unwrap();
+                    let ctl = MicControls {
+                        mic_distance_m: 0.35,
+                        mic_angle_deg: 20.0,
+                        width: 0.4,
+                        piezo_mix: mix,
+                        gain_db: -6.0,
+                    };
+                    let (mut port, mut l, mut r) =
+                        ([BridgePortOutput::default(); 128], [0.0f32; 128], [0.0f32; 128]);
+                    let mut max_pk = 0.0f64;
+                    for s_idx in 0..strikes.max(20) {
+                        if s_idx < strikes {
+                            let k = BodyKnock {
+                                seed: 42 + s_idx as u32,
+                                strength: 1.0,
+                                brightness: 1.0,
+                            };
+                            bank.body_knock(&k);
+                            tr.knock_noise(&k);
+                        }
+                        bank.render_port(&mut port);
+                        tr.process(
+                            &port,
+                            &ctl,
+                            OutputBuses {
+                                main: Main::Stereo(&mut l, &mut r),
+                                mic: None,
+                                piezo: None,
+                            },
+                        );
+                        for i in 0..128 {
+                            max_pk = max_pk.max(f64::from(l[i].abs().max(r[i].abs())));
+                        }
+                    }
+                    let limit = if strikes == 1 { -9.0 } else { -3.0 };
+                    assert!(
+                        db(max_pk) < limit,
+                        "{name} mix={mix} strikes={strikes}: peak {:.2} dBFS >= {limit} dBFS",
+                        db(max_pk)
+                    );
+                    let snap = bank.energy_snapshot();
+                    assert_eq!(snap.bridge_resets, 0);
+                    assert_eq!(snap.member_resets, 0);
+                }
+            }
+        }
+    }
 }
