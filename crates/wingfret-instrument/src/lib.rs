@@ -9,6 +9,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+pub mod tuning;
+
 /// Maximum number of strings any instrument may have (headroom for 12-string courses).
 pub const MAX_STRINGS: usize = 12;
 /// Maximum number of pickups on one instrument.
@@ -19,6 +21,19 @@ pub const MAX_BRIDGE_MODES: usize = 6;
 pub const SCHEMA_VERSION: u32 = 1;
 /// Lowest open-string frequency an instrument file may ask for. Capacity is sized from this.
 pub const MIN_OPEN_HZ: f32 = 30.0;
+
+/// The lowest open pitch an instrument may be tuned to, as a MIDI note: [`MIN_OPEN_HZ`].
+/// Validation rounds a string's note up to the whole semitone above it, so the ceiling of this
+/// is the floor a file may give.
+pub fn lowest_note() -> f32 {
+    12.0 * (MIN_OPEN_HZ / 440.0).log2() + 69.0
+}
+/// The highest open pitch an instrument may be tuned to, as a MIDI note.
+pub const HIGHEST_NOTE: f32 = 100.0;
+/// The tension a file may give a string, in newtons.
+pub const TENSION_N: (f32, f32) = (10.0, 400.0);
+/// The inharmonicity a file may give a string.
+pub const INHARMONICITY: (f32, f32) = (0.0, 2.0e-3);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -395,14 +410,18 @@ pub fn validate(mut def: InstrumentDef) -> Result<Loaded, Error> {
     c.f("action_mm", &mut def.action_mm, 0.5, 6.0);
     c.f("pluck_glide_cents", &mut def.pluck_glide_cents, 0.0, 50.0);
     c.f("fretted_decay_per_khz", &mut def.fretted_decay_per_khz, 0.0, 1.0);
-    let min_note = 12.0 * (MIN_OPEN_HZ / 440.0).log2() + 69.0;
     for (i, s) in def.strings.iter_mut().enumerate() {
         let n = i + 1;
-        c.f(&format!("string {n} note"), &mut s.note, min_note.ceil(), 100.0);
+        c.f(&format!("string {n} note"), &mut s.note, lowest_note().ceil(), HIGHEST_NOTE);
         c.f(&format!("string {n} scale_length_m"), &mut s.scale_length_m, 0.3, 1.0);
         c.f(&format!("string {n} gauge_in"), &mut s.gauge_in, 0.005, 0.150);
-        c.f(&format!("string {n} tension_n"), &mut s.tension_n, 10.0, 400.0);
-        c.f(&format!("string {n} inharmonicity"), &mut s.inharmonicity, 0.0, 2.0e-3);
+        c.f(&format!("string {n} tension_n"), &mut s.tension_n, TENSION_N.0, TENSION_N.1);
+        c.f(
+            &format!("string {n} inharmonicity"),
+            &mut s.inharmonicity,
+            INHARMONICITY.0,
+            INHARMONICITY.1,
+        );
         c.f(&format!("string {n} t60_low_s"), &mut s.t60_low_s, 0.2, 60.0);
         let hi = s.t60_low_s;
         c.f(&format!("string {n} t60_high_s"), &mut s.t60_high_s, 0.05, hi);
