@@ -1112,7 +1112,8 @@ mod tests {
             velocity_exponent: 1.0,
             velocity_hardness: 0.0,
             velocity_contact_octaves: 0.0,
-            piezo_trim_db: 0.0,
+            // Stem-RMS-matched piezo trim on this synthetic fixture (`mic_rms - piezo_rms`).
+            piezo_trim_db: -0.68,
             tight_timing: false,
             hf_radiation_gain: 0.25,
             hf_radiation_corner_hz: 2000.0,

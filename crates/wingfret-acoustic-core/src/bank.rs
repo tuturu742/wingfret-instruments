@@ -34,6 +34,11 @@ pub const LEVEL_ENVELOPE_MS: f32 = 5.0;
 const SILENCE_MS_VEL: f32 = 1.0e-12;
 const RESET_VEL_LIMIT_MPS: f32 = 80.0;
 const MAX_DISPERSION_STAGES: usize = 4;
+/// Bass strings (< 160 Hz nominal open pitch at A4 = 440 Hz, e.g. E2/A2/D3) span 20-36 partials
+/// below the 3 kHz dispersion fit ceiling and need 8 allpass stages to avoid ~2x low-partial
+/// stiffness overshoot; treble and ukulele strings keep 4 stages to keep nut fold delay compact.
+const BASS_DISPERSION_STAGES: usize = 8;
+const BASS_DISPERSION_MAX_OPEN_HZ: f64 = 160.0;
 const DISPERSION_REDESIGN_SEMIS: f32 = 0.25;
 /// Peak transverse velocity (m/s) for a full-strength pluck.
 const PLUCK_PEAK_MPS: f32 = 0.9;
@@ -178,6 +183,9 @@ struct MemberVoice {
     loss: LossFilter,
     disp: Dispersion,
     disp_design: DispersionDesign,
+    /// Per-member dispersion stage cap fixed at `prepare()` from nominal A4 = 440 Hz open pitch
+    /// so stage count never switches mid-note across capo, reference-pitch, fret, or bend moves.
+    max_disp_stages: usize,
     disp_valid: bool,
     disp_semis: f32,
     coef_semis: f32,
@@ -215,6 +223,13 @@ impl MemberVoice {
     fn new(def: MemberDef, delay_len: usize, reference_hz: f32, fs_hz: f32) -> Self {
         let z_open = def.wave_impedance_kg_per_s(f64::from(reference_hz));
         let f_open = open_pitch_hz(&def, f64::from(reference_hz)) as f32;
+        let f_open_nominal = open_pitch_hz(&def, f64::from(DEFAULT_REFERENCE_HZ));
+        let max_disp_stages = if f_open_nominal < BASS_DISPERSION_MAX_OPEN_HZ {
+            BASS_DISPERSION_STAGES
+        } else {
+            MAX_DISPERSION_STAGES
+        }
+        .min(MAX_ALLPASS);
         let n_init = (fs_hz / f_open.max(20.0)).max(MIN_LOOP_SAMPLES);
         Self {
             def,
@@ -222,6 +237,7 @@ impl MemberVoice {
             loss: LossFilter::default(),
             disp: Dispersion::default(),
             disp_design: DispersionDesign::NONE,
+            max_disp_stages,
             disp_valid: false,
             disp_semis: 0.0,
             coef_semis: f32::NAN,
@@ -466,8 +482,7 @@ impl AcousticBank {
             f64::from(v.def.inharmonicity) * 2.0f64.powf(f64::from(v.stop_from_open()) / 6.0);
         if !v.disp_valid || (semis as f32 - v.disp_semis).abs() >= DISPERSION_REDESIGN_SEMIS {
             let n_total = fs / f1;
-            let design =
-                design_dispersion(b_eff, f1, fs, MAX_DISPERSION_STAGES.min(MAX_ALLPASS), n_total);
+            let design = design_dispersion(b_eff, f1, fs, v.max_disp_stages, n_total);
             v.disp.set(design.a, design.stages, ramp_samples);
             v.disp_design = design;
             v.disp_semis = semis as f32;
@@ -2716,5 +2731,56 @@ mod tests {
                 "palm 0.5 attenuation drifted at {fs} Hz: {att:.2} vs 48 kHz {att48:.2} dB"
             );
         }
+    }
+
+    #[test]
+    fn bass_dispersion_uses_eight_stages_and_holds_low_e_partial_stretch() {
+        let def = steel6_def(0.0);
+        let fs = 48_000.0f32;
+        let mut bank = AcousticBank::prepare(&def, fs, 128).unwrap();
+
+        // Bass strings (E2, A2, D3 < 160 Hz at A4=440) take 8 stages; treble strings keep 4.
+        for s in 0..3 {
+            assert_eq!(bank.voices[s].disp_design.stages, BASS_DISPERSION_STAGES);
+        }
+        for s in 3..6 {
+            assert_eq!(bank.voices[s].disp_design.stages, MAX_DISPERSION_STAGES);
+        }
+
+        // Stage count stays fixed across reference-pitch, fret, and bend changes.
+        bank.set_reference_hz(466.0);
+        bank.set_stop(0, 12.0, AcousticTermination::HardFret, Glide::default());
+        bank.set_wave_speed_ratio(0, 1.15, Glide::default());
+        let mut block = [BridgePortOutput::default(); 128];
+        bank.render_port(&mut block);
+        assert_eq!(bank.voices[0].disp_design.stages, BASS_DISPERSION_STAGES);
+
+        bank.set_reference_hz(415.0);
+        bank.set_stop(3, 0.0, AcousticTermination::Open, Glide::default());
+        bank.set_wave_speed_ratio(3, 0.85, Glide::default());
+        bank.render_port(&mut block);
+        assert_eq!(bank.voices[3].disp_design.stages, MAX_DISPERSION_STAGES);
+
+        // Rendered open E2 partial 5 error stays well below the ~1.6 c overshoot of 4 stages.
+        let mut bank = AcousticBank::prepare(&def, fs, 128).unwrap();
+        bank.excite(0, &pluck(0.03, 0.8));
+        let n_tot = (0.45 * f64::from(fs)) as usize;
+        let mut sig = Vec::with_capacity(n_tot + 128);
+        while sig.len() < n_tot {
+            bank.render_port(&mut block);
+            sig.extend(block.iter().map(|p| p.saddle_force_n));
+        }
+        sig.truncate(n_tot);
+        let m0 = &def.members[0];
+        let b = f64::from(m0.inharmonicity);
+        let f1_nom = open_pitch_hz(m0, 440.0);
+        let f1 = measure_partial1_hz(&sig, f64::from(fs), f1_nom);
+        let f5_ideal = 5.0 * f1 * ((1.0 + 25.0 * b) / (1.0 + b)).sqrt();
+        let f5 = measure_partial1_hz(&sig, f64::from(fs), f5_ideal);
+        let err_c = 1200.0 * (f5 / f5_ideal).log2();
+        assert!(
+            err_c.abs() <= 1.0,
+            "open E2 partial-5 error {err_c:+.2} c exceeds 1.0 c (f5={f5:.2} vs ideal {f5_ideal:.2})"
+        );
     }
 }
