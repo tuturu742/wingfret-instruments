@@ -5,6 +5,8 @@ versions may change the sound; plugin IDs, parameter IDs and saved state stay co
 
 ## 0.1.0 (unreleased)
 
+Repository renamed to Wingfret Instruments. Plugin names, IDs, presets and saved sessions are unchanged.
+
 First preview: two plugins, **Wingfret Guitars** and **Wingfret Bass** (CLAP and VST3, Linux x86_64,
 glibc 2.35 or newer).
 

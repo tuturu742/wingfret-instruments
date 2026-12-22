@@ -1,4 +1,9 @@
-# Wingfret Guitars: roadmap
+# Wingfret Instruments — current product roadmap
+
+This backlog covers Wingfret Guitars and Wingfret Bass. The [collection proposal](platform/README.md)
+tracks new families separately. The [review register](platform/review.md) tracks coordination and dependencies.
+The draft's A0c CI check verifies local programme links and family coverage, including
+a deliberately broken fixture. Run it locally with `python3 scripts/check-programme.py`.
 
 What is still to do, most useful first within each part. `docs/implementation-plan.md` records how the
 milestones were built. Last updated 2026-12-16 after the bass and Noctule sustain fits,
@@ -295,7 +300,7 @@ could report success while leaving the default instrument selected.
 1. Name and trademark check (`docs/name-check.md`), left for the owner.
 2. Version stays 0.1.0 and untagged until the owner calls the sound ready.
 3. Builds are Linux x86_64 only; Windows and macOS are not started.
-4. An acoustic guitar is planned as a separate plugin, not part of this one.
+4. The [Acoustic proposal](families/acoustic.md) covers a separate plugin. Owner and peer review is pending.
 
 ## Shared offline measurements
 

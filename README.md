@@ -5,9 +5,19 @@
   </picture>
 </p>
 
-# Wingfret Guitars
+# Wingfret Instruments
 
-Physically modelled guitar and bass instrument plugin. No samples: every string is simulated.
+A collection of physically modelled musical instruments. The current preview includes nine
+electric guitars and basses in two plugins. Every string is simulated without sample playback.
+
+| Catalogue | Status | Start here |
+|---|---|---|
+| Wingfret Guitars and Wingfret Bass | Working preview | [Playing and building](#electric-guitars-and-bass) · [Current roadmap](docs/roadmap.md) |
+| Wingfret Acoustic | Proposed next family | [Steel, nylon, twelve-string and ukulele](docs/families/acoustic.md) |
+| Drums, keyboards, reeds, winds, strings, percussion and voices | Proposed programme | [All family briefs](docs/platform/README.md) · [Review guide](docs/platform/review.md) |
+
+## Electric guitars and bass
+
 Built in Rust, exported as CLAP and VST3, Linux first. Licence: GPL-3.0-or-later.
 
 Two plugins from one library, sharing one engine and the same parameters:
@@ -33,7 +43,8 @@ Use the clean instrument-level DI output to drive an external amp or capture plu
 | `crates/wingfret-plugin` | Plugin shell (nice-plug, CLAP + VST3) and GUI |
 | `crates/wingfret-cli` | `wingfret` command: offline renders and analysis |
 | `instruments/` | Instrument files |
-| `docs/` | Architecture and plan |
+| `docs/` | Electric architecture, implementation history and roadmap |
+| `docs/platform/` and `docs/families/` | Collection design, task register and family briefs |
 
 ## Build
 
