@@ -2866,6 +2866,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wingfret-acoustic-plugin"
+version = "0.1.0"
+dependencies = [
+ "wingfret-acoustic-core",
+ "wingfret-acoustic-def",
+ "wingfret-acoustic-models",
+ "wingfret-acoustic-perform",
+ "wingfret-registry",
+]
+
+[[package]]
 name = "wingfret-cli"
 version = "0.1.0"
 dependencies = [

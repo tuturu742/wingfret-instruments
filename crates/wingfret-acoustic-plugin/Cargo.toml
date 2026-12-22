@@ -1,0 +1,20 @@
+[package]
+name = "wingfret-acoustic-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+wingfret-acoustic-def = { path = "../wingfret-acoustic-def" }
+wingfret-registry = { path = "../wingfret-registry" }
+
+[dev-dependencies]
+wingfret-acoustic-core = { path = "../wingfret-acoustic-core" }
+wingfret-acoustic-perform = { path = "../wingfret-acoustic-perform" }
+wingfret-acoustic-models = { path = "../wingfret-acoustic-models" }
+
+[lints]
+workspace = true
