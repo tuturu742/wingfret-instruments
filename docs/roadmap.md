@@ -285,15 +285,39 @@ could report success while leaving the default instrument selected.
 3. Builds are Linux x86_64 only; Windows and macOS are not started.
 4. An acoustic guitar is planned as a separate plugin, not part of this one.
 
+## Shared offline measurements
+
+A0a moved the CLI analysis functions to `wingfret-measure`. The original
+`wingfret_cli::analysis` API keeps Blackman-Harris windowing. Acoustic tests can
+select a symmetric Hann window with `Spectrum::with_window`. Peak searches check
+the interpolated frequency against the requested bounds, even for bands narrower
+than one FFT bin. Shared partial decay measurements with fit quality, electric
+regression fixtures and the CPU baseline remain open.
+
 ## Acoustic development
+
+Acoustic plucks now account for filter delays when placing the pick. Rigid-bridge
+tests check harmonic suppression at three positions on open and fretted strings.
+Harmonic touch and palm damping use the same physical length and interpolate
+both travelling waves. Tests check that touching a node preserves the selected
+partial while damping the fundamental. Check the mapping again when changing
+the contact model.
 
 The `wingfret-acoustic-def` crate defines the headless rendering interfaces, event
 timing, controls and validation for the separate acoustic instruments. Course
 stops must fall within absolute frets 0–36. The plugin and sound model are pending.
-Definitions now validate a per-model velocity exponent. Fixtures use 1.0.
+`wingfret-acoustic-models` holds the four launch models as data, with no body yet: steel
+six-string, steel twelve-string, nylon six-string and ukulele. The steel loss carries the
+starting values of a fit made on a provisional body; nylon and ukulele loss and stiffness are
+starting values read from the training renders of their references. Measuring the first partial
+through the bank on these models as a test of the repository waits for the shared estimator.
+
+Definitions now validate a per-model velocity exponent. All seven model configurations
+and the test fixtures use 1.0 for a linear response.
 Next, apply the exponent at strike time in the performance engine and fit it
 alongside pick brightness using training notes. Check dynamics independently
 on held-out notes after freezing the model.
+
 In local six-mode body trials, isolated open G3 exceeded the ±1 cent target on
 both steel models. Test phase correction or reduced coupling near resonance
 and repeat the pitch measurements after fitting string losses.

@@ -251,6 +251,35 @@ impl MemberVoice {
         }
     }
 
+    /// Apply a passive point damper to the travelling velocity waves.
+    fn damp_at(&mut self, fraction: f32, alpha: f32) {
+        // The physical string includes both filters. Cell 1 is the last push.
+        // Mirrored harmonic nodes select the same partials, so use the one
+        // nearer the bridge to keep both taps outside the dispersion filter.
+        let bridge = (self.loss_delay + self.bridge_delay).max(0.0);
+        let half = 0.5 * (self.n_line + self.fold_delay + bridge);
+        let d = fraction.min(1.0 - fraction) * half - 0.5 * bridge;
+        let fold = self.fold as f32;
+        let right = (1.0 + d).clamp(1.0, fold - 1.0);
+        let left = (1.0 + self.n_line - d).clamp(fold, self.n_line.floor() - 1.0);
+        let r = right as usize;
+        let l = left as usize;
+        let a = right - r as f32;
+        let b = left - l as f32;
+
+        // The return wave is stored negated. At a node the two stored
+        // velocities are equal. Sample their difference and scatter it back
+        // with the same weights. This is I - (1-alpha) w w^T, with ||w||²
+        // at most 2, so the damper cannot increase the sum of squares.
+        let outgoing = (1.0 - a) * self.line.get(r) + a * self.line.get(r + 1);
+        let incoming = (1.0 - b) * self.line.get(l) + b * self.line.get(l + 1);
+        let delta = (1.0 - alpha) * (outgoing - incoming);
+        self.line.add(r, -(1.0 - a) * delta);
+        self.line.add(r + 1, -a * delta);
+        self.line.add(l, (1.0 - b) * delta);
+        self.line.add(l + 1, b * delta);
+    }
+
     #[inline]
     fn vibrating_length_m(&self) -> f32 {
         let stop = self.stop_from_open();
@@ -608,46 +637,47 @@ impl AcousticVoiceBank for AcousticBank {
         let sign = if e.upstroke { -1.0 } else { 1.0 };
         let peak = sign * PLUCK_PEAK_MPS * strength * amp_scale;
 
-        // First compute exact mean so the injected velocity wave is strictly zero-mean (zero DC).
-        let mut sum_pos = 0.0f32;
-        let mut count_cells = 0usize;
-        for cell in 1..=last {
-            let cf = cell as f32;
-            let (u, right) = if cf <= half {
-                (cf / half, true)
-            } else {
-                (((n_line - cf) / half).clamp(0.0, 1.0), false)
-            };
-            sum_pos += wave_profile(u, u0, w, is_strike, right);
-            count_cells += 1;
+        // The delay line omits the time spent in the bridge and nut filters.
+        // Centre each at its physical endpoint, as in the electric waveguide.
+        // Otherwise stiff strings shorten the apparent bridge-to-pick distance.
+        let offset = 0.5 * (v.loss_delay + v.bridge_delay).max(0.0);
+        let period = n_line + 2.0 * offset + v.fold_delay;
+        let length = 0.5 * period;
+        let profile = |z: f32| {
+            let z = if z >= period { z.rem_euclid(period) } else { z };
+            let right = z <= length;
+            let u = if right { z } else { period - z };
+            wave_profile(u / length, u0, w, is_strike, right)
+        };
+        // Remove DC over the whole period, including the stretches in the filters.
+        let count = period.ceil() as usize;
+        let mean = (0..count).map(|k| profile(k as f32 * (period / count as f32))).sum::<f32>()
+            / count as f32;
+        let wave = |z| peak * (profile(z) - mean);
+        // Cell 1 is the last sample pushed. Include the extra interpolation tap.
+        for cell in 1..=last + 1 {
+            let z = (cell - 1) as f32 + offset + if cell >= v.fold { v.fold_delay } else { 0.0 };
+            v.line.add(cell, wave(z));
         }
-        let mean = if count_cells > 0 { sum_pos / count_cells as f32 } else { 0.0 };
-
-        for cell in 1..=last {
-            let cf = cell as f32;
-            let (u, right) = if cf <= half {
-                (cf / half, true)
-            } else {
-                (((n_line - cf) / half).clamp(0.0, 1.0), false)
-            };
-            let val = peak * (wave_profile(u, u0, w, is_strike, right) - mean);
-            v.line.add(cell, val);
+        // Seed the two filters from the same travelling wave. Add only the
+        // new excitation, preserving the existing state on a ringing string.
+        // The fold reads after the next push, the loss filter before it.
+        let mut disp = v.disp.zeroed();
+        let mut loss = v.loss.zeroed();
+        let preroll = |d: f32| ((4.0 * d + 64.0).min(period) as usize).min(4096);
+        for i in (1..=preroll(v.fold_delay)).rev() {
+            disp.process(wave(v.fold as f32 - 2.0 + offset + i as f32));
         }
+        for i in (1..=preroll(v.loss_delay)).rev() {
+            loss.process(wave(period - offset - 1.0 + i as f32));
+        }
+        v.disp.add_state(&disp);
+        v.loss.add_state(&loss);
 
         // If a harmonic touch was armed prior to excite, apply one immediate pass of its node
         // filter so non-harmonic modes start attenuated cleanly.
         if v.touch_left > 0 && v.touch_alpha < 1.0 {
-            let alpha = v.touch_alpha;
-            let r_cell = (v.touch_frac * half).round().clamp(1.0, half) as usize;
-            let l_cell = (n_line - v.touch_frac * half).round().clamp(1.0, n_line) as usize;
-            if r_cell != l_cell && l_cell <= last {
-                let vr = v.line.get(r_cell);
-                let vl_real = -v.line.get(l_cell);
-                let vr_new = alpha * vr + (1.0 - alpha) * vl_real;
-                let vl_new = alpha * vl_real + (1.0 - alpha) * vr;
-                v.line.set(r_cell, vr_new);
-                v.line.set(l_cell, -vl_new);
-            }
+            v.damp_at(v.touch_frac, v.touch_alpha);
         }
 
         if matches!(e.kind, AcousticExcitationKind::Dead) {
@@ -896,36 +926,14 @@ impl AcousticVoiceBank for AcousticBank {
                     v.fold += 1;
                 }
 
-                // Passive localized dashpot for palm mute (convex blend -> strictly passive).
-                let half = 0.5 * v.n_line;
                 if v.palm_alpha < 1.0 {
-                    let vib_len = v.vibrating_length_m().max(0.02);
-                    let u = (v.palm_pos_m / vib_len).clamp(0.01, 0.45);
-                    let r_cell = (u * half).round().clamp(1.0, half) as usize;
-                    let l_cell = (v.n_line - u * half).round().clamp(1.0, v.n_line) as usize;
-                    if r_cell != l_cell {
-                        let a = v.palm_alpha;
-                        let vr = v.line.get(r_cell);
-                        let vl_real = -v.line.get(l_cell);
-                        v.line.set(r_cell, a * vr + (1.0 - a) * vl_real);
-                        v.line.set(l_cell, -(a * vl_real + (1.0 - a) * vr));
-                    }
+                    let u = (v.palm_pos_m / v.vibrating_length_m().max(0.02)).clamp(0.01, 0.45);
+                    v.damp_at(u, v.palm_alpha);
                 }
-
-                // Passive localized harmonic touch dashpot.
                 if v.touch_left > 0 {
                     v.touch_left -= 1;
                     if v.touch_alpha < 1.0 {
-                        let r_cell = (v.touch_frac * half).round().clamp(1.0, half) as usize;
-                        let l_cell =
-                            (v.n_line - v.touch_frac * half).round().clamp(1.0, v.n_line) as usize;
-                        if r_cell != l_cell {
-                            let a = v.touch_alpha;
-                            let vr = v.line.get(r_cell);
-                            let vl_real = -v.line.get(l_cell);
-                            v.line.set(r_cell, a * vr + (1.0 - a) * vl_real);
-                            v.line.set(l_cell, -(a * vl_real + (1.0 - a) * vr));
-                        }
+                        v.damp_at(v.touch_frac, v.touch_alpha);
                     }
                 }
 
@@ -1148,6 +1156,140 @@ mod tests {
             kind: AcousticExcitationKind::Pick { stiffness: 0.6 },
             contact_ms: 1.0,
             upstroke: false,
+        }
+    }
+
+    fn partial_amplitude(tail: &[f64], fs: f64, f1: f64, b: f64, partial: i32) -> f64 {
+        let k = f64::from(partial);
+        let hz = k * f1 * ((1.0 + b * k * k) / (1.0 + b)).sqrt();
+        let step = 2.0 * PI * hz / fs;
+        let (mut re, mut im) = (0.0, 0.0);
+
+        for (i, &sample) in tail.iter().enumerate() {
+            let t = i as f64;
+            let x = sample * (1.0 - (2.0 * PI * t / (tail.len() - 1) as f64).cos());
+            let (sin, cos) = (step * t).sin_cos();
+            re += x * cos;
+            im += x * sin;
+        }
+        re.hypot(im)
+    }
+
+    #[test]
+    fn harmonic_touch_preserves_the_selected_partial_and_rejects_the_fundamental() {
+        let def = steel6_def(0.0);
+        let fs = 48_000.0;
+        for (s, member) in def.members.iter().enumerate() {
+            for fret in [0, 12] {
+                let ratio = if fret == 0 { 1.0 } else { 2.0 };
+                let f1 = open_pitch_hz(member, 440.0) * ratio;
+                let b = f64::from(member.inharmonicity) * ratio * ratio;
+                let render = |node: Option<f32>| {
+                    let mut bank = AcousticBank::prepare(&def, fs, 128).unwrap();
+                    if fret != 0 {
+                        bank.set_stop(
+                            s as u8,
+                            fret as f32,
+                            AcousticTermination::HardFret,
+                            Glide::default(),
+                        );
+                    }
+                    if let Some(u) = node {
+                        bank.touch_harmonic(s as u8, u, 1.0, 100.0);
+                    }
+                    bank.excite(s as u8, &pluck(0.075, 0.8));
+                    let mut samples = Vec::new();
+                    for _ in 0..120 {
+                        let mut block = [BridgePortOutput::default(); 128];
+                        bank.render_port(&mut block);
+                        samples.extend(block.iter().map(|p| f64::from(p.saddle_force_n)));
+                    }
+                    samples
+                };
+                let dry = render(None);
+                for n in [2, 3] {
+                    let touched = render(Some(1.0 / n as f32));
+                    let change_db = |k| {
+                        let amp = |samples: &[f64]| {
+                            partial_amplitude(&samples[7200..], f64::from(fs), f1, b, k)
+                        };
+                        20.0 * (amp(&touched) / amp(&dry)).log10()
+                    };
+                    assert!(change_db(1) < -18.0, "fundamental: member={s} fret={fret} n={n}");
+                    assert!(change_db(n).abs() < 2.0, "selected: member={s} fret={fret} n={n}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_damper_is_passive_and_leaves_equal_stored_waves_unchanged() {
+        let mut bank = AcousticBank::prepare(&steel6_def(0.0), 48_000.0, 128).unwrap();
+        let voice = &mut bank.voices[0];
+        let last = voice.n_line.ceil() as usize;
+        let energy =
+            |v: &MemberVoice| (1..=last).map(|k| f64::from(v.line.get(k)).powi(2)).sum::<f64>();
+        for k in 1..=last {
+            voice.line.set(k, 0.5);
+        }
+        voice.damp_at(0.127, 0.1);
+        assert!((1..=last).all(|k| voice.line.get(k) == 0.5));
+        for k in 1..=last {
+            voice.line.set(k, (k as f32 * 0.19).sin());
+        }
+        let initial = energy(voice);
+        for i in 1..100 {
+            let before = energy(voice);
+            voice.damp_at(i as f32 / 100.0, 0.1);
+            assert!(energy(voice) <= before + 1e-6);
+        }
+        assert!(energy(voice) < initial);
+    }
+
+    // At 1/n of the vibrating length the nth partial has a node. Compare its
+    // saddle amplitude with the geometric mean of its two neighbours.
+    #[test]
+    fn pluck_position_tracks_physical_nodes_with_and_without_dispersion() {
+        let fs = 48_000.0;
+        for dispersive in [false, true] {
+            let mut def = steel6_def(0.0);
+            if !dispersive {
+                for member in &mut def.members {
+                    member.inharmonicity = 0.0;
+                }
+            }
+            for (s, member) in def.members.iter().enumerate() {
+                for fret in [0, 12] {
+                    let ratio = if fret == 0 { 1.0 } else { 2.0 };
+                    let f1 = open_pitch_hz(member, 440.0) * ratio;
+                    let b = f64::from(member.inharmonicity) * ratio * ratio;
+                    for n in if fret == 0 { [3, 4, 5] } else { [2, 3, 4] } {
+                        let mut bank = AcousticBank::prepare(&def, fs, 128).unwrap();
+                        if fret != 0 {
+                            bank.set_stop(
+                                s as u8,
+                                fret as f32,
+                                AcousticTermination::HardFret,
+                                Glide::default(),
+                            );
+                        }
+                        let pos_m = member.scale_length_m / ratio / f64::from(n);
+                        bank.excite(s as u8, &pluck(pos_m as f32, 0.8));
+                        let mut samples = Vec::new();
+                        for _ in 0..96 {
+                            let mut block = [BridgePortOutput::default(); 128];
+                            bank.render_port(&mut block);
+                            samples.extend(block.iter().map(|p| f64::from(p.saddle_force_n)));
+                        }
+                        let amp = |k| partial_amplitude(&samples[2048..], f64::from(fs), f1, b, k);
+                        let notch_db = 20.0 * (amp(n) / (amp(n - 1) * amp(n + 1)).sqrt()).log10();
+                        assert!(
+                            notch_db < -18.0,
+                            "dispersion={dispersive} member={s} fret={fret} partial={n} notch={notch_db:.2} dB"
+                        );
+                    }
+                }
+            }
         }
     }
 

@@ -2844,6 +2844,14 @@ name = "wingfret-acoustic-def"
 version = "0.1.0"
 
 [[package]]
+name = "wingfret-acoustic-models"
+version = "0.1.0"
+dependencies = [
+ "wingfret-acoustic-core",
+ "wingfret-acoustic-def",
+]
+
+[[package]]
 name = "wingfret-acoustic-perform"
 version = "0.1.0"
 dependencies = [
@@ -2856,12 +2864,12 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "hound",
- "rustfft",
  "serde",
  "thiserror 2.0.21",
  "toml",
  "wingfret-core",
  "wingfret-instrument",
+ "wingfret-measure",
  "wingfret-perform",
 ]
 
@@ -2879,6 +2887,13 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "toml",
+]
+
+[[package]]
+name = "wingfret-measure"
+version = "0.1.0"
+dependencies = [
+ "rustfft",
 ]
 
 [[package]]
