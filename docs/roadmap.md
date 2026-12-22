@@ -332,6 +332,13 @@ velocity is mapped to brightness.
 Next, fit the exponent alongside pick brightness using training notes. Check dynamics
 independently on held-out notes after freezing the model.
 
+The performance engine sends the palm mute control to every string, ramps included, and lays
+it again after a reset. The amount is passed on unscaled. In the bank the same amount damps
+far more on a short, high string than on a long, low one; making it mean a similar loss along
+the neck is an open change in the bank. Still to do in the engine: touched harmonics,
+velocity to brightness, seeded variation between strikes, and checks of taps and knocks
+against a pluck.
+
 In local six-mode body trials, isolated open G3 exceeded the ±1 cent target on
 both steel models. Test phase correction or reduced coupling near resonance
 and repeat the pitch measurements after fitting string losses.

@@ -37,6 +37,9 @@ struct Ramp {
 /// Fade of the outgoing vibration when a sounding member is struck again.
 pub const RETAKE_FADE_MS: f32 = 8.0;
 const CONTACT_MS: f32 = 1.0;
+/// Where the edge of the palm rests, from the saddle. One place for every string until the
+/// position becomes a control.
+pub const PALM_POSITION_M: f32 = 0.015;
 /// How long the hand position is remembered after the last fretted note was struck, when no
 /// fretted note is held. A step, not a fade; the value awaits a listening decision.
 pub const HAND_MEMORY_MS: f32 = 2000.0;
@@ -231,6 +234,21 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
         self.controls.set(control, value);
         if control == Control::ReferenceHz {
             self.bank.set_reference_hz(self.controls.get(Control::ReferenceHz));
+        }
+        if control == Control::PalmMute {
+            self.send_palm_mute();
+        }
+    }
+
+    /// Lays the palm on every string with the amount the control has now. The palm rests on
+    /// all strings at once, so one control serves every member; the bank keeps the state until
+    /// it is sent again.
+    fn send_palm_mute(&mut self) {
+        let amount = self.controls.get(Control::PalmMute);
+        for c in 0..self.solver.courses() {
+            for slot in 0..usize::from(self.count[c]) {
+                self.bank.set_palm_mute(self.members[c][slot], amount, PALM_POSITION_M);
+            }
         }
     }
 
@@ -973,6 +991,10 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
             engine.count[c] = course.count.clamp(1, 2);
             engine.first_fret[c] = course.first_fret;
         }
+        // A fresh bank has no palm on it, so there is nothing to send for zero.
+        if engine.controls.get(Control::PalmMute) > 0.0 {
+            engine.send_palm_mute();
+        }
         Ok(engine)
     }
 
@@ -1133,6 +1155,11 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
         self.bank.reset();
         self.transducers.reset();
         self.bank.set_reference_hz(self.controls.get(Control::ReferenceHz));
+        // The control keeps its value over a reset, so the palm goes back on. Whether the bank
+        // cleared it or kept it, it then agrees with the control.
+        if self.controls.get(Control::PalmMute) > 0.0 {
+            self.send_palm_mute();
+        }
         self.pairs.reset();
         self.ledger.reset();
         self.course = [IDLE; MAX_COURSES];
