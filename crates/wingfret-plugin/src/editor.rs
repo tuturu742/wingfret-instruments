@@ -694,8 +694,9 @@ impl NiceEguiApp for Editor {
                 {
                     back_to_preset = true;
                 }
-                if let Some(why) = &self.refusal {
-                    ui.label(egui::RichText::new(format!("Not changed: {why}")).color(col::ACCENT));
+                // The opening is the line's own, from `refusal_line`, and is written nowhere else.
+                if let Some(line) = &self.refusal {
+                    ui.label(egui::RichText::new(line).color(col::ACCENT));
                 }
             });
             let file = self.instrument_files[index];
