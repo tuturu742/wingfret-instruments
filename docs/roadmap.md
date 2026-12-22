@@ -306,6 +306,14 @@ the interpolated frequency against the requested bounds, even for bands narrower
 than one FFT bin. Shared partial decay measurements with fit quality, electric
 regression fixtures and the CPU baseline remain open.
 
+## Plugin identities
+
+A0c adds a data-only registry for the existing electric bundle and reserves
+provisional acoustic identities. Workspace tests check the electric classes,
+state versions, preset namespaces and bundler coverage. The electric plugin
+uses the registry only in tests. Per-bundle packaging and portability checks
+remain open for the acoustic adapter.
+
 ## Acoustic development
 
 Acoustic plucks now account for filter delays when placing the pick. Rigid-bridge
