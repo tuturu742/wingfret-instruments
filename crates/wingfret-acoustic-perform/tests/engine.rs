@@ -2492,3 +2492,18 @@ fn every_step_of_a_triggered_stroke_takes_its_own_variation() {
         assert_eq!(run(sizes), values);
     }
 }
+
+/// A knock goes to the body and to the transducers' burst and nowhere else: no string is
+/// struck, retaken, stopped or damped, no course is taken and the ledger holds nothing.
+#[test]
+fn a_knock_drives_no_string_and_takes_no_course() {
+    let mut e = engine(&steel12(), 67);
+    let knock = AcousticEvent::BodyKnock { strength: 0.8, brightness: 0.5 };
+    play(&mut e, &[(0, on_course(40, 0)), (200, knock), (201, knock)], 1000, &[64]);
+    let after: Vec<_> = e.bank().log.iter().filter(|(t, _)| *t >= 200).map(|(_, c)| *c).collect();
+    assert_eq!(after.len(), 2);
+    assert!(after.iter().all(|c| matches!(c, BankCall::Knock(k) if k.strength == 0.8)));
+    assert_eq!(e.transducers().knock_log.len(), 2);
+    assert_eq!(e.ledger().len(), 1, "only the note");
+    assert_eq!(excites(&e).len(), 2, "the note's two strings, struck before the knocks");
+}

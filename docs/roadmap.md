@@ -380,7 +380,19 @@ own place the fundamental moved by 8.0 dB at 8 mm and 4.1 dB at 4 mm. A wider ra
 with one position for both strings of a pair, is a listening question. The amounts are starting values for the ear,
 and the shipped default amount is a preset decision.
 
-Still to do in the engine: checks of taps and knocks against a pluck.
+String taps and body knocks are checked through the bank. A tap or a hammer-on sounds the
+fretted pitch within a cent; against a pick at the same velocity a tap is 11 to 15 dB
+quieter, 2.2 to 2.8 times as bright by centroid and slower to arrive. A knock strikes no
+string. On the launch definitions, which have no body modes yet, it is its noise burst alone,
+gone in 70 ms and absent from the piezo; the same test takes a definition through the body
+checks by itself once the fit gives it modes. On a steel six-string with a six-mode test body
+a knock at full strength peaks at 0.13 on the mic path, 18 dB under full scale. With the
+strings damped it falls 40 dB in 285 ms; with them free they ring on in sympathy, 36 dB under
+a picked string. Brightness raises the centroid by magnitude (1871, 2711, 2824 Hz at 0, 0.5
+and 1) but not by power (620, 775, 434 Hz): the burst gets shorter as it gets brighter while
+the thump stays, so whether full brightness sounds brighter is for listening. The knock's
+impulse is scaled by the strings' total impedance, which is a level convention and not
+physics.
 
 In local six-mode body trials, isolated open G3 exceeded the ±1 cent target on
 both steel models. Test phase correction or reduced coupling near resonance
