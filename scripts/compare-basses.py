@@ -18,7 +18,7 @@ STANDARD += [(key, 0.5) for key in (28, 33, 38, 43)]
 SWEEP = [(key, v) for v in (0.8, 0.5, 0.8) for key in range(45, 56)]
 
 
-def spinus_commands(plugins, notes, vesper=False):
+def spinus_commands(plugins, notes, references, vesper=False):
     """Make a standalone Spinus project batch for the installed Windows VST3 bridges."""
     commands = []
 
@@ -32,21 +32,20 @@ def spinus_commands(plugins, notes, vesper=False):
     # Spinus uses 960 ticks per beat. The reference basses sound one octave below MIDI.
     events = [{"start": i * 3840, "length": 2880, "pitch": key + 12, "velocity": velocity}
               for i, (key, velocity) in enumerate(notes)]
-    for tag in (("R",) if vesper else ("J", "P")):
-        name = "Metal R" if tag == "R" else f"Bass {tag}"
-        bundle = "AMR.vst3" if tag == "R" else f"AB{tag}.vst3"
-        plugin = {"format": "VST3", "name": f"Ample {name}", "manufacturer": "Ample Sound",
-                  "fileOrIdentifier": str(plugins.resolve() / bundle)}
+    for tag in (("vesper",) if vesper else ("tawny", "serotine")):
+        ref = references[tag]
+        name = f"{tag.title()} reference"
+        plugin = {"format": "VST3", "name": ref["name"], "manufacturer": ref["manufacturer"],
+                  "fileOrIdentifier": str(plugins.resolve() / ref["bundle"])}
         add("channel.add", tag, name=name, instrument={"kind": "plugin", "plugin": plugin})
         add("insert.set", insert=f"${tag}.insert", name=name, volumeDb=0.0, pan=0.0)
         add("lane.add", f"lane{tag}", name=name)
         device = f"${tag}.device"
-        if tag in ("P", "R"):
-            add("device.loadPreset", device=device, preset="Bypass FX")
-        add("device.setParameters", device=device, text={"M-Capo": "0"})
-        if tag == "J":
-            # FX-Bypassed is parameter index 21 in the measured Bass J build.
-            add("device.setParameters", device=device, values={"21": 1.0})
+        if ref.get("preset"):
+            add("device.loadPreset", device=device, preset=ref["preset"])
+        for field in ("text", "values"):
+            if ref.get(field):
+                add("device.setParameters", device=device, **{field: ref[field]})
         length = len(events) * 3840
         pattern = f"$notes{tag}.pattern"
         add("pattern.add", f"notes{tag}", name=name, length=length)
@@ -109,10 +108,10 @@ def fades(wav, notes):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bass-j", type=Path)
-    parser.add_argument("--bass-p", type=Path)
-    parser.add_argument("--metal-r", type=Path, help="compare Vesper to this Metal R stem")
-    parser.add_argument("--vesper", action="store_true", help="generate Metal R with --spinus")
+    parser.add_argument("--tawny", type=Path)
+    parser.add_argument("--serotine", type=Path)
+    parser.add_argument("--vesper-reference", type=Path, help="compare Vesper to this picked five-string stem")
+    parser.add_argument("--vesper", action="store_true", help="generate the five-string reference with --spinus")
     parser.add_argument("--instruments", type=Path, default=ROOT / "instruments")
     sequence = parser.add_mutually_exclusive_group()
     sequence.add_argument("--sweep", action="store_true", help="repeat A2 to G3 at 0.8, 0.5, 0.8")
@@ -120,10 +119,13 @@ def main():
     sequence.add_argument("--order", action="store_true", help="swap neck velocities, then shuffle")
     parser.add_argument("--spinus", type=Path, metavar="VST3_DIR",
                         help="print Spinus command JSON for this plugin directory and exit")
+    parser.add_argument("--references", type=Path,
+                        default=Path.home() / ".config/wingfret/bass-references.json",
+                        help="local plugin settings for --spinus")
     args = parser.parse_args()
     if args.vesper and not args.spinus:
-        parser.error("--vesper is for --spinus, use --metal-r WAV to compare")
-    vesper = args.vesper or args.metal_r is not None
+        parser.error("--vesper is for --spinus, use --vesper-reference WAV to compare")
+    vesper = args.vesper or args.vesper_reference is not None
     notes = SWEEP if args.sweep else STANDARD
     width = 11 if args.sweep else len(notes)
     if args.neck or args.order:
@@ -135,18 +137,23 @@ def main():
             random.Random(45).shuffle(keys)
             notes += [(k, up) for k in keys]
     if args.spinus:
-        if args.bass_j or args.bass_p or args.metal_r:
+        if args.tawny or args.serotine or args.vesper_reference:
             parser.error("--spinus generates a batch and takes no audio inputs")
-        print(json.dumps(spinus_commands(args.spinus, notes, vesper), indent=2))
+        try:
+            settings = json.loads(args.references.read_text(encoding="utf-8"))
+            commands = spinus_commands(args.spinus, notes, settings, vesper)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            parser.error(f"check local plugin settings in {args.references}: {error}")
+        print(json.dumps(commands, indent=2))
         return
-    if args.metal_r:
-        if args.bass_j or args.bass_p:
-            parser.error("run --metal-r separately from the four-string comparison")
-        references = [("vesper", "Metal R", args.metal_r)]
+    if args.vesper_reference:
+        if args.tawny or args.serotine:
+            parser.error("run --vesper-reference separately from the four-string comparison")
+        references = [("vesper", "Vesper reference", args.vesper_reference)]
     else:
-        if not args.bass_j or not args.bass_p:
-            parser.error("supply --metal-r or both --bass-j and --bass-p")
-        references = [("tawny", "Bass J", args.bass_j), ("serotine", "Bass P", args.bass_p)]
+        if not args.tawny or not args.serotine:
+            parser.error("supply --vesper-reference or both --tawny and --serotine")
+        references = [("tawny", "Tawny reference", args.tawny), ("serotine", "Serotine reference", args.serotine)]
     print("RMS fade in dB by MIDI key, then mean absolute error in dB")
     with tempfile.TemporaryDirectory() as tmp:
         for bass, label, reference in references:

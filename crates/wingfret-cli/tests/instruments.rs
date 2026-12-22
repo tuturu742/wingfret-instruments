@@ -241,7 +241,7 @@ fn basses_sustain_across_the_neck() {
             let fade_db = |key| fade_db(text, &settings, key);
             let open = [28, 33, 38, 43].map(fade_db);
             if picked {
-                // Picked Metal R has a faster low end and a more even fade across all five strings.
+                // The picked reference has a faster low end and a more even fade across all five strings.
                 let low_b = fade_db(23);
                 assert!(
                     open.iter().chain([&low_b]).all(|d| (9.0..15.0).contains(d)),
@@ -253,7 +253,7 @@ fn basses_sustain_across_the_neck() {
             let [b, c, cs] = [59, 60, 61].map(fade_db);
             assert!((c - (b + cs) / 2.0).abs() < 4.0, "{name} {model:?}: {b} {c} {cs}");
             if name == "Tawny" {
-                // Bass J loses level more quickly around G1 than on the upper G string.
+                // The dual-pickup reference loses level more quickly around G1 than on the upper G string.
                 let g3 = fade_db(55);
                 assert!((4.0..8.5).contains(&g3), "{name} {model:?}: G3 {g3} dB");
                 if matches!(model, BankKind::Waveguide) {
@@ -262,7 +262,7 @@ fn basses_sustain_across_the_neck() {
                 }
             } else if name == "Serotine" && matches!(model, BankKind::Waveguide) {
                 // D♯3 and E3 fade faster in the ascending sweep. Keep the effect local and
-                // moderate since descending Bass P captures sustain these notes much longer.
+                // moderate since descending split-coil captures sustain these notes much longer.
                 let [d, ds, e, f] = [50, 51, 52, 53].map(fade_db);
                 let adjacent = (d + f) / 2.0;
                 for fade in [ds, e] {

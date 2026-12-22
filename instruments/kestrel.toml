@@ -91,7 +91,7 @@ treble_m = 0.04
 bass_m = 0.05
 coil_spacing_m = 0.018
 aperture_m = 0.009
-# Broad and low like an active humbucker's: matched to Ample Metal Eclipse's DI (bridge).
+# Broad, low resonance matched to the active bridge humbucker reference DI.
 resonance_hz = 2200
 resonance_q = 0.7
 output = 1.22

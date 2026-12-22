@@ -456,7 +456,7 @@ impl ModalBank {
         // A firm touch (a harmonic's fingertip, r = 4) is nearly a clamp: it reflects most of
         // the wave and absorbs only part of it, r / (1 + r)^2 of what the small-r dashpot
         // formula gives. Taken at face value the partials with a node off the finger died
-        // 100 dB in the touch, a harmonic purer than any string (Ample: about 40 dB; the
+        // 100 dB in the touch, a harmonic purer than any string (reference about 40 dB; the
         // waveguide's junction does this by itself).
         let touch_abs = v.touch_r / ((1.0 + v.touch_r) * (1.0 + v.touch_r));
         let touch_rate = if v.touch_left > 0 { 2.0 * touch_abs * f1 } else { 0.0 };
@@ -1118,7 +1118,7 @@ mod tests {
         }
         let m = &b.voices[0].modes;
         let amp = |k: usize| (m.re[k] * m.re[k] + m.im[k] * m.im[k]).sqrt();
-        // At least 40 dB down: a real string keeps some (Ample's harmonics: 41 to 55 dB), and a
+        // At least 40 dB down: a real string keeps some (reference harmonics 41 to 55 dB), and a
         // firm touch reflects more than it absorbs.
         assert!(amp(0) < 1e-2 * amp(1), "partial 1 {} vs partial 2 {}", amp(0), amp(1));
         assert!(amp(2) < 1e-2 * amp(3));

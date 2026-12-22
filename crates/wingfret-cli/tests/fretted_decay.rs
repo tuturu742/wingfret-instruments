@@ -39,7 +39,7 @@ fn notes_high_up_the_neck_fade_sooner() {
         let (high, c) = fade(model, None, 81);
         let (plain, _) = fade(model, Some(0.0), 81);
         eprintln!("{model:?}: open E {open:.1} dB, 17th fret {high:.1} dB ({plain:.1} dB without)");
-        // Ample Guitar VC: 23.1 dB open, 37.6 dB at the 17th fret.
+        // Wren reference DI measured 23.1 dB open, 37.6 dB at the 17th fret.
         assert!(high > open + 6.0, "{model:?}: open {open:.1} dB, 17th fret {high:.1} dB");
         assert!(high > plain + 5.0, "{model:?}: {high:.1} dB with the loss, {plain:.1} dB without");
         assert!(c.abs() < 1.0, "{model:?}: {c:+.2} cents");

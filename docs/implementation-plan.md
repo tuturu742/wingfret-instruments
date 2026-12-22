@@ -199,8 +199,8 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
 - Testing host: **Spinus DAW**.
 - Work through **M2** before checking in; pull requests per milestone, continuing without waiting for merges.
 - Concept images: use them to draw the vector bodies (M6); delete the originals once the vectors are done.
-- No real DI recordings or amp captures yet. Freely licensed DI datasets to use for comparison (local
-  only, never committed): GOAT (electric guitar DI, CC BY 4.0), GuitarSet (acoustic hexaphonic, CC BY 4.0).
+- Keep comparison datasets and capture details local, including electric DI recordings and
+  separate acoustic string tracks. Retain the source and licence with each local dataset.
 
 - **String models (2026-12-09):** ship both the waveguide and the modal bank, chosen with the "String
   Model" setting (waveguide by default). Both sound usable and different; neither replaces the other.
@@ -233,7 +233,7 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
   wave turns into the left-going one is run through it in place, so the bridge pickup and the bridge
   force see a fully dispersed wave. At the bridge (the first design, 8 stages, partials up to 20) a low
   bass string came out nearly harmonic and the pickup sat inside the filter's stretch: the bass was a
-  pulse train ("farty"). The >500 Hz envelope's modulation at f0, low E on a bass: Ample Metal R
+  pulse train ("farty"). The >500 Hz envelope's modulation at f0, low E on a bass: picked five-string reference
   -10.6 dB, modal -9.9, waveguide at the bridge -4.1, at the fold -8.5. Partials within 21 cents up to
   n = 30. Points that fall in the fold's stretch (pick, touch, next-fret contact) are moved just out of
   it or mirrored about the middle of the string.

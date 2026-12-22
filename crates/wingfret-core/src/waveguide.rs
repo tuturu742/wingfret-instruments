@@ -654,7 +654,7 @@ fn smooth_ramp(t: f32, h: f32) -> f32 {
 }
 
 /// A pick holds a string longer the thicker it is: the tip has to push it further before it slips
-/// off. Measured against Ample's picked DIs (Guitar SC, TC, LP, VC and Metal R), one release time
+/// off. Measured against picked guitar and five-string bass DIs, one release time
 /// for every gauge left the guitars 4 to 14 dB dark from 1.25 to 5 kHz while the picked bass was
 /// already 3 to 6 dB bright: ms per mm of string diameter, and an offset (ms).
 const PICK_RELEASE_PER_MM_MS: f32 = 0.30;
@@ -677,7 +677,7 @@ pub(crate) fn contact(e: &Excitation, gauge_m: f32) -> Contact {
             // A strike's contact time: the thumb rests on the string for a moment and the
             // popped string's snap is not instant either. Over that time the wave runs away
             // from the contact, which widens and softens the strike (see `strike_width`):
-            // without it a slap was 30 dB brighter than Ample's (presence over fundamental).
+            // without it a slap was 30 dB brighter than the reference (presence over fundamental).
             ExcitationKind::Thumb => THUMB_CONTACT_MS,
             ExcitationKind::Pop => POP_CONTACT_MS,
         }

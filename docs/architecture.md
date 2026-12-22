@@ -454,8 +454,8 @@ Optional and later: feather-shaped fret inlays on the feathered instruments, mem
 
 ### 15.4 IP rules for instrument shapes
 - Use only original shapes and headstocks; no real brand names, logos or recognisable headstocks.
-- Avoid outlines close to protected or contested designs: Gibson's Flying V, Explorer and SG bodies (US trademarks upheld in court); the Stratocaster and Precision Bass outline (copyright protection granted by a German court). In practice: no symmetric split tails or zigzag "pointy" bodies, and no offset double-cutaway with two horns.
+- Use original outlines. Avoid symmetric split tails, pointed zigzag bodies and offset double cutaways with two horns.
 - Feathered or scalloped edges do not make a familiar outline original; the outline itself must be distinct.
-- Avoid other brands' model names for the instruments (for example Avian's Songbird, Skylark, Dove, Ibis, Hawk and Condor; Gibson's Firebird, Thunderbird, Hummingbird and Dove; Gretsch's White Falcon).
+- Avoid model names already associated with other instrument makers.
 - Compare final vector bodies against existing guitars before release; get a trademark review if distributing widely.
-- Check that "Wingfret" and the instrument names are not already used by another audio product or guitar before release. ("Avian Guitars" was rejected because it is an existing guitar brand.)
+- Check the Wingfret name and each instrument name against existing audio products and instruments before release.
