@@ -208,6 +208,9 @@ struct MemberVoice {
     wave_speed_ratio: SampleRamp,
     damping_target: f32,
     damping_cur: f32,
+    /// Per-voice sample countdown between chunked damping redesigns (`CHUNK_SAMPLES`), keeping
+    /// damping ramps block-size invariant and letting `LossFilter::set_ramped` interpolate smoothly.
+    damp_countdown: u32,
     palm_amount: f32,
     palm_pos_m: f32,
     palm_alpha: f32,
@@ -219,7 +222,9 @@ struct MemberVoice {
     fold_delay: f32,
     n_line: f32,
     fold: usize,
-    dirty: bool,
+    loss_dirty: bool,
+    bridge_dirty: bool,
+    pitch_dirty: bool,
     /// Per-sample leaky mean-square transverse velocity (m/s)^2 (`LEVEL_ENVELOPE_MS` tau).
     ms_vel: f32,
     /// Open wave impedance `Z = mu * 2 * L * f` (kg/s) at current reference pitch.
@@ -259,6 +264,7 @@ impl MemberVoice {
             wave_speed_ratio: SampleRamp::new(1.0),
             damping_target: 0.0,
             damping_cur: 0.0,
+            damp_countdown: 0,
             palm_amount: 0.0,
             palm_pos_m: 0.015,
             palm_alpha: 1.0,
@@ -270,12 +276,26 @@ impl MemberVoice {
             fold_delay: 0.0,
             n_line: n_init,
             fold: fold_index(n_init),
-            dirty: true,
+            loss_dirty: true,
+            bridge_dirty: true,
+            pitch_dirty: true,
             ms_vel: 0.0,
             z_open_kg_per_s: z_open,
             unison_partner: None,
             tail: TailVoice::new(delay_len),
         }
+    }
+
+    #[inline]
+    fn any_dirty(&self) -> bool {
+        self.loss_dirty || self.bridge_dirty || self.pitch_dirty
+    }
+
+    #[inline]
+    fn mark_all_dirty(&mut self) {
+        self.loss_dirty = true;
+        self.bridge_dirty = true;
+        self.pitch_dirty = true;
     }
 
     /// Apply a passive point damper to the travelling velocity waves.
@@ -355,7 +375,8 @@ impl MemberVoice {
         self.stop.snap();
         self.wave_speed_ratio.snap();
         self.damping_cur = self.damping_target;
-        self.dirty = true;
+        self.damp_countdown = 0;
+        self.mark_all_dirty();
     }
 
     fn wave_energy_j(&self, fs_hz: f64) -> f64 {
@@ -433,87 +454,109 @@ impl AcousticBank {
         self.voices.len()
     }
 
-    fn update_voice_coefs(&mut self, s: usize) {
+    /// Refresh only the dirty coefficient groups for member `s` (`loss_dirty`, `bridge_dirty`,
+    /// `pitch_dirty`). Damping-only changes on solo/octave strings skip bridge phase delay,
+    /// dispersion redesign, and fold delay completely; unison partners still refresh their
+    /// bridge phase delay via `bridge_dirty` whenever a partner's damping changes.
+    fn sync_voice_coefs(&mut self, s: usize) {
+        let (loss_dirty, bridge_dirty, pitch_dirty) = {
+            let v = &self.voices[s];
+            (v.loss_dirty, v.bridge_dirty, v.pitch_dirty)
+        };
+        if !(loss_dirty || bridge_dirty || pitch_dirty) {
+            return;
+        }
+
         let fs = f64::from(self.fs_hz);
-        let v = &mut self.voices[s];
-        let f1 = v.current_freq_hz(self.reference_hz).clamp(20.0, 0.42 * fs);
+        let f1 = self.voices[s].current_freq_hz(self.reference_hz).clamp(20.0, 0.42 * fs);
         let w1 = 2.0 * PI * f1 / fs;
-        let semis = 12.0 * (f1 / open_pitch_hz(&v.def, f64::from(self.reference_hz))).log2();
+        let ramp_samples =
+            if self.voices[s].ms_vel >= SILENCE_MS_VEL { CHUNK_SAMPLES as u32 } else { 0 };
 
-        // Combine intrinsic decay with finger-termination loss and idempotent damping state.
-        let mut t60_low = f64::from(v.def.t60_low_s);
-        let mut t60_high = f64::from(v.def.t60_high_s);
-        if v.term == AcousticTermination::Finger {
-            t60_low *= 0.65;
-            t60_high *= 0.35;
-        }
-        let d = f64::from(v.damping_cur.clamp(0.0, 1.0));
-        if d > 0.0 {
-            let damp_t60 = 0.045 + (1.0 - d) * 0.45;
-            let inv_extra = d / damp_t60;
-            t60_low = 1.0 / (1.0 / t60_low + inv_extra);
-            t60_high = 1.0 / (1.0 / t60_high + inv_extra * 1.4);
-        }
-        // Pitch- and position-normalized passive palm mute: broadband/low-band loop loss gives
-        // consistent fundamental decay across the neck without reflecting the wave or pulling
-        // pitch sharp, while a light absorptive point damper adds position-dependent HF warmth.
-        let mut loss_corner_hz = f64::from(v.def.loss_corner_hz);
-        let p = f64::from(v.palm_amount.clamp(0.0, 1.0));
-        if p > 0.0 {
-            let pos_scale = (f64::from(v.palm_pos_m) / 0.015).clamp(0.25, 3.0).sqrt();
-            let inv_palm_low = (p * p * pos_scale) / 0.20;
-            t60_low = 1.0 / (1.0 / t60_low + inv_palm_low);
-            t60_high = 1.0 / (1.0 / t60_high + inv_palm_low * 3.5);
-            // Keep the HF shelf above the fundamental on high frets so all notes share the same
-            // fundamental palm-mute decay while upper partials roll off warmly.
-            loss_corner_hz += p * (2.5 * f1 - loss_corner_hz).max(0.0);
+        if loss_dirty {
+            let v = &mut self.voices[s];
+            // Combine intrinsic decay with finger-termination loss and idempotent damping state.
+            let mut t60_low = f64::from(v.def.t60_low_s);
+            let mut t60_high = f64::from(v.def.t60_high_s);
+            if v.term == AcousticTermination::Finger {
+                t60_low *= 0.65;
+                t60_high *= 0.35;
+            }
+            let d = f64::from(v.damping_cur.clamp(0.0, 1.0));
+            if d > 0.0 {
+                let damp_t60 = 0.045 + (1.0 - d) * 0.45;
+                let inv_extra = d / damp_t60;
+                t60_low = 1.0 / (1.0 / t60_low + inv_extra);
+                t60_high = 1.0 / (1.0 / t60_high + inv_extra * 1.4);
+            }
+            // Pitch- and position-normalized passive palm mute: broadband/low-band loop loss
+            // gives consistent fundamental decay across the neck without reflecting the wave or
+            // pulling pitch sharp, while a light absorptive point damper adds HF warmth.
+            let mut loss_corner_hz = f64::from(v.def.loss_corner_hz);
+            let p = f64::from(v.palm_amount.clamp(0.0, 1.0));
+            if p > 0.0 {
+                let pos_scale = (f64::from(v.palm_pos_m) / 0.015).clamp(0.25, 3.0).sqrt();
+                let inv_palm_low = (p * p * pos_scale) / 0.20;
+                t60_low = 1.0 / (1.0 / t60_low + inv_palm_low);
+                t60_high = 1.0 / (1.0 / t60_high + inv_palm_low * 3.5);
+                // Keep the HF shelf above the fundamental on high frets so all notes share the
+                // same fundamental palm-mute decay while upper partials roll off warmly.
+                loss_corner_hz += p * (2.5 * f1 - loss_corner_hz).max(0.0);
 
-            let u = (f64::from(v.palm_pos_m) / f64::from(v.vibrating_length_m().max(0.02)))
-                .clamp(0.01, 0.45);
-            let sin2 = (PI * u).sin().powi(2);
-            let ref_rate = 82.4 * (PI * (0.015 / 0.648)).sin().powi(2);
-            let rate_ratio = (f1 * sin2 / ref_rate).max(0.25);
-            let r_rel = (0.12 * p * p / rate_ratio).min(0.12);
-            v.palm_alpha = (1.0 / (1.0 + 0.5 * r_rel)) as f32;
-        } else {
-            v.palm_alpha = 1.0;
+                let u = (f64::from(v.palm_pos_m) / f64::from(v.vibrating_length_m().max(0.02)))
+                    .clamp(0.01, 0.45);
+                let sin2 = (PI * u).sin().powi(2);
+                let ref_rate = 82.4 * (PI * (0.015 / 0.648)).sin().powi(2);
+                let rate_ratio = (f1 * sin2 / ref_rate).max(0.25);
+                let r_rel = (0.12 * p * p / rate_ratio).min(0.12);
+                v.palm_alpha = (1.0 / (1.0 + 0.5 * r_rel)) as f32;
+            } else {
+                v.palm_alpha = 1.0;
+            }
+            let loss_coefs = LossCoefs::design(
+                t60_low.max(0.02),
+                t60_high.min(t60_low).max(0.01),
+                loss_corner_hz.min(0.45 * fs),
+                f1,
+                fs,
+            );
+            v.loss.set_ramped(loss_coefs, ramp_samples);
+            v.loss_delay = loss_coefs.phase_delay(w1) as f32;
+            v.loss_dirty = false;
         }
-        let loss_coefs = LossCoefs::design(
-            t60_low.max(0.02),
-            t60_high.min(t60_low).max(0.01),
-            loss_corner_hz.min(0.45 * fs),
-            f1,
-            fs,
-        );
-        let ramp_samples = if v.ms_vel >= SILENCE_MS_VEL { CHUNK_SAMPLES as u32 } else { 0 };
-        v.loss.set_ramped(loss_coefs, ramp_samples);
-        v.loss_delay = loss_coefs.phase_delay(w1) as f32;
 
-        // Bridge reflection phase delay at f1: single-string loading `z_s` for solo/octave courses,
-        // or summed course impedance `z_s + z_partner * (1 - partner_damping)` for unison pairs
-        // (e.g. steel12 B3/E4) that drive the bridge in phase when undamped.
-        let partner_z = self.voices[s].unison_partner.map_or(0.0, |p| {
-            let pv = &self.voices[p];
-            pv.current_z() * f64::from(1.0 - pv.damping_cur.clamp(0.0, 1.0))
-        });
-        let v = &mut self.voices[s];
-        let z_load = v.current_z() + partner_z;
-        v.bridge_delay = self.bridge.phase_delay_samples(z_load, z_load, w1) as f32;
-
-        // Stiffness dispersion redesign only when pitch shifts meaningfully.
-        let b_eff =
-            f64::from(v.def.inharmonicity) * 2.0f64.powf(f64::from(v.stop_from_open()) / 6.0);
-        if !v.disp_valid || (semis as f32 - v.disp_semis).abs() >= DISPERSION_REDESIGN_SEMIS {
-            let n_total = fs / f1;
-            let design = design_dispersion(b_eff, f1, fs, v.max_disp_stages, n_total);
-            v.disp.set(design.a, design.stages, ramp_samples);
-            v.disp_design = design;
-            v.disp_semis = semis as f32;
-            v.disp_valid = true;
+        if bridge_dirty {
+            // Bridge reflection phase delay at f1: single-string loading `z_s` for solo/octave
+            // courses, or summed course impedance `z_s + z_partner * (1 - partner_damping)` for
+            // unison pairs (e.g. steel12 B3/E4) that drive the bridge in phase when undamped.
+            let partner_z = self.voices[s].unison_partner.map_or(0.0, |p| {
+                let pv = &self.voices[p];
+                pv.current_z() * f64::from(1.0 - pv.damping_cur.clamp(0.0, 1.0))
+            });
+            let v = &mut self.voices[s];
+            let z_load = v.current_z() + partner_z;
+            v.bridge_delay = self.bridge.phase_delay_samples(z_load, z_load, w1) as f32;
+            v.bridge_dirty = false;
         }
-        v.fold_delay = v.disp_design.phase_delay(w1) as f32;
-        v.coef_semis = semis as f32;
-        v.dirty = false;
+
+        if pitch_dirty {
+            let v = &mut self.voices[s];
+            let semis = 12.0 * (f1 / open_pitch_hz(&v.def, f64::from(self.reference_hz))).log2();
+            // Stiffness dispersion redesign only when pitch shifts meaningfully.
+            let b_eff =
+                f64::from(v.def.inharmonicity) * 2.0f64.powf(f64::from(v.stop_from_open()) / 6.0);
+            if !v.disp_valid || (semis as f32 - v.disp_semis).abs() >= DISPERSION_REDESIGN_SEMIS {
+                let n_total = fs / f1;
+                let design = design_dispersion(b_eff, f1, fs, v.max_disp_stages, n_total);
+                v.disp.set(design.a, design.stages, ramp_samples);
+                v.disp_design = design;
+                v.disp_semis = semis as f32;
+                v.disp_valid = true;
+            }
+            v.fold_delay = v.disp_design.phase_delay(w1) as f32;
+            v.coef_semis = semis as f32;
+            v.pitch_dirty = false;
+        }
     }
 
     #[inline]
@@ -600,7 +643,7 @@ impl AcousticVoiceBank for AcousticBank {
             pending: false,
         };
         for s in 0..bank.voices.len() {
-            bank.update_voice_coefs(s);
+            bank.sync_voice_coefs(s);
             let n = bank.target_loop_samples(s);
             bank.voices[s].n_line = n;
             bank.voices[s].fold = fold_index(n);
@@ -619,7 +662,7 @@ impl AcousticVoiceBank for AcousticBank {
         self.reference_hz = clamped;
         for v in &mut self.voices {
             v.z_open_kg_per_s = v.def.wave_impedance_kg_per_s(f64::from(clamped));
-            v.dirty = true;
+            v.mark_all_dirty();
         }
     }
 
@@ -633,7 +676,7 @@ impl AcousticVoiceBank for AcousticBank {
         v.stop.set(stop_frets.clamp(v.first_fret.min(max_fret), max_fret), glide.samples);
         v.stop_stepped = glide.stepped;
         v.term = term;
-        v.dirty = true;
+        v.mark_all_dirty();
     }
 
     fn member_level(&self, member: u8) -> f32 {
@@ -651,7 +694,7 @@ impl AcousticVoiceBank for AcousticBank {
             return;
         }
         v.wave_speed_ratio.set(ratio.clamp(0.25, 4.0), glide.samples);
-        v.dirty = true;
+        v.mark_all_dirty();
     }
 
     fn excite(&mut self, member: u8, e: &AcousticExcitation) {
@@ -665,7 +708,7 @@ impl AcousticVoiceBank for AcousticBank {
         }
 
         // Apply latest stop/ratio/coefs before shaping the wave on the string.
-        self.update_voice_coefs(s);
+        self.sync_voice_coefs(s);
         let target_n = self.target_loop_samples(s);
         let fs = self.fs_hz;
         let v = &mut self.voices[s];
@@ -837,7 +880,8 @@ impl AcousticVoiceBank for AcousticBank {
 
         if matches!(e.kind, AcousticExcitationKind::Dead) {
             v.damping_target = v.damping_target.max(0.95);
-            v.dirty = true;
+            v.damp_countdown = 0;
+            v.loss_dirty = true;
         }
 
         self.silent = false;
@@ -895,17 +939,29 @@ impl AcousticVoiceBank for AcousticBank {
             return;
         }
         let clamped = amount.clamp(0.0, 1.0);
-        let partner = if (clamped - v.damping_target).abs() > 1e-5 {
+        let target_changed = (clamped - v.damping_target).abs() > 1e-5;
+        let silent_snap = v.ms_vel < SILENCE_MS_VEL && (clamped - v.damping_cur).abs() > 1e-5;
+        let partner = if target_changed || silent_snap {
+            let reversing = (v.damping_target - v.damping_cur) * (clamped - v.damping_cur) < 0.0;
             v.damping_target = clamped;
-            v.dirty = true;
-            v.unison_partner
+            if v.ms_vel < SILENCE_MS_VEL {
+                v.damping_cur = clamped;
+                v.damp_countdown = 0;
+                v.loss_dirty = true;
+                v.unison_partner
+            } else {
+                if reversing {
+                    v.damp_countdown = 0;
+                }
+                None
+            }
         } else {
             None
         };
         if let Some(p) = partner
             && let Some(pv) = self.voices.get_mut(p)
         {
-            pv.dirty = true;
+            pv.bridge_dirty = true;
         }
     }
 
@@ -919,7 +975,7 @@ impl AcousticVoiceBank for AcousticBank {
         if amt != v.palm_amount || pos != v.palm_pos_m {
             v.palm_amount = amt;
             v.palm_pos_m = pos;
-            v.dirty = true;
+            v.loss_dirty = true;
         }
     }
 
@@ -966,8 +1022,8 @@ impl AcousticVoiceBank for AcousticBank {
         });
         if self.asleep && !self.pending && !any_pending_state {
             for s in 0..self.voices.len() {
-                if self.voices[s].dirty {
-                    self.update_voice_coefs(s);
+                if self.voices[s].any_dirty() {
+                    self.sync_voice_coefs(s);
                 }
                 let target_n = self.target_loop_samples(s).clamp(MIN_LOOP_SAMPLES, self.max_loop);
                 let v = &mut self.voices[s];
@@ -995,30 +1051,46 @@ impl AcousticVoiceBank for AcousticBank {
         let mut tail_port = [None::<usize>; MAX_MEMBERS];
 
         for frame_idx in 0..frames {
-            // Smooth damping and refresh filter coefficients periodically.
+            // Step damping on a per-voice CHUNK_SAMPLES cadence (block-size invariant) and
+            // refresh only dirty coefficient groups so `LossFilter::set_ramped` interpolates
+            // smoothly without redesigning every sample.
+            let mut any_dirty = false;
             for s in 0..n_members {
-                let (need_update, damp_moved, partner) = {
+                let partner = {
                     let v = &mut self.voices[s];
                     let diff = v.damping_target - v.damping_cur;
-                    let moved = diff.abs() > 1e-6;
-                    if moved {
-                        v.damping_cur = if diff.abs() <= damp_step / CHUNK_SAMPLES as f32 {
-                            v.damping_target
+                    if diff.abs() > 1e-6 {
+                        if v.damp_countdown == 0 {
+                            if v.ms_vel < SILENCE_MS_VEL || diff.abs() <= damp_step {
+                                v.damping_cur = v.damping_target;
+                            } else {
+                                v.damping_cur += damp_step.copysign(diff);
+                                v.damp_countdown = (CHUNK_SAMPLES as u32).saturating_sub(1);
+                            }
+                            v.loss_dirty = true;
+                            v.unison_partner
                         } else {
-                            v.damping_cur + (damp_step / CHUNK_SAMPLES as f32).copysign(diff)
-                        };
-                        v.dirty = true;
+                            v.damp_countdown -= 1;
+                            None
+                        }
+                    } else {
+                        v.damp_countdown = 0;
+                        None
                     }
-                    (v.dirty, moved, v.unison_partner)
                 };
-                if damp_moved
-                    && let Some(p) = partner
+                if let Some(p) = partner
                     && let Some(pv) = self.voices.get_mut(p)
                 {
-                    pv.dirty = true;
+                    pv.bridge_dirty = true;
+                    any_dirty = true;
                 }
-                if need_update {
-                    self.update_voice_coefs(s);
+                any_dirty |= self.voices[s].any_dirty();
+            }
+            if any_dirty {
+                for s in 0..n_members {
+                    if self.voices[s].any_dirty() {
+                        self.sync_voice_coefs(s);
+                    }
                 }
             }
 
@@ -3084,5 +3156,200 @@ mod tests {
             max_sleep_diff / peak_force
         );
         assert_eq!(sa2, sa3, "re-excitation after sleep must remain bit-identical");
+    }
+
+    #[test]
+    fn chunked_damping_ramp_is_block_invariant_passive_and_snaps_silent_voices() {
+        let fs = 48_000.0f32;
+        let def = steel6_def(0.10);
+
+        // 1) Silent voices snap damping immediately without entering a ramp (even while a
+        //    retake tail is fading out independently).
+        let mut snap_bank = AcousticBank::prepare(&def, fs, 128).unwrap();
+        let mut block = [BridgePortOutput::default(); 128];
+        snap_bank.render_port(&mut block);
+        assert!(snap_bank.asleep);
+        let bridge_before = snap_bank.voices[0].bridge_delay;
+        let fold_before = snap_bank.voices[0].fold_delay;
+        let loss_before = snap_bank.voices[0].loss_delay;
+        snap_bank.set_damping(0, 0.85);
+        assert!(
+            (snap_bank.voices[0].damping_cur - 0.85).abs() < 1e-6,
+            "silent voice should snap damping_cur immediately"
+        );
+        snap_bank.render_port(&mut block);
+        assert!(snap_bank.asleep, "damping a silent voice must not wake the bank");
+        assert_eq!(
+            snap_bank.voices[0].bridge_delay, bridge_before,
+            "solo damping must not recompute bridge_delay"
+        );
+        assert_eq!(
+            snap_bank.voices[0].fold_delay, fold_before,
+            "solo damping must not recompute fold_delay"
+        );
+        assert_ne!(
+            snap_bank.voices[0].loss_delay, loss_before,
+            "damping change must refresh loss_delay"
+        );
+
+        // Retake clears the main voice while leaving its tail active; un-damping must still snap.
+        snap_bank.set_damping(0, 0.0);
+        snap_bank.excite(0, &pluck(0.12, 0.8));
+        snap_bank.render_port(&mut block);
+        snap_bank.set_damping(0, 0.85);
+        snap_bank.render_port(&mut block); // mid-ramp on sounding voice
+        assert!(snap_bank.voices[0].damping_cur > 0.0 && snap_bank.voices[0].damping_cur < 0.85);
+        snap_bank.retake(0, 12.0);
+        assert!(snap_bank.voices[0].tail.is_active());
+        snap_bank.set_damping(0, 0.0);
+        assert!(
+            snap_bank.voices[0].damping_cur.abs() < 1e-6,
+            "main voice cleared by retake should snap damping_cur to 0.0 immediately"
+        );
+
+        // 2) Simultaneous chord release + mid-ramp reversal + re-mute: bit-identical across
+        //    block partitions, zero subnormals, and passive windowed energy.
+        let run_scenario = |blocks: &[usize]| -> (Vec<BridgePortOutput>, Vec<f64>) {
+            let max_b = *blocks.iter().max().unwrap();
+            let mut bank = AcousticBank::prepare(&def, fs, max_b).unwrap();
+            for s in 0..6u8 {
+                bank.excite(s, &pluck(0.12, 0.75));
+            }
+            // Total 14_400 samples (300 ms):
+            //   0..2400: ring
+            //   2400: damp all 6 -> 0.85
+            //   2592 (4 ms into ramp): reverse all 6 -> 0.0
+            //   3600: re-damp all 6 -> 0.90
+            //   3600..14400: decay
+            let events: &[(usize, f32)] = &[(2400, 0.85), (2592, 0.0), (3600, 0.90)];
+            let total = 14_400usize;
+            let mut out = vec![BridgePortOutput::default(); total];
+            let mut energies = Vec::new();
+            let mut next_e_pos = 3600usize;
+            let mut pos = 0usize;
+            let mut bi = 0usize;
+            let mut ev_idx = 0usize;
+            while pos < total {
+                while ev_idx < events.len() && events[ev_idx].0 == pos {
+                    for s in 0..6u8 {
+                        bank.set_damping(s, events[ev_idx].1);
+                    }
+                    ev_idx += 1;
+                }
+                let next_ev = if ev_idx < events.len() { events[ev_idx].0 } else { total };
+                let step = blocks[bi % blocks.len()].min(next_ev - pos);
+                bi += 1;
+                bank.render_port(&mut out[pos..pos + step]);
+                pos += step;
+                if pos >= next_e_pos {
+                    energies.push(bank.energy_snapshot().total_observable_j());
+                    next_e_pos += 1280;
+                }
+            }
+            (out, energies)
+        };
+
+        let (ref_out, ref_e) = run_scenario(&[128]);
+        for &(label, pat) in &[
+            ("1", &[1usize][..]),
+            ("17", &[17][..]),
+            ("31", &[31][..]),
+            ("512", &[512][..]),
+            ("irregular", &[1, 7, 32, 31, 65, 19, 128][..]),
+        ] {
+            let (cand, _) = run_scenario(pat);
+            assert_eq!(ref_out, cand, "chunked damping ramp diverged for block pattern {label}");
+        }
+        assert!(
+            !ref_out.iter().any(|p| p.saddle_force_n.is_subnormal()),
+            "damping ramp produced subnormal saddle forces"
+        );
+        // Passive decay after the final 0.90 damp onset at sample 3600 (windowed energy check).
+        assert!(ref_e.len() >= 4);
+        for w in ref_e.windows(2) {
+            assert!(
+                w[1] <= w[0] * (1.0 + 1e-4) + 1e-18,
+                "energy grew during damped release: {:.6e} -> {:.6e}",
+                w[0],
+                w[1]
+            );
+        }
+        assert!(
+            *ref_e.last().unwrap() < ref_e[0] * 1e-2,
+            "damped chord should decay strongly: start={:.3e}, end={:.3e}",
+            ref_e[0],
+            ref_e.last().unwrap()
+        );
+    }
+
+    #[test]
+    fn unison_damping_ramp_updates_partner_bridge_delay_and_holds_pitch() {
+        let fs = 48_000.0f32;
+        let mut b3_clean = steel6_def(0.0).members[4];
+        b3_clean.inharmonicity = 0.0;
+        let target = open_pitch_hz(&b3_clean, 440.0);
+
+        let mut def = steel6_def(0.20);
+        def.members = vec![b3_clean, b3_clean];
+        def.courses = vec![CourseDef {
+            members: [0, 1],
+            count: 2,
+            primary_member: 0,
+            first_fret: 0,
+            last_fret: 20,
+        }];
+
+        // Reference single-string bridge delay when partner is fully damped.
+        let mut single_ref = AcousticBank::prepare(&def, fs, 128).unwrap();
+        single_ref.set_damping(1, 1.0);
+        single_ref.render_port(&mut [BridgePortOutput::default(); 16]);
+        let expected_single_bd = single_ref.voices[0].bridge_delay;
+
+        // Excite both unison members, let ring briefly, then damp partner (member 1) mid-note
+        // while member 0 continues ringing.
+        let run = |block_len: usize| -> (Vec<BridgePortOutput>, f32, f32) {
+            let mut bank = AcousticBank::prepare(&def, fs, block_len).unwrap();
+            let bd_both = bank.voices[0].bridge_delay;
+            bank.excite(0, &pluck(0.12, 0.8));
+            bank.excite(1, &pluck(0.12, 0.8));
+
+            let pre = 2400usize;
+            let post = 48_000usize;
+            let mut out = vec![BridgePortOutput::default(); pre + post];
+            let mut pos = 0usize;
+            while pos < pre {
+                let n = block_len.min(pre - pos);
+                bank.render_port(&mut out[pos..pos + n]);
+                pos += n;
+            }
+            bank.set_damping(1, 1.0);
+            while pos < pre + post {
+                let n = block_len.min(pre + post - pos);
+                bank.render_port(&mut out[pos..pos + n]);
+                pos += n;
+            }
+            (out, bd_both, bank.voices[0].bridge_delay)
+        };
+
+        let (out_128, bd_both, bd_after) = run(128);
+        let (out_31, _, _) = run(31);
+        assert_eq!(out_128, out_31, "unison damping ramp must be block-size invariant");
+        assert!(
+            (bd_both - expected_single_bd).abs() > 1e-4,
+            "test requires nonzero unison bridge loading shift"
+        );
+        assert!(
+            (bd_after - expected_single_bd).abs() < 1e-6,
+            "partner bridge_delay must track damped unison partner: got {bd_after}, expected {expected_single_bd}"
+        );
+
+        // Measure pitch of undamped member 0 after member 1 has decayed away.
+        let tail_sig: Vec<f32> = out_128[2400 + 9600..].iter().map(|p| p.saddle_force_n).collect();
+        let cents =
+            1200.0 * (measure_partial1_hz(&tail_sig, f64::from(fs), target) / target).log2();
+        assert!(
+            cents.abs() <= 1.0,
+            "unison member 0 drifted out of tune after partner damped: {cents:+.2} cents"
+        );
     }
 }
