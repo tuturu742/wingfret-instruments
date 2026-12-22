@@ -59,6 +59,8 @@ jobs:
         run: ./validators/clap-validator validate "target/bundled/Wingfret Guitars.clap"
       - name: Preset files
         run: cargo run --release -p wingfret-plugin --example export_presets -- target/bundled/presets
+      - name: Check staged Linux plugin and preset pairs
+        run: cargo run -p wingfret-registry --bin check_linux_bundle -- wingfret-plugin target/bundled
       - name: glibc floor (2.35)
         run: scripts/check-glibc.sh 2.35 "target/bundled/Wingfret Guitars.clap" "target/bundled/Wingfret Guitars.vst3"
       - name: pluginval (VST3)
