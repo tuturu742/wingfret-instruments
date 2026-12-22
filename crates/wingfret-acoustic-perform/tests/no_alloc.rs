@@ -80,7 +80,8 @@ fn solver_does_not_allocate() {
         modes: Vec::new(),
     };
     let solver = Solver::new(&def);
-    let requests = [41, 48, 53, 57, 60, 65].map(|key| Request { key, course: None });
+    let requests =
+        [41, 48, 53, 57, 60, 65].map(|key| Request { key, course: None, harmonic: false });
     let mut out = [None; MAX_COURSES];
     WATCHING.with(|w| w.set(true));
     let board = wingfret_acoustic_perform::solver::Board::default();
@@ -245,6 +246,19 @@ fn engine_render_neither_allocates_nor_frees() {
     a.push(at(45, AcousticEvent::Bend { channel: 0, amount: 0.0 }));
     a.push(at(50, AcousticEvent::Choke { target: NoteTarget::Oldest { channel: 0, key: 64 } }));
     a.push(at(60, cc(120, 0)));
+    // Harmonics: one that an open string can sound and one that none can.
+    for key in [52u8, 53] {
+        a.push(at(
+            62,
+            AcousticEvent::NoteOn {
+                note: Note { channel: 3, key, note_id: None },
+                velocity: 0.7,
+                course: None,
+                stroke: Stroke::Down,
+                gesture: Gesture::Harmonic,
+            },
+        ));
+    }
     // More attacks than the ledger holds, then a wildcard release, then keys on the boundary.
     a.extend((0..80u32).map(|i| at(70 + i, on(45 + (i % 20) as u8, 1))));
     a.push(at(200, AcousticEvent::Cc { channel: 1, cc: 123, value: 0 }));

@@ -1,11 +1,13 @@
 //! The engine through the fake bank: what the bank is asked to do, and when.
 
 use wingfret_acoustic_def::{
-    AcousticDef, AcousticEvent, Control, ControlChange, Controls, CourseDef, CourseIndex, Gesture,
-    Main, MemberDef, Note, NoteTarget, OutputBuses, RenderCounters, RenderHarness, Stroke, Timed,
-    Transport,
+    AcousticDef, AcousticEvent, AcousticVoiceBank, Control, ControlChange, Controls, CourseDef,
+    CourseIndex, Gesture, Main, MemberDef, Note, NoteTarget, OutputBuses, RenderCounters,
+    RenderHarness, Stroke, Timed, Transport,
 };
-use wingfret_acoustic_perform::engine::{Engine, PALM_POSITION_M};
+use wingfret_acoustic_perform::engine::{
+    Engine, HARMONIC_HOLD_MS, HARMONIC_TOUCH, PALM_POSITION_M,
+};
 use wingfret_acoustic_perform::fake::{BankCall, FakeBank, FakeTransducers};
 
 type Fake = Engine<FakeBank, FakeTransducers>;
@@ -1759,4 +1761,188 @@ fn palm_and_pressure_are_separate_states() {
     let after: Vec<&(u64, BankCall)> = e.bank().log.iter().filter(|(t, _)| *t >= 64).collect();
     assert_eq!(after.len(), 6);
     assert!(after.iter().all(|(_, c)| matches!(c, BankCall::PalmMute { .. })));
+}
+
+// --- Natural harmonics ---
+
+fn harmonic(key: u8, course: Option<u8>) -> AcousticEvent {
+    AcousticEvent::NoteOn {
+        note: note(key),
+        velocity: 0.8,
+        course: course.map(CourseIndex),
+        stroke: Stroke::Down,
+        gesture: Gesture::Harmonic,
+    }
+}
+
+/// `(sample, member, node fraction)` of every harmonic touch.
+fn touches(e: &Fake) -> Vec<(u64, u8, f32)> {
+    e.bank()
+        .log
+        .iter()
+        .filter_map(|(t, c)| match c {
+            BankCall::Harmonic { member, node_frac, amount, hold_ms } => {
+                assert_eq!((*amount, *hold_ms), (HARMONIC_TOUCH, HARMONIC_HOLD_MS));
+                Some((*t, *member, *node_frac))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_harmonic_leaves_the_string_open_and_touches_the_node_before_the_strike() {
+    let mut e = engine(&steel6(), 1);
+    // E4 as a harmonic is partial 3 of the fifth string; B3 is partial 3 of the sixth.
+    play(&mut e, &[(0, harmonic(64, None)), (20, harmonic(59, None))], 64, &[64]);
+    assert_eq!(touches(&e), [(0, 1, 1.0 / 3.0), (20, 0, 1.0 / 3.0)]);
+    assert_eq!(stops(&e), [(1, 0.0), (0, 0.0)]);
+    // Bank order for one strike: retake, stop, wave speed, damping, touch, excite.
+    let first: Vec<&BankCall> =
+        e.bank().log.iter().filter(|(t, _)| *t == 0).map(|(_, c)| c).collect();
+    let order: Vec<u8> = first
+        .iter()
+        .filter(|c| !matches!(c, BankCall::ReferenceHz(_)))
+        .map(|c| match c {
+            BankCall::Retake { .. } => 0,
+            BankCall::Stop { .. } => 1,
+            BankCall::WaveSpeed { .. } => 2,
+            BankCall::Damping { .. } => 3,
+            BankCall::Harmonic { .. } => 4,
+            BankCall::Excite { .. } => 5,
+            _ => 9,
+        })
+        .collect();
+    assert_eq!(order, [0, 1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn each_partial_is_touched_at_one_over_its_number() {
+    for (key, partial) in [(52u8, 2u8), (59, 3), (64, 4), (68, 5)] {
+        let mut e = engine(&steel6(), 1);
+        play(&mut e, &[(0, harmonic(key, Some(0)))], 64, &[64]);
+        assert_eq!(touches(&e), [(0, 0, 1.0 / f32::from(partial))], "key {key}");
+    }
+}
+
+#[test]
+fn a_harmonic_no_open_string_can_sound_is_silent_and_counted() {
+    let mut e = engine(&steel6(), 1);
+    play(&mut e, &[(0, harmonic(53, None)), (5, harmonic(52, Some(1)))], 64, &[64]);
+    assert!(excites(&e).is_empty(), "never played as an ordinary note");
+    assert!(touches(&e).is_empty());
+    assert_eq!(e.counters().unplaced, 2);
+}
+
+#[test]
+fn both_strings_of_a_pair_are_touched_each_at_its_own_strike() {
+    let mut e = engine(&steel12(), 1);
+    // E3 = 52 is the octave harmonic of the sixth course, whose fundamental string is E2.
+    play(&mut e, &[(0, harmonic(52, None))], 400, &[64]);
+    let struck = excites(&e);
+    assert_eq!(struck.len(), 2);
+    let pair_samples = 96; // 2 ms at 48 kHz, the default pair delay
+    assert_eq!(struck[1].0 - struck[0].0, pair_samples);
+    // Same fraction on both, each on the sample its own string is struck.
+    let touched = touches(&e);
+    assert_eq!(touched.len(), 2);
+    for (touch, strike) in touched.iter().zip(&struck) {
+        assert_eq!((touch.0, touch.1, touch.2), (strike.0, strike.1, 0.5));
+    }
+}
+
+#[test]
+fn an_ordinary_note_after_a_harmonic_is_retaken_and_not_touched() {
+    let mut e = engine(&steel6(), 1);
+    // The harmonic on the sixth string, then an ordinary E2 on the same string well inside
+    // the hold of the touch.
+    play(&mut e, &[(0, harmonic(52, None)), (480, on_course(40, 0))], 600, &[64]);
+    assert_eq!(touches(&e), [(0, 0, 0.5)]);
+    // The second strike begins with the retake that lifts the finger in the bank.
+    let second: Vec<&BankCall> =
+        e.bank().log.iter().filter(|(t, _)| *t == 480).map(|(_, c)| c).collect();
+    assert!(matches!(second[0], BankCall::Retake { member: 0, .. }));
+    assert!(second.iter().all(|c| !matches!(c, BankCall::Harmonic { .. })));
+}
+
+#[test]
+fn a_capo_moves_the_harmonic_with_the_string() {
+    let mut controls = Controls::default();
+    controls.set(Control::PiezoMix, 1.0);
+    controls.set(Control::Capo, 2.0);
+    let mut e: Fake = Engine::prepare(&steel6(), 48_000.0, 64, controls, 1).unwrap();
+    play(&mut e, &[(0, harmonic(54, None)), (10, harmonic(52, None))], 64, &[64]);
+    // F#3 over the capoed sixth string: stopped at the capo, touched at the middle of what
+    // is left. The uncapoed E3 harmonic no longer exists.
+    assert_eq!(stops(&e), [(0, 2.0)]);
+    assert_eq!(touches(&e), [(0, 0, 0.5)]);
+    assert_eq!(e.counters().unplaced, 1);
+}
+
+#[test]
+fn a_triggered_stroke_sweeps_harmonics_and_every_block_cut_agrees() {
+    let events = [
+        (0, harmonic(52, None)),
+        (0, harmonic(57, None)),
+        (0, harmonic(62, None)),
+        (10, strum(Stroke::Down)),
+        (2000, harmonic(64, None)),
+        (2000, strum(Stroke::Up)),
+    ];
+    let run = |sizes: &[usize]| {
+        let mut e = triggered(&steel6());
+        let audio = play(&mut e, &events, 4000, sizes);
+        (audio, e.bank().log.clone())
+    };
+    let reference = run(&[1]);
+    let touched: Vec<(u8, f32)> = reference
+        .1
+        .iter()
+        .filter_map(|(_, c)| match c {
+            BankCall::Harmonic { member, node_frac, .. } => Some((*member, *node_frac)),
+            _ => None,
+        })
+        .collect();
+    // The first stroke sweeps the three octave harmonics bass first. The second sweeps all
+    // four held keys treble first; E4 is partial 3 of the fifth string, so the A3 harmonic
+    // that held it moves or falls silent, and whatever sounds is still a harmonic.
+    assert_eq!(&touched[..3], [(0, 0.5), (1, 0.5), (2, 0.5)]);
+    assert!(touched.len() > 3);
+    let struck = reference.1.iter().filter(|(_, c)| matches!(c, BankCall::Excite { .. })).count();
+    assert_eq!(struck, touched.len(), "every strike of a harmonic is touched");
+    for sizes in [&[64][..], &[7, 1, 300, 64, 65, 2, 129]] {
+        assert!(reference == run(sizes), "host blocks {sizes:?} changed the result");
+    }
+}
+
+#[test]
+fn a_harmonic_is_struck_no_further_out_than_its_first_antinode() {
+    let position = |key: u8| {
+        let mut e = engine(&steel6(), 1);
+        play(&mut e, &[(0, harmonic(key, Some(0)))], 64, &[64]);
+        let length_m = AcousticVoiceBank::vibrating_length_m(e.bank(), 0);
+        let struck = e.bank().log.iter().find_map(|(_, c)| match c {
+            BankCall::Excite { excitation, .. } => Some(excitation.position_m),
+            _ => None,
+        });
+        (struck.unwrap(), length_m)
+    };
+    let pluck_m = Controls::default().get(Control::PluckPosM);
+    // Partial 2: the antinode at a quarter of the string lies beyond the pluck control,
+    // which is kept.
+    let (struck_m, length_m) = position(52);
+    assert!(length_m / 4.0 > pluck_m);
+    assert_eq!(struck_m, pluck_m);
+    // Partial 5: the control would strike next to the partial's node at a fifth of the
+    // string, so the strike moves in to a tenth.
+    let (struck_m, length_m) = position(68);
+    assert!((pluck_m - length_m / 5.0).abs() < 0.02, "the default sits near the node");
+    assert_eq!(struck_m, length_m / 10.0);
+    // An ordinary note is struck where the control says.
+    let mut e = engine(&steel6(), 1);
+    play(&mut e, &[(0, on_course(40, 0))], 64, &[64]);
+    assert!(e.bank().log.iter().any(|(_, c)| matches!(
+        c,
+        BankCall::Excite { excitation, .. } if excitation.position_m == pluck_m
+    )));
 }

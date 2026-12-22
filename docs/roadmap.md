@@ -337,9 +337,22 @@ independently on held-out notes after freezing the model.
 The performance engine sends the palm mute control to every string, ramps included, and lays
 it again after a reset. The amount is passed on unscaled. In the bank the same amount damps
 far more on a short, high string than on a long, low one; making it mean a similar loss along
-the neck is an open change in the bank. Still to do in the engine: touched harmonics,
-velocity to brightness, seeded variation between strikes, and checks of taps and knocks
-against a pluck.
+the neck is an open change in the bank.
+
+A note with the harmonic gesture names the pitch that sounds. The engine looks for a course
+whose unfretted pitch lies 12, 19, 24 or 28 semitones below it, takes the lowest partial that
+can sound it, touches the string at one over that partial and strikes it no further out than
+the partial's first antinode. A key no open string can sound is silent and counted, never
+played as an ordinary note. Through the bank the harmonic is the string's own partial to
+within 0.05 cents on every string of the seven models, with the fundamental at least 35 dB
+down. It is therefore not a tempered note: partials 3 and 5 sit 2 cents above and 14 cents
+below their keys on an ideal string, and stiffness sharpens every partial further, by up to
+13 cents for partial 5 of the concert ukulele's third string. Whether those stiffness values
+are right is for the fit to say. On an octave pair both strings are touched, so the course
+sounds the harmonic and its octave. Fretted harmonics are not supported.
+
+Still to do in the engine: velocity to brightness, seeded variation between strikes, and
+checks of taps and knocks against a pluck.
 
 In local six-mode body trials, isolated open G3 exceeded the ±1 cent target on
 both steel models. Test phase correction or reduced coupling near resonance

@@ -40,6 +40,9 @@ const CONTACT_MS: f32 = 1.0;
 /// Where the edge of the palm rests, from the saddle. One place for every string until the
 /// position becomes a control.
 pub const PALM_POSITION_M: f32 = 0.015;
+/// How firmly the finger rests on the node of a harmonic, and for how long after the strike.
+pub const HARMONIC_TOUCH: f32 = 1.0;
+pub const HARMONIC_HOLD_MS: f32 = 100.0;
 /// How long the hand position is remembered after the last fretted note was struck, when no
 /// fretted note is held. A step, not a fade; the value awaits a listening decision.
 pub const HAND_MEMORY_MS: f32 = 2000.0;
@@ -84,6 +87,8 @@ struct CourseState {
     /// second choke moves on to the next string. `struck` stays for the solver's level reading.
     chokeable: bool,
     stop_frets: u8,
+    /// Zero for an ordinary note; the partial a harmonic sounds.
+    partial: u8,
     velocity: f32,
     gesture: Gesture,
     stroke: Stroke,
@@ -146,6 +151,7 @@ const IDLE: CourseState = CourseState {
     pressure: 0.0,
     chokeable: false,
     stop_frets: 0,
+    partial: 0,
     velocity: 0.0,
     gesture: Gesture::Pick,
     stroke: Stroke::Down,
@@ -170,6 +176,7 @@ struct Step {
     at: u64,
     course: CourseIndex,
     stop_frets: u8,
+    partial: u8,
     note: Note,
     /// The ledger admission this step sounds.
     serial: u64,
@@ -290,7 +297,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
         if group.is_empty() {
             return;
         }
-        let mut requests = [Request { key: 0, course: None }; MAX_COURSES];
+        let mut requests = [Request { key: 0, course: None, harmonic: false }; MAX_COURSES];
         let mut admitted = [false; MAX_COURSES];
         // Room is reserved here, before anything is solved or scheduled, so a refused attack
         // cannot disturb a pending partner or a generation.
@@ -310,7 +317,8 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                     bump(&mut self.diagnostics.refused);
                 }
             }
-            requests[i] = Request { key: note.key, course };
+            let harmonic = group[i].4 == Gesture::Harmonic;
+            requests[i] = Request { key: note.key, course, harmonic };
         }
         // Refused notes keep their slot but ask for a course that does not exist.
         for (i, request) in requests.iter_mut().enumerate().take(group.len()) {
@@ -337,6 +345,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
             };
             let (note, velocity, _, stroke, gesture) = group[i];
             let stop_frets = placed[i].map_or(0, |p| p.stop_frets);
+            let partial = placed[i].map_or(0, |p| p.partial);
             let course = CourseIndex(c as u8);
             let pair_samples = self.pair_samples();
             let Some(attack) = self.pairs.attack(course, self.clock, pair_samples, stroke, false)
@@ -365,6 +374,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 pressure: 0.0,
                 chokeable: true,
                 stop_frets,
+                partial,
                 velocity,
                 gesture,
                 stroke,
@@ -439,6 +449,17 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
         // A partner that strikes after pressure was applied to its course is damped like the
         // first member.
         self.bank.set_damping(member, state.pressure);
+        // A harmonic: a finger rests on the node of the partial while the string is struck,
+        // then lifts. Each member of a pair is touched at its own strike. The retake above
+        // lifted any earlier touch, so an ordinary note never inherits one.
+        if state.partial >= 2 {
+            self.bank.touch_harmonic(
+                member,
+                1.0 / f32::from(state.partial),
+                HARMONIC_TOUCH,
+                HARMONIC_HOLD_MS,
+            );
+        }
         let kind = match state.gesture {
             Gesture::Pick | Gesture::Harmonic => {
                 AcousticExcitationKind::Pick { stiffness: self.controls.get(Control::Hardness) }
@@ -450,10 +471,21 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
             Gesture::Hammer => AcousticExcitationKind::Hammer,
             Gesture::Dead => AcousticExcitationKind::Dead,
         };
+        let mut position_m = self.controls.get(Control::PluckPosM);
+        if state.partial >= 2 {
+            // Strike no further from the saddle than the partial's first antinode, a quarter
+            // of its wavelength. Beyond it the strike nears the partial's own node and the
+            // harmonic all but vanishes: at the default position that happens to partial 5 on
+            // a long scale and to partial 3 on a ukulele.
+            let length_m = self.bank.vibrating_length_m(member);
+            if length_m.is_finite() && length_m > 0.0 {
+                position_m = position_m.min(length_m / (2.0 * f32::from(state.partial)));
+            }
+        }
         self.bank.excite(
             member,
             &AcousticExcitation {
-                position_m: self.controls.get(Control::PluckPosM),
+                position_m,
                 strength: self.strength(state.velocity),
                 kind,
                 contact_ms: CONTACT_MS,
@@ -714,12 +746,13 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
             targets[count] = *entry;
             count += 1;
         }
-        let mut requests = [Request { key: 0, course: None }; MAX_COURSES];
+        let mut requests = [Request { key: 0, course: None, harmonic: false }; MAX_COURSES];
         for (request, target) in requests.iter_mut().zip(&targets[..count]) {
             // A target that owns a course keeps it; otherwise the course it asked for, if any.
             let course =
                 if target.course == UNASSIGNED { target.requested } else { Some(target.course) };
-            *request = Request { key: target.note.key, course };
+            let harmonic = target.gesture == Gesture::Harmonic;
+            *request = Request { key: target.note.key, course, harmonic };
         }
         let board = self.board();
         if board.hand.is_none() {
@@ -741,6 +774,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
             };
             let target = targets[i];
             let stop_frets = placed[i].map_or(0, |p| p.stop_frets);
+            let partial = placed[i].map_or(0, |p| p.partial);
             let course = CourseIndex(c as u8);
             // The ledger learns the placement now; another note's claim on the course ends.
             for entry in self.ledger.entries_mut() {
@@ -757,6 +791,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 at: self.clock + onset.round() as u64,
                 course,
                 stop_frets,
+                partial,
                 note: target.note,
                 serial: target.serial,
                 velocity: f32::from(target.velocity) / f32::from(u16::MAX),
@@ -800,6 +835,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 pressure: 0.0,
                 chokeable: true,
                 stop_frets: step.stop_frets,
+                partial: step.partial,
                 velocity: step.velocity,
                 gesture: step.gesture,
                 stroke: step.stroke,

@@ -29,6 +29,8 @@ pub struct Request {
     pub key: u8,
     /// A course the player chose; the solver then only checks the fret range.
     pub course: Option<CourseIndex>,
+    /// A natural harmonic: `key` is the pitch that sounds, and the course stays unfretted.
+    pub harmonic: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +38,16 @@ pub struct Placement {
     pub course: CourseIndex,
     /// Absolute fret from the nut, as `AcousticVoiceBank::set_stop` expects.
     pub stop_frets: u8,
+    /// Zero for an ordinary note. For a harmonic, the partial that sounds: the string is
+    /// touched at `1 / partial` of its vibrating length.
+    pub partial: u8,
 }
+
+/// Natural harmonics a key can ask for, as `(semitones above the unfretted course, partial)`.
+/// Partials 2 and 4 are exact octaves. Keys 19 and 28 semitones up are the nearest keys to
+/// partials 3 and 5, which sound 1.96 cents above and 13.69 cents below those keys on an
+/// ideal string: a harmonic is a whole multiple of the string's pitch, not a tempered note.
+pub const HARMONIC_KEYS: [(u8, u8); 4] = [(12, 2), (19, 3), (24, 4), (28, 5)];
 
 /// Frets the hand covers without moving, index to little finger.
 pub const HAND_REACH_FRETS: u8 = 3;
@@ -93,6 +104,9 @@ struct Cost {
     held_taken: u8,
     missed_retakes: u8,
     ringing_cut: u8,
+    /// Sum of the partial numbers of the harmonics: the lowest partial that can sound a key
+    /// is the strongest and the easiest to play.
+    partials: u8,
     span: u8,
     shift: u16,
     frets: u16,
@@ -153,6 +167,24 @@ impl Solver {
         (stop >= i16::from(lowest) && stop <= i16::from(self.last[course])).then_some(stop as u8)
     }
 
+    /// The partial of `course` that sounds `key` as a natural harmonic under `capo`, with the
+    /// stop the course is left at: unfretted, which under a capo is the capo's fret.
+    pub fn harmonic_for(&self, course: usize, key: u8, capo: u8) -> Option<(u8, u8)> {
+        if course >= self.courses {
+            return None;
+        }
+        let stop = self.first[course].max(capo);
+        if stop > self.last[course] {
+            return None;
+        }
+        let unfretted = i16::from(self.open[course]) + i16::from(stop - self.first[course]);
+        let above = i16::from(key) - unfretted;
+        HARMONIC_KEYS
+            .iter()
+            .find(|&&(semitones, _)| i16::from(semitones) == above)
+            .map(|&(_, partial)| (stop, partial))
+    }
+
     /// Places `requests` (same sample) on `board` and writes one entry per request into `out`.
     /// Requests beyond [`MAX_COURSES`], and `out` entries beyond the requests, are `None`.
     /// Returns how many requests were placed.
@@ -179,7 +211,7 @@ impl Solver {
         let mut search = Search {
             solver: self,
             board,
-            requests: [Request { key: 0, course: None }; MAX_COURSES],
+            requests: [Request { key: 0, course: None, harmonic: false }; MAX_COURSES],
             count,
             used: [false; MAX_COURSES],
             current: [None; MAX_COURSES],
@@ -214,11 +246,16 @@ impl Search<'_> {
             if self.used[c] || request.course.is_some_and(|forced| usize::from(forced.0) != c) {
                 continue;
             }
-            let Some(stop_frets) = self.solver.stop_for(c, request.key, self.board.capo) else {
+            let found = if request.harmonic {
+                self.solver.harmonic_for(c, request.key, self.board.capo)
+            } else {
+                self.solver.stop_for(c, request.key, self.board.capo).map(|stop| (stop, 0))
+            };
+            let Some((stop_frets, partial)) = found else {
                 continue;
             };
             self.used[c] = true;
-            self.current[i] = Some(Placement { course: CourseIndex(c as u8), stop_frets });
+            self.current[i] = Some(Placement { course: CourseIndex(c as u8), stop_frets, partial });
             self.place(i + 1);
             self.used[c] = false;
         }
@@ -234,6 +271,7 @@ impl Search<'_> {
             held_taken: 0,
             missed_retakes: 0,
             ringing_cut: 0,
+            partials: 0,
             span: 0,
             shift: 0,
             frets: 0,
@@ -267,6 +305,7 @@ impl Search<'_> {
             if !retake && request.course.is_none() && self.rings_elsewhere(request.key) {
                 cost.missed_retakes += 1;
             }
+            cost.partials = cost.partials.saturating_add(p.partial);
             cost.frets += u16::from(p.stop_frets - lowest(c));
             if p.stop_frets > lowest(c) {
                 low = low.min(p.stop_frets);

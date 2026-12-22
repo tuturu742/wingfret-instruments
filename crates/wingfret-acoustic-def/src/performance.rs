@@ -343,6 +343,8 @@ pub struct RenderCounters {
     pub dropped: u64,
     pub late: u64,
     pub unplaced: u64,
+    /// Wave speed requests that were clamped, one per member: a bend past the limit on a
+    /// paired course adds two.
     pub pitch_clamps: u64,
     pub release_overflows: u64,
 }

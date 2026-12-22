@@ -10,5 +10,12 @@ publish = false
 [dependencies]
 wingfret-acoustic-def = { path = "../wingfret-acoustic-def" }
 
+[dev-dependencies]
+# The real string bank, the launch definitions and the shared estimator, for tests that check
+# what a gesture does to the sound. The crate itself depends on the contract alone.
+wingfret-acoustic-core = { path = "../wingfret-acoustic-core" }
+wingfret-acoustic-models = { path = "../wingfret-acoustic-models" }
+wingfret-measure = { path = "../wingfret-measure" }
+
 [lints]
 workspace = true
