@@ -234,7 +234,9 @@ fn an_octave_pair_sounds_the_harmonic_and_its_octave() {
 /// down part of the time, so look again after it has lifted, over 0.2 to 2.2 s. Two figures,
 /// because the harmonic dies away faster than what is left of the fundamental and their ratio
 /// drifts with time: the fundamental against the harmonic, and the fundamental against that
-/// of the same string played open, which says how much the touch removed and does not drift.
+/// of the same string played open with a pick at the pluck control's position, which does not
+/// drift. The harmonic may be struck nearer the saddle than that open note, so the second
+/// figure compares with the standard open note and is not the touch's loss alone.
 #[test]
 fn the_fundamental_stays_away_after_the_finger_lifts() {
     let (mut worst_removed, mut worst_ratio) = (f64::MIN, f64::MIN);
@@ -257,8 +259,11 @@ fn the_fundamental_stays_away_after_the_finger_lifts() {
                     LONG_FRAMES,
                 );
                 let what = format!("{name}, course {course}, partial {partial}");
+                // A silent render would pass every ratio below.
+                let harmonic = level(&audio, f64::from(partial));
+                assert!(open_fundamental > 1e-6 && harmonic > 1e-6, "{what}: nothing to measure");
                 let removed_db = db(level(&audio, 1.0) / open_fundamental);
-                let ratio_db = db(level(&audio, 1.0) / level(&audio, f64::from(partial)));
+                let ratio_db = db(level(&audio, 1.0) / harmonic);
                 assert!(removed_db <= -40.0, "{what}: {removed_db:.1} dB of the open note's");
                 assert!(ratio_db <= -20.0, "{what}: {ratio_db:.1} dB under the harmonic");
                 worst_removed = worst_removed.max(removed_db);
