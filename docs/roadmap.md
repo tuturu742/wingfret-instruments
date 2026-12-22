@@ -330,6 +330,7 @@ The three guitars start at 1.44, 1.38 and 1.62, each its reference's rise in lou
 to ff over the linear rise. The four ukulele configurations use 1.0, a linear response, until
 velocity is mapped to brightness.
 Definitions also validate independent slopes for pick hardness and contact duration.
+The engine and bank share the same 0.1 to 10 ms contact limits and use 1 ms for nonfinite input.
 All models start with zero slopes, so nothing sounds different yet. The engine applies both
 to the velocity as played: the hardness slope to picked notes and picked harmonics, the
 contact slope to those and to finger, thumb and nail; taps, hammers and dead notes keep their

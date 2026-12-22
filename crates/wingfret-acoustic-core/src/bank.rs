@@ -664,7 +664,7 @@ impl AcousticVoiceBank for AcousticBank {
         let length = 0.5 * period;
         let inv_len = 1.0 / length.max(1.0);
 
-        let contact_ms = if e.contact_ms.is_finite() { e.contact_ms.clamp(0.1, 10.0) } else { 1.0 };
+        let contact_ms = AcousticExcitation::bounded_contact_ms(e.contact_ms);
         let (tau_slow_ms, crisp, amp_scale, is_strike) = match e.kind {
             AcousticExcitationKind::Pick { stiffness } => {
                 let st = if stiffness.is_finite() { stiffness.clamp(0.0, 1.0) } else { 0.5 };

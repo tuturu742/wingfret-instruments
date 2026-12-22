@@ -37,11 +37,9 @@ struct Ramp {
 /// Fade of the outgoing vibration when a sounding member is struck again.
 pub const RETAKE_FADE_MS: f32 = 8.0;
 /// Contact time of a plucked strike at the anchor velocity.
-pub const CONTACT_MS: f32 = 1.0;
+pub const CONTACT_MS: f32 = AcousticExcitation::DEFAULT_CONTACT_MS;
 /// The raw note velocity at which the model's brightness slopes change nothing.
 pub const BRIGHTNESS_ANCHOR_VELOCITY: f32 = 0.60;
-/// Contact times the bank accepts.
-const CONTACT_RANGE_MS: (f32, f32) = (0.1, 10.0);
 /// Where the edge of the palm rests, from the saddle. One place for every string until the
 /// position becomes a control.
 pub const PALM_POSITION_M: f32 = 0.015;
@@ -495,8 +493,9 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
             Gesture::Pick | Gesture::Harmonic | Gesture::Finger | Gesture::Thumb | Gesture::Nail
         );
         let contact_ms = if plucked && self.velocity_contact_octaves != 0.0 {
-            (CONTACT_MS * (-above_anchor * self.velocity_contact_octaves).exp2())
-                .clamp(CONTACT_RANGE_MS.0, CONTACT_RANGE_MS.1)
+            AcousticExcitation::bounded_contact_ms(
+                CONTACT_MS * (-above_anchor * self.velocity_contact_octaves).exp2(),
+            )
         } else {
             CONTACT_MS
         };
