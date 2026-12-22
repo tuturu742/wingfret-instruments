@@ -60,28 +60,32 @@ fn main() -> ExitCode {
                 );
             })
         }
-        (None, Some(path), Some(out)) if only.is_none() => read(&path)
-            .and_then(|f| wingfret_acoustic_cli::render(&f, model.as_deref(), block))
-            .and_then(|r| wingfret_acoustic_cli::write_wav(Path::new(&out), &r).map(|()| r))
-            .map(|r| {
-                let peak = r.left.iter().chain(&r.right).fold(0.0f32, |a, x| a.max(x.abs()));
-                eprintln!(
-                    "{out}: {} frames at {} Hz, peak {:.1} dBFS; {:?} {:?} {:?} held_at_end={}",
-                    r.left.len(),
-                    r.rate_hz,
-                    20.0 * peak.max(1e-10).log10(),
-                    r.counters,
-                    r.diagnostics,
-                    r.pairs,
-                    r.held_at_end
-                );
-                if peak == 0.0 {
+        // Checked before anything is rendered or created.
+        (None, Some(path), Some(out)) if only.is_none() => {
+            wingfret_acoustic_cli::check_output(Path::new(&path), Path::new(&out))
+                .and_then(|()| read(&path))
+                .and_then(|f| wingfret_acoustic_cli::render(&f, model.as_deref(), block))
+                .and_then(|r| wingfret_acoustic_cli::write_wav(Path::new(&out), &r).map(|()| r))
+                .map(|r| {
+                    let peak = r.left.iter().chain(&r.right).fold(0.0f32, |a, x| a.max(x.abs()));
                     eprintln!(
-                        "warning: the render is silent. A model without body modes sounds on \
-                         the piezo only; set `piezo_mix` in the header's `controls_initial`."
+                        "{out}: {} frames at {} Hz, peak {:.1} dBFS; {:?} {:?} {:?} held_at_end={}",
+                        r.left.len(),
+                        r.rate_hz,
+                        20.0 * peak.max(1e-10).log10(),
+                        r.counters,
+                        r.diagnostics,
+                        r.pairs,
+                        r.held_at_end
                     );
-                }
-            }),
+                    if peak == 0.0 {
+                        eprintln!(
+                            "warning: the render is silent. A model without body modes sounds on \
+                         the piezo only; set `piezo_mix` in the header's `controls_initial`."
+                        );
+                    }
+                })
+        }
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

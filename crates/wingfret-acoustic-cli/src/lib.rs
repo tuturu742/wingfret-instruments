@@ -387,6 +387,38 @@ pub fn render(
     })
 }
 
+/// Refuses an output path that is the input file under any name: the same path written
+/// another way, a symbolic link to it or a hard link to it. An output that does not exist yet
+/// cannot be the input.
+pub fn check_output(input: &std::path::Path, out: &std::path::Path) -> Result<(), String> {
+    let same = match (std::fs::canonicalize(input), std::fs::canonicalize(out)) {
+        (Ok(a), Ok(b)) if a == b => true,
+        (Ok(_), Ok(_)) => same_inode(input, out),
+        _ => false,
+    };
+    if same {
+        return Err(format!(
+            "{} is the performance itself; the render would overwrite it",
+            out.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn same_inode(a: &std::path::Path, b: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_inode(_: &std::path::Path, _: &std::path::Path) -> bool {
+    false
+}
+
 /// Writes the render as a stereo 32-bit float WAV file.
 pub fn write_wav(path: &std::path::Path, rendered: &Rendered) -> Result<(), String> {
     let spec = hound::WavSpec {

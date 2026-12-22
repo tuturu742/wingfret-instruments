@@ -1,7 +1,7 @@
 //! The opt-in render with the real bank: the launch models by name, the refusal of a
 //! performance written for other strings, and the audio itself.
 
-use wingfret_acoustic_cli::{MODELS, model, read_fixture, render, write_wav};
+use wingfret_acoustic_cli::{MODELS, check_output, model, read_fixture, render, write_wav};
 use wingfret_measure::{Spectrum, cents, peak};
 
 const STEEL6: &str = r#"{"model": "steel6", "courses_open_midi": [[40], [45], [50], [55], [59], [64]], "primary_member": [0, 0, 0, 0, 0, 0], "duration_samples": 48000, "controls_initial": {"piezo_mix": 1.0}}"#;
@@ -163,4 +163,36 @@ fn the_wav_file_holds_the_render() {
             .zip(r.left.iter().zip(&r.right))
             .all(|(s, (l, r))| s[0] == *l && s[1] == *r)
     );
+}
+
+/// Codex: the output must not be the performance under any name.
+#[test]
+fn an_output_that_is_the_input_is_refused_under_every_name() {
+    let dir = std::env::temp_dir().join(format!("wingfret-acoustic-out-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let input = dir.join("performance.jsonl");
+    std::fs::write(&input, STEEL6).unwrap();
+    let refused = |out: &std::path::Path| {
+        let why = check_output(&input, out).unwrap_err();
+        assert!(why.contains("is the performance itself"), "{why}");
+    };
+    refused(&input);
+    refused(&dir.join("sub").join("..").join("performance.jsonl"));
+    refused(&dir.join(".").join("performance.jsonl"));
+    #[cfg(unix)]
+    {
+        let link = dir.join("link.wav");
+        std::os::unix::fs::symlink(&input, &link).unwrap();
+        refused(&link);
+        let hard = dir.join("hard.wav");
+        std::fs::hard_link(&input, &hard).unwrap();
+        refused(&hard);
+    }
+    // Another file, existing or not, is fine.
+    let other = dir.join("other.wav");
+    assert!(check_output(&input, &other).is_ok());
+    std::fs::write(&other, b"old").unwrap();
+    assert!(check_output(&input, &other).is_ok());
+    assert_eq!(std::fs::read_to_string(&input).unwrap(), STEEL6, "the input is untouched");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
