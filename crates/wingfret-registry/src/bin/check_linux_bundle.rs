@@ -1,61 +1,170 @@
 //! Check one staged Linux bundle without loading plugin code or touching installed presets.
 //! Run after export_presets with the package name and staging directory.
+//!
+//! The stage is checked as a tree of real directories and regular files that holds what the
+//! bundler and the exporter put there, and nothing else:
+//!
+//! ```text
+//! <stage>/
+//!   <name>.clap                               cargo xtask bundle
+//!   <name>.vst3/Contents/x86_64-linux/<name>.so
+//!   presets/clap/<class>/<stem>.clap-state    export_presets
+//!   presets/vst3/<vendor>/<class>/<stem>.vstpreset
+//! ```
+//!
+//! A symbolic link is refused wherever it stands, in place of the stage directory itself
+//! included. An archive of the stage keeps a link and not its target, so a link would ship
+//! broken or pointing out of the bundle. Hard links are not refused: they archive as files.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use wingfret_registry::{Bundle, PACKAGED};
 
-// A release stage belongs to one package. Never apply this to shared user preset roots.
-fn check_dirs(dir: &Path, expected: &[&str]) -> io::Result<()> {
-    for entry in dir.read_dir().map_err(|e| io::Error::other(format!("{}: {e}", dir.display())))? {
-        let entry = entry?;
-        let known = entry.file_name().to_str().is_some_and(|s| expected.contains(&s));
-        if !known || !entry.file_type()?.is_dir() {
-            return Err(io::Error::other(format!(
-                "unexpected preset entry {}",
-                entry.path().display()
-            )));
+/// The directory the bundler gives the VST3 library on Linux.
+const VST3_ARCH: &str = "x86_64-linux";
+
+// Every message begins with its reason and names the path after it, so a reader of the
+// check's output sees why first, and a test can ask for the reason without parsing the path.
+
+fn fault(reason: &str, path: &Path) -> io::Error {
+    io::Error::other(format!("{reason}: {}", path.display()))
+}
+
+fn unreadable(path: &Path, error: io::Error) -> io::Error {
+    io::Error::other(format!("cannot read {}: {error}", path.display()))
+}
+
+/// A path that must be a real directory. The metadata read does not follow a symbolic link,
+/// so a link to a directory is refused like any other entry that is not a directory.
+fn real_dir(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path).map_err(|e| unreadable(path, e))?;
+    if meta.file_type().is_symlink() {
+        return Err(fault("symbolic link where a directory belongs", path));
+    }
+    if !meta.is_dir() {
+        return Err(fault("not a directory", path));
+    }
+    Ok(())
+}
+
+/// A path that must be a real, nonempty regular file.
+fn real_file(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path).map_err(|e| unreadable(path, e))?;
+    if meta.file_type().is_symlink() {
+        return Err(fault("symbolic link where a file belongs", path));
+    }
+    if !meta.is_file() {
+        return Err(fault("not a regular file", path));
+    }
+    if meta.len() == 0 {
+        return Err(fault("empty file", path));
+    }
+    Ok(())
+}
+
+/// The entries of a directory with their own types: a symbolic link is seen as a link,
+/// whatever it points at.
+fn list(dir: &Path) -> io::Result<Vec<(PathBuf, fs::FileType)>> {
+    let mut entries = Vec::new();
+    for entry in dir.read_dir().map_err(|e| unreadable(dir, e))? {
+        let entry = entry.map_err(|e| unreadable(dir, e))?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|e| unreadable(&path, e))?;
+        entries.push((path, kind));
+    }
+    Ok(entries)
+}
+
+/// An entry of a listed directory that does not belong there.
+fn stray(path: &Path, kind: fs::FileType) -> io::Error {
+    if kind.is_symlink() {
+        fault("symbolic link in the stage", path)
+    } else {
+        fault("unexpected entry in the stage", path)
+    }
+}
+
+/// Every entry of `dir` is a directory, or a file, named in `expected`, and every expected
+/// name is there as a real one.
+fn only(dir: &Path, expected: &[String], directories: bool) -> io::Result<()> {
+    for (path, kind) in list(dir)? {
+        let named = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|name| expected.iter().any(|e| e.as_str() == name));
+        let of_the_right_kind = if directories { kind.is_dir() } else { kind.is_file() };
+        if !named || !of_the_right_kind {
+            return Err(stray(&path, kind));
         }
     }
     for name in expected {
         let path = dir.join(name);
-        if !path.is_dir() {
-            return Err(io::Error::other(format!("missing preset directory {}", path.display())));
+        if directories {
+            real_dir(&path)?;
+        } else {
+            real_file(&path)?;
         }
     }
     Ok(())
 }
 
-fn check_preset_tree(root: &Path, bundle: &Bundle) -> io::Result<()> {
-    let classes: Vec<_> = bundle.classes.iter().map(|class| class.preset_dir).collect();
-    check_dirs(root, &["clap", "vst3"])?;
-    check_dirs(&root.join("clap"), &classes)?;
-    check_dirs(&root.join("vst3"), &[bundle.vendor])?;
-    check_dirs(&root.join("vst3").join(bundle.vendor), &classes)
-}
-
-fn require_file(path: &Path) -> io::Result<()> {
-    if !path.is_file() || path.metadata()?.len() == 0 {
-        return Err(io::Error::other(format!("missing or empty file {}", path.display())));
+/// The stage's top level: the two plugin bundles and the presets, and nothing else.
+fn check_top(root: &Path, bundle: &Bundle) -> io::Result<()> {
+    real_dir(root)?;
+    let name = bundle.name;
+    let clap = format!("{name}.clap");
+    let vst3 = format!("{name}.vst3");
+    for (path, kind) in list(root)? {
+        let entry = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+        let allowed = (entry == clap && kind.is_file())
+            || (entry == vst3 && kind.is_dir())
+            || (entry == "presets" && kind.is_dir());
+        if !allowed {
+            return Err(stray(&path, kind));
+        }
     }
-    Ok(())
+    real_file(&root.join(clap))?;
+    real_dir(&root.join(vst3))?;
+    real_dir(&root.join("presets"))
 }
 
+/// The VST3 bundle as the bundler writes it on Linux: three real directories and one real
+/// library, and nothing else.
+fn check_vst3(vst3: &Path, name: &str) -> io::Result<()> {
+    only(vst3, &["Contents".to_string()], true)?;
+    let contents = vst3.join("Contents");
+    only(&contents, &[VST3_ARCH.to_string()], true)?;
+    only(&contents.join(VST3_ARCH), &[format!("{name}.so")], false)
+}
+
+// A release stage belongs to one package. Never apply this to shared user preset roots,
+// where other packages and other vendors have every right to be.
+fn check_preset_tree(presets: &Path, bundle: &Bundle) -> io::Result<()> {
+    let classes: Vec<String> =
+        bundle.classes.iter().map(|class| class.preset_dir.to_string()).collect();
+    only(presets, &["clap".to_string(), "vst3".to_string()], true)?;
+    only(&presets.join("clap"), &classes, true)?;
+    let vst = presets.join("vst3");
+    only(&vst, &[bundle.vendor.to_string()], true)?;
+    only(&vst.join(bundle.vendor), &classes, true)
+}
+
+/// The names of the presets in a class directory, which must hold regular files of one
+/// extension and nothing else.
 fn stems(dir: &Path, extension: &str) -> io::Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    for entry in dir.read_dir().map_err(|e| io::Error::other(format!("{}: {e}", dir.display())))? {
-        let path = entry?.path();
-        require_file(&path)?;
+    for (path, _) in list(dir)? {
+        real_file(&path)?;
         let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         if name.is_empty() || path.extension().is_none_or(|ext| ext != extension) {
-            return Err(io::Error::other(format!("unexpected preset {}", path.display())));
+            return Err(fault("unexpected preset", &path));
         }
         names.insert(name.to_owned());
     }
     if names.is_empty() {
-        return Err(io::Error::other(format!("no presets in {}", dir.display())));
+        return Err(fault("no presets in", dir));
     }
     Ok(names)
 }
@@ -80,28 +189,21 @@ fn matching_state(clap: &[u8], vst: &[u8], id: &str) -> bool {
         })
 }
 
-fn main() -> io::Result<()> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let [package, root] = args.as_slice() else {
-        return Err(io::Error::other("usage: check_linux_bundle <package> <staging-directory>"));
-    };
-    let bundle = PACKAGED
-        .iter()
-        .find(|b| package == b.package)
-        .ok_or_else(|| io::Error::other(format!("unregistered package {package:?}")))?;
-    let root = Path::new(root);
-    let name = bundle.name;
-    require_file(&root.join(format!("{name}.clap")))?;
-    require_file(&root.join(format!("{name}.vst3/Contents/x86_64-linux/{name}.so")))?;
-    check_preset_tree(&root.join("presets"), bundle)?;
+/// Check the whole stage, and return each class with its number of matching preset pairs.
+fn check(root: &Path, bundle: &Bundle) -> io::Result<Vec<(&'static str, usize)>> {
+    check_top(root, bundle)?;
+    check_vst3(&root.join(format!("{}.vst3", bundle.name)), bundle.name)?;
+    let presets = root.join("presets");
+    check_preset_tree(&presets, bundle)?;
+    let mut counted = Vec::new();
     for class in bundle.classes {
-        let clap = root.join("presets/clap").join(class.preset_dir);
-        let vst = root.join("presets/vst3").join(bundle.vendor).join(class.preset_dir);
+        let clap = presets.join("clap").join(class.preset_dir);
+        let vst = presets.join("vst3").join(bundle.vendor).join(class.preset_dir);
         let names = stems(&clap, "clap-state")?;
         let vst_names = stems(&vst, "vstpreset")?;
         if names != vst_names {
             return Err(io::Error::other(format!(
-                "{}: unmatched presets {:?}",
+                "unmatched presets in {}: {:?}",
                 class.name,
                 names.symmetric_difference(&vst_names).collect::<Vec<_>>()
             )));
@@ -112,12 +214,27 @@ fn main() -> io::Result<()> {
             let b = fs::read(vst.join(format!("{stem}.vstpreset")))?;
             if !matching_state(&a, &b, &id) {
                 return Err(io::Error::other(format!(
-                    "{}: wrong class or state for {stem}",
+                    "wrong class or state for {stem} in {}",
                     class.name
                 )));
             }
         }
-        println!("{}: {} matching preset pairs", class.name, names.len());
+        counted.push((class.name, names.len()));
+    }
+    Ok(counted)
+}
+
+fn main() -> io::Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let [package, root] = args.as_slice() else {
+        return Err(io::Error::other("usage: check_linux_bundle <package> <staging-directory>"));
+    };
+    let bundle = PACKAGED
+        .iter()
+        .find(|b| package == b.package)
+        .ok_or_else(|| io::Error::other(format!("unregistered package {package:?}")))?;
+    for (class, pairs) in check(Path::new(root), bundle)? {
+        println!("{class}: {pairs} matching preset pairs");
     }
     Ok(())
 }
@@ -163,4 +280,224 @@ fn rejects_stale_classes_and_vendors_in_a_single_bundle_stage() -> io::Result<()
     fs::remove_dir(vst.join(ELECTRIC.classes[0].preset_dir))?;
     assert!(check_preset_tree(&root, &ELECTRIC).is_err());
     fs::remove_dir_all(root)
+}
+
+#[cfg(test)]
+mod stage {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wingfret_registry::ELECTRIC;
+
+    static STAGES: AtomicUsize = AtomicUsize::new(0);
+
+    /// A path a test owns, removed when the test ends, however it ends. A directory left
+    /// behind by a failed run would make the next run of the same name fail at its first step.
+    struct Owned(PathBuf);
+
+    impl Owned {
+        fn fresh(tag: &str) -> io::Result<Self> {
+            let root = std::env::temp_dir().join(format!(
+                "wingfret-stage-{}-{tag}-{}",
+                std::process::id(),
+                STAGES.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&root)?;
+            Ok(Self(root))
+        }
+
+        /// A place beside this one, for the real thing that a link stands in for.
+        fn beside(&self, name: &str) -> Self {
+            Self(self.0.with_file_name(format!(
+                "{}-{name}",
+                self.0.file_name().unwrap_or_default().to_string_lossy()
+            )))
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            let _ = remove(&self.0);
+        }
+    }
+
+    /// Remove a path and what is in it. A link is removed as itself, not followed.
+    fn remove(path: &Path) -> io::Result<()> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+            Ok(_) => fs::remove_file(path),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// A preset pair as the exporter writes it, laid out here from the file format and not
+    /// through the checker's own reading of it.
+    fn pair(state: &[u8], id: &[u8; 16]) -> (Vec<u8>, Vec<u8>) {
+        let clap = (state.len() as u64).to_le_bytes().iter().chain(state).copied().collect();
+        let mut vst = b"VST3\x01\0\0\0".to_vec();
+        vst.extend(id.iter().flat_map(|b| format!("{b:02X}").into_bytes()));
+        vst.extend_from_slice(&((48 + state.len()) as u64).to_le_bytes());
+        vst.extend_from_slice(state);
+        vst.extend_from_slice(b"List\x01\0\0\0Comp");
+        vst.extend_from_slice(&48u64.to_le_bytes());
+        vst.extend_from_slice(&(state.len() as u64).to_le_bytes());
+        (clap, vst)
+    }
+
+    /// A whole stage of the electric bundle, as the bundler and the exporter leave it, with
+    /// one preset in each class.
+    fn stage(root: &Path) -> io::Result<()> {
+        let name = ELECTRIC.name;
+        let library = root.join(format!("{name}.vst3/Contents/{VST3_ARCH}"));
+        fs::create_dir_all(&library)?;
+        fs::write(root.join(format!("{name}.clap")), "the CLAP library")?;
+        fs::write(library.join(format!("{name}.so")), "the VST3 library")?;
+        for class in ELECTRIC.classes {
+            let (clap, vst) = pair(b"{}", &class.vst3_id);
+            let clap_dir = root.join("presets/clap").join(class.preset_dir);
+            let vst_dir = root.join("presets/vst3").join(ELECTRIC.vendor).join(class.preset_dir);
+            fs::create_dir_all(&clap_dir)?;
+            fs::create_dir_all(&vst_dir)?;
+            fs::write(clap_dir.join("One.clap-state"), clap)?;
+            fs::write(vst_dir.join("One.vstpreset"), vst)?;
+        }
+        Ok(())
+    }
+
+    /// The checker must refuse the stage, and say `reason` first.
+    fn refused(root: &Path, reason: &str) {
+        let message = match check(root, &ELECTRIC) {
+            Err(error) => error.to_string(),
+            Ok(counted) => panic!("the stage passed with {counted:?}, wanted: {reason}"),
+        };
+        assert!(
+            message.starts_with(reason),
+            "wanted a message starting with {reason:?}, got: {message}"
+        );
+    }
+
+    #[test]
+    fn a_clean_stage_passes_and_counts_each_class() -> io::Result<()> {
+        let root = Owned::fresh("clean")?;
+        stage(root.path())?;
+        let counted = check(root.path(), &ELECTRIC)?;
+        let wanted: Vec<_> = ELECTRIC.classes.iter().map(|class| (class.name, 1)).collect();
+        assert_eq!(counted, wanted);
+        Ok(())
+    }
+
+    #[test]
+    fn anything_missing_is_refused() -> io::Result<()> {
+        let name = ELECTRIC.name;
+        let guitar = ELECTRIC.classes[0].preset_dir;
+        for (missing, reason) in [
+            (format!("{name}.clap"), "cannot read"),
+            (format!("{name}.vst3"), "cannot read"),
+            (format!("{name}.vst3/Contents/{VST3_ARCH}/{name}.so"), "cannot read"),
+            ("presets".to_string(), "cannot read"),
+            ("presets/clap".to_string(), "cannot read"),
+            (format!("presets/vst3/{}", ELECTRIC.vendor), "cannot read"),
+            (format!("presets/clap/{guitar}"), "cannot read"),
+            (format!("presets/clap/{guitar}/One.clap-state"), "no presets in"),
+        ] {
+            let root = Owned::fresh("removed")?;
+            stage(root.path())?;
+            remove(&root.path().join(&missing))?;
+            refused(root.path(), reason);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn anything_empty_or_unexpected_is_refused() -> io::Result<()> {
+        let name = ELECTRIC.name;
+        let guitar = ELECTRIC.classes[0].preset_dir;
+        let library = format!("{name}.vst3/Contents/{VST3_ARCH}/{name}.so");
+        // A plugin file emptied.
+        for emptied in [format!("{name}.clap"), library.clone()] {
+            let root = Owned::fresh("empty")?;
+            stage(root.path())?;
+            fs::write(root.path().join(&emptied), "")?;
+            refused(root.path(), "empty file");
+        }
+        // A directory where none belongs, at the top level, in the bundle, in the tree, and
+        // where the library itself belongs.
+        for (stray, reason) in [
+            ("left-over".to_string(), "unexpected entry in the stage"),
+            (format!("{name}.vst3/Contents/x86_64-darwin"), "unexpected entry in the stage"),
+            ("presets/au".to_string(), "unexpected entry in the stage"),
+            (format!("presets/clap/{guitar}/backup"), "not a regular file"),
+            (library, "unexpected entry in the stage"),
+        ] {
+            let root = Owned::fresh("stray")?;
+            stage(root.path())?;
+            let path = root.path().join(&stray);
+            remove(&path)?;
+            fs::create_dir(&path)?;
+            refused(root.path(), reason);
+        }
+        // A file where none belongs, at the top level, in the bundle, beside the presets, and
+        // where the vendor directory belongs.
+        for (stray, reason) in [
+            ("notes.txt".to_string(), "unexpected entry in the stage"),
+            (format!("{name}.vst3/Contents/desktop.ini"), "unexpected entry in the stage"),
+            (format!("presets/clap/{guitar}/readme.txt"), "unexpected preset"),
+            (format!("presets/vst3/{}", ELECTRIC.vendor), "unexpected entry in the stage"),
+        ] {
+            let root = Owned::fresh("stray")?;
+            stage(root.path())?;
+            let path = root.path().join(&stray);
+            remove(&path)?;
+            fs::write(&path, "stray")?;
+            refused(root.path(), reason);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symbolic_link_anywhere_in_the_stage_is_refused() -> io::Result<()> {
+        let name = ELECTRIC.name;
+        let (guitar, bass) = (ELECTRIC.classes[0].preset_dir, ELECTRIC.classes[1].preset_dir);
+        for link in [
+            format!("{name}.clap"),
+            format!("{name}.vst3"),
+            format!("{name}.vst3/Contents"),
+            format!("{name}.vst3/Contents/{VST3_ARCH}"),
+            format!("{name}.vst3/Contents/{VST3_ARCH}/{name}.so"),
+            "presets".to_string(),
+            "presets/clap".to_string(),
+            "presets/vst3".to_string(),
+            format!("presets/vst3/{}", ELECTRIC.vendor),
+            format!("presets/clap/{guitar}"),
+            format!("presets/clap/{guitar}/One.clap-state"),
+            format!("presets/vst3/{}/{bass}/One.vstpreset", ELECTRIC.vendor),
+        ] {
+            // The real thing is moved beside the stage and a link put in its place, so that a
+            // checker following links would find everything in order and pass.
+            let root = Owned::fresh("link")?;
+            stage(root.path())?;
+            let kept = root.beside("kept");
+            let path = root.path().join(&link);
+            fs::rename(&path, kept.path())?;
+            std::os::unix::fs::symlink(kept.path(), &path)?;
+            refused(root.path(), "symbolic link");
+            // The same link left dangling.
+            remove(kept.path())?;
+            refused(root.path(), "symbolic link");
+        }
+        // The stage itself reached through a link.
+        let root = Owned::fresh("linked")?;
+        stage(root.path())?;
+        let link = root.beside("link");
+        std::os::unix::fs::symlink(root.path(), link.path())?;
+        refused(link.path(), "symbolic link");
+        // And the clean control again, unchanged by any of that.
+        check(root.path(), &ELECTRIC)?;
+        Ok(())
+    }
 }
