@@ -359,7 +359,7 @@ Plugin parameters cannot change with string count, so the layout is fixed:
 - Optional per-string aux outs: 12 fixed mono outs (host support varies).
 
 ### 9.5 State and presets
-- State = `state_version` + instrument file reference (and an embedded copy, so projects survive missing files) + parameter state.
+- State = `state_version` + instrument file reference (and an embedded copy, so projects survive missing files) + parameter state. Since version 2 it also names a tuning preset and carries whole semitones per string beside it; the instrument is stored as loaded and the one played is built from it under the tuning, never stored in its place. A version-1 session loads as Standard with no offsets.
 - Versioned state and instrument schema with migration, so old projects keep loading.
 - Instrument files load off the audio thread into preallocated capacity and are swapped via lock-free handoff; old data is dropped off-thread.
 

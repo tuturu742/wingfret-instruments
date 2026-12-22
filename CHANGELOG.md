@@ -8,6 +8,12 @@ versions may change the sound; plugin IDs, parameter IDs and saved state stay co
 First preview: two plugins, **Wingfret Guitars** and **Wingfret Bass** (CLAP and VST3, Linux x86_64,
 glibc 2.35 or newer).
 
+### Tuning presets
+- The saved state is at version 2 and names a tuning preset with whole semitones per string
+  beside it. Sessions saved at version 1 load as Standard with no offsets. A session that
+  carries a tuning plays it, and the fretboard shown is the one played. No control sets a
+  tuning yet; the selector and the per-string offsets come with a later change.
+
 ### Noctule sustain
 - Shortened the three extended strings’ sustain and lengthened the upper strings’
   sustain against the nine-string reference. Reduced pitch pull around body resonances.

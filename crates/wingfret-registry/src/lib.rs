@@ -23,7 +23,7 @@ pub const GUITARS: Class = Class {
     name: "Wingfret Guitars",
     clap_id: "io.github.wingfret.guitars",
     vst3_id: *b"WingfretGuitars1",
-    state_version: 1,
+    state_version: 2,
     preset_dir: "Wingfret Guitars",
 };
 
@@ -31,7 +31,7 @@ pub const BASS: Class = Class {
     name: "Wingfret Bass",
     clap_id: "io.github.wingfret.bass",
     vst3_id: *b"WingfretBass0001",
-    state_version: 1,
+    state_version: 2,
     preset_dir: "Wingfret Bass",
 };
 
