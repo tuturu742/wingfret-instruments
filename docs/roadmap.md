@@ -250,7 +250,7 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
    energy into the string would also brighten the sympathetic strings and the piezo correctly.
 3. **Dispersion-aware waveguide excitation** (the Waveguide is 2 to 6 dB brighter than Modal on
    guitars, 9 to 15 dB on basses; the owner accepted this as each model's character, so optional).
-4. **Compare the DI level with real NAM and TONE3000 capture input levels** (open since M1).
+4. **Compare the DI level with amp capture input levels** (open since M1).
 5. **Waveguide slap/pop polarity and plane-2 contact width:** `WaveguideBank` strikes currently
    displace away from the frets on sample 0 (opposite polarity to `ModalBank`, delaying initial
    fret impact by half a period), and `Banks` scales plane 2's excitation velocity rather than its
