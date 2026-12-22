@@ -216,6 +216,8 @@ pub enum Control {
     ReferenceHz,
     BendRange,
     ReleaseMute,
+    /// Seeded strike variation. Zero preserves the unvaried performance.
+    Variation,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -228,7 +230,7 @@ pub struct ControlSpec {
 }
 
 impl Control {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::PluckPosM,
         Self::Hardness,
         Self::PalmMute,
@@ -245,6 +247,7 @@ impl Control {
         Self::ReferenceHz,
         Self::BendRange,
         Self::ReleaseMute,
+        Self::Variation,
     ];
 
     pub fn spec(self) -> ControlSpec {
@@ -266,6 +269,7 @@ impl Control {
             ReferenceHz => ("reference_hz", 415., 466., 440.),
             BendRange => ("bend_range", 1., 12., 2.),
             ReleaseMute => ("release_mute", 0., 1., 0.5),
+            Variation => ("variation", 0., 1., 0.),
         };
         ControlSpec {
             key,
@@ -391,6 +395,17 @@ pub trait RenderHarness: Sized + Send {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variation_is_continuous_and_off_by_default() {
+        let mut controls = Controls::default();
+        let amount = Control::Variation;
+        assert_eq!(controls.get(amount), 0.0);
+        for (requested, expected) in [(-0.1, 0.0), (0.25, 0.25), (1.1, 1.0)] {
+            assert!(controls.set(amount, requested));
+            assert_eq!(controls.get(amount), expected);
+        }
+    }
 
     #[test]
     fn controls_match_the_readme_and_ignore_nonfinite_updates() {

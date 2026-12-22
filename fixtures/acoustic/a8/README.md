@@ -44,7 +44,7 @@ The header of each list states everything the render depends on:
   it differs: the sustain lists release at `duration_samples`, the first sample after the
   window, so render that block unmeasured or reset; the single-strum lists have no releases
   and ring past the window; the fretted performance is damped by CC120 inside it.
-- `controls_initial`: all sixteen controls by the key `Control::spec` gives them.
+- `controls_initial` lists every control by its `Control::spec` key. Each list sets `variation` to zero.
 - `timing_mode`: natural or tight, prepared state rather than a control.
 - `courses_open_midi`, one list per course in downstroke order, and `primary_member`.
 - The stroke schedule, as far as the list has one: the course onsets inside a stroke

@@ -127,17 +127,25 @@ fn header_of(text: &str) -> &str {
 
 #[test]
 fn headers_carry_every_control_by_its_key() {
-    // The generator names the controls as `Control::spec` does. Check the sixteen keys it
-    // writes against the contract, by way of the JSON header of one list.
-    let header = header_of(STEEL6_SUSTAIN_JSONL);
-    for control in Control::ALL {
-        assert!(
-            header.contains(&format!("\"{}\": ", control.spec().key)),
-            "{}",
-            control.spec().key
-        );
+    for list in [
+        STEEL6_SUSTAIN_JSONL,
+        STEEL12_SUSTAIN_JSONL,
+        STEEL6_SINGLE_JSONL,
+        STEEL12_SINGLE_JSONL,
+        STEEL6_EMAJOR_JSONL,
+    ] {
+        let header = header_of(list);
+        let (_, controls) = header.split_once("\"controls_initial\": {").unwrap();
+        let (controls, _) = controls.split_once('}').unwrap();
+        let fields: Vec<_> = controls.split(", ").collect();
+        assert_eq!(fields.len(), Control::ALL.len());
+        for control in Control::ALL {
+            let key = format!("\"{}\": ", control.spec().key);
+            assert!(fields.iter().any(|field| field.starts_with(&key)), "{key} in {header}");
+        }
+        assert!(header.contains("\"humanisation\": \"off\""));
+        assert!(fields.contains(&"\"variation\": 0.0"));
     }
-    assert_eq!(Control::ALL.len(), 16);
 }
 
 #[test]
