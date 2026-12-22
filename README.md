@@ -63,6 +63,19 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
   legato, slide, dead notes, harmonics, pinch harmonics, tapping, slap and pop. "Keyswitch Base
   Key" can move the group up to MIDI 114. Older guitar projects with base 24 keep that setting.
   Set it to 0 to free the low notes on Kestrel and Noctule.
+- **Tuning:** the Tuning menu in the window header (Standard, Drop D, Double drop D, Drop C, C standard, half
+  and whole step down, DADGAD, open D, G, E and A; the seven-string has its own rows, the four-string bass
+  has Drop D). "Semitones per string" moves single strings by whole semitones on top of the preset; the menu
+  then reads "preset + per string", and "Return to preset" clears them. Fine tuning in cents stays with each
+  string's Detune parameter. The fretboard and the fingering follow: in Drop D a low D is the open low string.
+  Tunings move the shapes, and a chord that becomes too wide for the hand is not forced: a
+  root-fifth-octave from the low B's first fret, in the rows that lower the string above it, comes
+  out as the root alone, as it would under a hand. The tuning is saved with the project; no preset
+  carries it. Choosing another instrument and coming back gives the built-in one in Standard;
+  loading the project again brings its tuning back. A semitone the instrument cannot take, too low or
+  beyond its strings' tension, is refused with the reason. With "Keyswitch Base Key" above 0, as older
+  projects keep at 24, a tuning that drops a string among the keyswitches is pointed out under the
+  tuning controls: set the base to 0 to free those notes.
 - **Bass techniques:** "Plucking" chooses pick or fingers. *Slap* plays the lower half of the strings with
   the thumb and pops the upper half; *Pop* pops every note. Both strike the string over the end of the neck
   and let it bounce off the frets. "Fretless" (or an instrument with no frets) stops the string with the

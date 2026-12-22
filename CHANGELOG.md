@@ -9,10 +9,14 @@ First preview: two plugins, **Wingfret Guitars** and **Wingfret Bass** (CLAP and
 glibc 2.35 or newer).
 
 ### Tuning presets
-- The saved state is at version 2 and names a tuning preset with whole semitones per string
-  beside it. Sessions saved at version 1 load as Standard with no offsets. A session that
-  carries a tuning plays it, and the fretboard shown is the one played. No control sets a
-  tuning yet; the selector and the per-string offsets come with a later change.
+- A Tuning menu beside Instrument: Standard, Drop D, Double drop D, Drop C, C standard, half and
+  whole step down, DADGAD and the open tunings on six strings, the seven-string's own rows, and
+  Drop D on the four-string bass. "Semitones per string" moves single strings by whole semitones
+  on top of the preset, and "Return to preset" clears those alone. The fretboard and the fingering
+  follow. The tuning is saved with the project, and no factory preset carries it. Choosing
+  another instrument and coming back gives the built-in one in Standard; loading the project
+  again brings its tuning back. A semitone the instrument cannot take is refused with the reason.
+  The saved state is at version 2; sessions saved at version 1 load as Standard with no offsets.
 
 ### Noctule sustain
 - Shortened the three extended strings’ sustain and lengthened the upper strings’
