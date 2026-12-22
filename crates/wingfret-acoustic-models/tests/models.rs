@@ -195,6 +195,51 @@ fn scales_and_fret_limits_are_the_briefs() {
 }
 
 #[test]
+fn the_ukulele_tunings_share_three_strings_and_the_concert_scales_its_stiffness() {
+    let tenor_high = uke4(UkeScale::Tenor, UkeTuning::HighG);
+    let tenor_low = uke4(UkeScale::Tenor, UkeTuning::LowG);
+    let concert_high = uke4(UkeScale::Concert, UkeTuning::HighG);
+    let concert_low = uke4(UkeScale::Concert, UkeTuning::LowG);
+    // The third, second and first strings are the same strings in both tunings: the same loss
+    // and stiffness, so that switching tuning does not change how long they ring.
+    for i in 1..4 {
+        for pair in [
+            (&tenor_high.members[i], &tenor_low.members[i]),
+            (&concert_high.members[i], &concert_low.members[i]),
+        ] {
+            let (a, b) = pair;
+            assert_eq!(
+                (a.t60_low_s, a.t60_high_s, a.loss_corner_hz, a.inharmonicity),
+                (b.t60_low_s, b.t60_high_s, b.loss_corner_hz, b.inharmonicity),
+                "string {i}"
+            );
+            assert_eq!(
+                (a.open_midi, a.linear_density_kg_per_m, a.diameter_m),
+                (b.open_midi, b.linear_density_kg_per_m, b.diameter_m),
+                "string {i}"
+            );
+        }
+    }
+    // The fourth course differs by tuning, in pitch at least.
+    assert_ne!(tenor_high.members[0].open_midi, tenor_low.members[0].open_midi);
+    // The concert's loss is the tenor's. Its stiffness is higher, by its own strings'
+    // d^4 / (T L^2): 1.53 to 1.59 times on the monofilaments, 1.66 on the wound fourth course.
+    for i in 0..4 {
+        let (t, c) = (&tenor_high.members[i], &concert_high.members[i]);
+        assert_eq!(
+            (t.t60_low_s, t.t60_high_s, t.loss_corner_hz),
+            (c.t60_low_s, c.t60_high_s, c.loss_corner_hz),
+            "string {i}"
+        );
+        let ratio = f64::from(c.inharmonicity) / f64::from(t.inharmonicity);
+        assert!((1.52..=1.60).contains(&ratio), "string {i}: {ratio:.3}");
+    }
+    let ratio = f64::from(concert_low.members[0].inharmonicity)
+        / f64::from(tenor_low.members[0].inharmonicity);
+    assert!((1.64..=1.68).contains(&ratio), "wound fourth course: {ratio:.3}");
+}
+
+#[test]
 fn no_model_carries_a_body_yet() {
     for (name, model, _) in chart_tensions() {
         assert!(model.modes.is_empty(), "{name}");

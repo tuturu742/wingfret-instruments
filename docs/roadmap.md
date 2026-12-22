@@ -297,8 +297,8 @@ stops must fall within absolute frets 0–36. The plugin and sound model are pen
 `wingfret-acoustic-models` holds the four launch models as data, with no body yet: steel
 six-string, steel twelve-string, nylon six-string and ukulele. The steel loss carries the
 starting values of a fit made on a provisional body; nylon and ukulele loss and stiffness are
-placeholders. Measuring the first partial through the bank on these models waits for the
-shared estimator.
+starting values read from the training renders of their references. Measuring the first partial
+through the bank on these models as a test of the repository waits for the shared estimator.
 In local six-mode body trials, isolated open G3 exceeded the ±1 cent target on
 both steel models. Test phase correction or reduced coupling near resonance
 and repeat the pitch measurements after fitting string losses.

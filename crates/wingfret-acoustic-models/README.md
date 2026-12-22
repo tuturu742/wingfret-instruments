@@ -31,7 +31,19 @@ They are not all alike, so each field states its kind.
   family's value by gauge.
 - **Piezo trim: a starting value.** Measured per model on a provisional body. It balances the
   microphone and piezo stems only once a body is fitted.
-- **Placeholders.** Nylon and ukulele loss and stiffness, until a reference exists for them.
+- **Nylon and ukulele loss and stiffness: starting values read from the training renders of
+  their references.** For loss, each string is set to the decay of its open fundamental and of
+  the band around 2 kHz on that recording, then corrected once through the rigid bank, so that
+  on a rigid bridge every open string decays as it does on the reference. That decay includes
+  the drain of the reference's own body, so the values are refitted when a body is fitted.
+- **The ukulele** was read on a tenor, at full velocity. Its fourth course has its own values
+  for each tuning. The other three strings are the same strings in both tunings and take one
+  value each, pooled over both renders, so that switching tuning does not change how long they
+  ring. The concert takes the tenor's loss. Its stiffness follows from the tenor's by
+  `d^4 / (T L^2)` of its own strings: 1.5 to 1.6 times higher on the monofilaments, 1.66 on the
+  wound fourth course.
+- **Not fitted through the bank yet.** A8a fits what the bank renders against the renders of
+  the reference.
 - **Frets: a playable range, not physics.** 20 for the steel models, 19 for the nylon, 15 for
   the concert ukulele and 18 for the tenor.
 

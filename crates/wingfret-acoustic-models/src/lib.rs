@@ -14,10 +14,13 @@
 //!   present, they are refitted when a body is fitted for the repository; until then the
 //!   rigid models here ring longer than the reference.
 //! * **Loss elsewhere.** The twelve-string takes the six-string's values by pitch, with its
-//!   octave strings interpolated between them. Nylon and ukulele loss are placeholders.
+//!   octave strings interpolated between them. Nylon and ukulele loss holds starting values
+//!   read from the training renders of their references.
 //! * **Stiffness.** Estimated. Plain steel takes its pinned-end value times 1.25, the ratio
 //!   measured on the two plain strings of the steel reference. Wound steel takes the electric
-//!   family's value by gauge. Nylon and ukulele stiffness are placeholders.
+//!   family's value by gauge. Nylon and ukulele stiffness is read from the same renders.
+//! * **The fit.** None of these is fitted through the bank yet. A8a fits what the bank renders
+//!   against the renders of the reference.
 //! * **No body.** Body modes are a separate fit. Every model here has a rigid bridge, so the
 //!   microphone bus carries nothing, and the piezo trim, measured on a provisional body, has
 //!   nothing to balance until a body is fitted.
@@ -45,16 +48,13 @@ const STEEL6_LOSS: [(u8, Loss); 6] = [
     (64, (10.0, 3.5, 1500.0)),
 ];
 
-/// Loss and stiffness of nylon strings: placeholders until a reference exists for them.
-const NYLON_WOUND: Loss = (6.0, 1.0, 3000.0);
-const NYLON_PLAIN: Loss = (8.0, 1.2, 2500.0);
-const NYLON_WOUND_STIFFNESS: f32 = 3.0e-5;
-const NYLON_PLAIN_STIFFNESS: f32 = 1.0e-5;
-
-/// Loss and stiffness of ukulele strings: placeholders until a reference exists for them.
-const UKULELE_PLAIN: Loss = (4.0, 0.8, 4000.0);
-const UKULELE_WOUND: Loss = (3.0, 0.8, 4000.0);
-const UKULELE_STIFFNESS: f32 = 2.0e-5;
+/// Loss and stiffness of the three strings that both ukulele tunings share, third to first
+/// course. The two renders of them disagree, so each takes one value pooled over both.
+const UKULELE_SHARED: [(Loss, f32); 3] = [
+    ((7.57, 1.225, 951.0), 3.40e-4),
+    ((3.52, 1.165, 1890.0), 1.72e-4),
+    ((5.27, 1.110, 1980.0), 1.12e-4),
+];
 
 /// Young's modulus of music wire, pascals.
 const STEEL_PA: f64 = 200.0e9;
@@ -235,26 +235,25 @@ pub fn steel12() -> AcousticDef {
 
 /// Nylon six-string: a normal-tension set at a 650 mm scale.
 ///
-/// Loss and stiffness are placeholders: no reference exists for the nylon strings yet.
+/// Loss and stiffness are starting values read from the training renders of the nylon
+/// reference. The loss of a string is set to the decay of its open fundamental and of the band
+/// around 2 kHz on that recording, then corrected once through the rigid bank, so that here
+/// every open string decays as on the reference. That decay includes the drain of the
+/// reference's own body. A8a fits these through the bank.
 pub fn nylon6() -> AcousticDef {
     let scale = 0.650;
-    // Open pitch, linear density and diameter of each string, bass side first.
+    // Open pitch, linear density, diameter, wound, loss and stiffness, bass side first.
     let strings = [
-        (40, 5.504e-3, 1.092, true),
-        (45, 3.459e-3, 0.889, true),
-        (50, 1.904e-3, 0.737, true),
-        (55, 8.154e-4, 1.024, false),
-        (59, 5.180e-4, 0.818, false),
-        (64, 3.924e-4, 0.711, false),
+        (40, 5.504e-3, 1.092, true, (10.22, 0.55, 4800.0), 2.03e-5),
+        (45, 3.459e-3, 0.889, true, (14.43, 1.27, 2250.0), 1.45e-5),
+        (50, 1.904e-3, 0.737, true, (12.63, 1.06, 3650.0), 1.26e-5),
+        (55, 8.154e-4, 1.024, false, (3.18, 1.25, 2350.0), 6.82e-5),
+        (59, 5.180e-4, 0.818, false, (4.37, 1.40, 2370.0), 3.72e-5),
+        (64, 3.924e-4, 0.711, false, (5.01, 0.79, 3500.0), 2.09e-5),
     ];
     let members = strings
         .iter()
-        .map(|&(midi, density, diameter, wound)| {
-            let (loss, stiffness) = if wound {
-                (NYLON_WOUND, NYLON_WOUND_STIFFNESS)
-            } else {
-                (NYLON_PLAIN, NYLON_PLAIN_STIFFNESS)
-            };
+        .map(|&(midi, density, diameter, wound, loss, stiffness)| {
             member(midi, scale, density, diameter, wound, loss, stiffness)
         })
         .collect();
@@ -284,42 +283,85 @@ pub enum UkeTuning {
 /// low fourth course.
 ///
 /// Courses run from the fourth string to the first, so the first course is the highest pitch
-/// in the re-entrant tuning and no rule here may sort by pitch. Loss and stiffness are
-/// placeholders. The piezo trim is a starting value for each tuning.
+/// in the re-entrant tuning and no rule here may sort by pitch.
+///
+/// The reference is a tenor. Loss and stiffness were read on it at full velocity, and A8a
+/// fits them through the bank. As with the nylon model, the loss is set to the open fundamental
+/// and the band around 2 kHz and corrected once through the rigid bank. The fourth course has
+/// its own values for each tuning. The other three strings are the same strings in both
+/// tunings and take one value each, pooled over both renders. On the reference the decay
+/// depends on how hard the string is played: the wound low fourth course decays in 13.7 s at
+/// pp and 6.2 s at ff, so A8a reports the dynamics separately.
+///
+/// The concert has the same strings at other gauges and tensions. Its loss is the tenor's. Its
+/// stiffness follows from the tenor's by `d^4 / (T L^2)` of its own strings. The piezo trim is
+/// a starting value for each tuning.
 pub fn uke4(scale: UkeScale, tuning: UkeTuning) -> AcousticDef {
     let concert = matches!(scale, UkeScale::Concert);
     let high_g = matches!(tuning, UkeTuning::HighG);
-    // Scale, frets, then the fourth course: open pitch, linear density, diameter.
-    let (scale_m, frets, fourth) = match (concert, high_g) {
-        (true, true) => (0.380, UKULELE_FRETS[0], (67, 4.979e-4, 0.70)),
-        (true, false) => (0.380, UKULELE_FRETS[0], (55, 1.934e-3, 0.70)),
-        (false, true) => (0.432, UKULELE_FRETS[1], (67, 5.391e-4, 0.73)),
-        (false, false) => (0.432, UKULELE_FRETS[1], (55, 1.927e-3, 0.70)),
+    let (scale_m, frets) =
+        if concert { (0.380, UKULELE_FRETS[0]) } else { (0.432, UKULELE_FRETS[1]) };
+    // Loss and stiffness of the fourth course, read on the reference for the tuning.
+    let fourth = match tuning {
+        UkeTuning::HighG => ((2.98, 1.16, 1410.0), 1.39e-4),
+        UkeTuning::LowG => ((6.49, 1.08, 2120.0), 4.21e-5),
     };
-    // The third, second and first courses: open pitch, linear density, diameter.
-    let rest = if concert {
-        [(60, 9.549e-4, 0.97), (64, 6.824e-4, 0.82), (69, 4.292e-4, 0.65)]
-    } else {
-        [(60, 1.012e-3, 1.00), (64, 7.140e-4, 0.84), (69, 4.544e-4, 0.67)]
+    let fit = [fourth, UKULELE_SHARED[0], UKULELE_SHARED[1], UKULELE_SHARED[2]];
+    // Open pitch, linear density and diameter of each course, fourth to first, on each scale.
+    let on_tenor = match tuning {
+        UkeTuning::HighG => {
+            [(67, 5.391e-4, 0.73), (60, 1.012e-3, 1.00), (64, 7.140e-4, 0.84), (69, 4.544e-4, 0.67)]
+        }
+        UkeTuning::LowG => {
+            [(55, 1.927e-3, 0.70), (60, 1.012e-3, 1.00), (64, 7.140e-4, 0.84), (69, 4.544e-4, 0.67)]
+        }
+    };
+    let on_concert = match tuning {
+        UkeTuning::HighG => {
+            [(67, 4.979e-4, 0.70), (60, 9.549e-4, 0.97), (64, 6.824e-4, 0.82), (69, 4.292e-4, 0.65)]
+        }
+        UkeTuning::LowG => {
+            [(55, 1.934e-3, 0.70), (60, 9.549e-4, 0.97), (64, 6.824e-4, 0.82), (69, 4.292e-4, 0.65)]
+        }
     };
     let trim_db = match tuning {
         UkeTuning::HighG => 9.0,
         UkeTuning::LowG => 7.5,
     };
-    let mut members = vec![member(
-        fourth.0,
-        scale_m,
-        fourth.1,
-        fourth.2,
-        !high_g,
-        if high_g { UKULELE_PLAIN } else { UKULELE_WOUND },
-        UKULELE_STIFFNESS,
-    )];
-    members.extend(rest.iter().map(|&(midi, density, diameter)| {
-        member(midi, scale_m, density, diameter, false, UKULELE_PLAIN, UKULELE_STIFFNESS)
-    }));
+    let members = fit
+        .iter()
+        .enumerate()
+        .map(|(i, &(loss, stiffness))| {
+            let (midi, density, diameter) = if concert { on_concert[i] } else { on_tenor[i] };
+            let stiffness = if concert {
+                stiffness_of_another_string(
+                    stiffness,
+                    (on_tenor[i].2, on_tenor[i].1, 0.432, on_tenor[i].0),
+                    (diameter, density, 0.380, midi),
+                )
+            } else {
+                stiffness
+            };
+            member(midi, scale_m, density, diameter, i == 0 && !high_g, loss, stiffness)
+        })
+        .collect();
     let courses = (0..4).map(|i| course([i, 0], 1, 0, frets)).collect();
     definition(trim_db, courses, members)
+}
+
+/// The stiffness of a string carried to another gauge, tension and scale, as `d^4 / (T L^2)`
+/// says: (`diameter_mm`, `linear_density`, `scale_m`, `open_midi`) before and after. Tension
+/// follows from the pitch, so it is derived here rather than passed.
+fn stiffness_of_another_string(
+    stiffness: f32,
+    from: (f64, f64, f64, u8),
+    to: (f64, f64, f64, u8),
+) -> f32 {
+    let tension = |(_, density, scale_m, midi): (f64, f64, f64, u8)| {
+        density * (2.0 * scale_m * hz(midi)).powi(2)
+    };
+    let ratio = (to.0 / from.0).powi(4) * (tension(from) / tension(to)) * (from.2 / to.2).powi(2);
+    (f64::from(stiffness) * ratio) as f32
 }
 
 #[cfg(test)]
