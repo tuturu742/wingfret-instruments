@@ -242,6 +242,45 @@ fn a_tap_is_quieter_brighter_and_slower_than_a_pick() {
     }
 }
 
+/// GLM: paired courses. On the twelve-string's octave pairs and a unison pair a tap sounds
+/// the fretted pitch of each string within a cent of a pick's. The rest is reported for the
+/// ear and not asserted: the level against a pick, and on the octave pairs how much louder
+/// the octave string's fundamental stands against the low string's than with a pick. That
+/// reading includes the low string's own second partial, which lies on the same frequency.
+#[test]
+fn glm_a_tap_on_a_paired_course_sounds_both_strings_at_the_fretted_pitch() {
+    let def = steel12();
+    for course in [0usize, 3, 4] {
+        let members = def.courses[course].members;
+        let pitches = [0, 1].map(|i| def.members[usize::from(members[i])].open_midi + 5);
+        let (low, high) = (pitches[0].min(pitches[1]), pitches[0].max(pitches[1]));
+        let hz = |key: u8| 440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0);
+        let measure = |gesture: Gesture| {
+            let a = render(&def, 1.0, note(low, course as u8, gesture), 1.0);
+            let s = Spectrum::new(&a, FS, 2400, 36_000, 4);
+            let at = |key: u8| s.peak(hz(key) * 0.97, hz(key) * 1.03).expect("a fundamental");
+            (at(low), at(high), rms(&a[..24_000]))
+        };
+        let (pick, tap) = (measure(Gesture::Pick), measure(Gesture::StringTap));
+        for (name, got, want) in [("low", tap.0.0, pick.0.0), ("high", tap.1.0, pick.1.0)] {
+            let off = cents(got, want);
+            assert!(off.abs() <= 1.0, "course {course}, {name} string: {off:+.2} cents");
+        }
+        let balance = |m: &((f64, f64), (f64, f64), f64)| db(m.1.1 / m.0.1);
+        if high == low {
+            println!("course {course}, unison: tap {:+.1} dB re pick", db(tap.2 / pick.2));
+        } else {
+            println!(
+                "course {course}, octave pair: tap {:+.1} dB re pick; octave string against \
+                 the low string {:+.1} dB with a pick, {:+.1} dB with a tap",
+                db(tap.2 / pick.2),
+                balance(&pick),
+                balance(&tap)
+            );
+        }
+    }
+}
+
 // ---- Body knocks ----
 
 /// What a knock on one definition measures, on the main bus with the given mix.
@@ -259,7 +298,7 @@ struct Knock {
 fn measure_knock(def: &AcousticDef, mix: f32) -> Knock {
     let lowest = def.members[usize::from(def.courses[0].members[0])].open_midi;
     let window = 14_400..24_000;
-    // Matched drive: the pick's velocity is chosen so that its strength after the model's
+    // Matched strength, not matched physics: the pick's velocity is chosen so that its strength after the model's
     // curve equals the knock's.
     let strength = 0.8f32;
     let velocity = strength.powf(1.0 / def.velocity_exponent);
