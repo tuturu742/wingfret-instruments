@@ -534,17 +534,19 @@ fn the_same_hand_covers_more_frets_up_the_neck_and_on_a_short_scale() {
 }
 
 /// The same span in frets is a stretch low on a long neck and none high on it or on a
-/// ukulele. Five frets apart with nothing else to choose between: low on the neck the solver
-/// goes elsewhere to avoid the stretch, high on it the shape is taken as it lies.
+/// ukulele.
 #[test]
 fn the_same_fret_span_is_a_stretch_low_and_none_high() {
     let s = Solver::new(&steel6());
-    // G2 and C4 with nothing held. Frets 3 and 8 on the two lowest strings would be five
-    // frets and 119 mm; the answer keeps within a hand.
-    let low = solve(&s, 0, &FREE, &keys(&[43, 60]));
-    let frets: Vec<u8> = low.iter().map(|p| p.unwrap().1).filter(|&f| f > 0).collect();
-    let span = frets.iter().max().unwrap() - frets.iter().min().unwrap();
-    assert!(span <= 3, "{low:?}");
+    // Codex's case: F sharp 2, D3 and D sharp 3 with nothing held. Both answers span four
+    // frets. Counting frets, the solver chose frets 2, 5 and 1, which lie 126.1 mm apart;
+    // by distance it chooses 2, the open D string and 6, which lie 119.1 mm apart. The same
+    // with the hand remembered at the first fret.
+    let want = [Some((0, 2)), Some((2, 0)), Some((1, 6))];
+    assert_eq!(solve(&s, 0, &FREE, &keys(&[42, 50, 51])), want);
+    let board = Board { hand: Some(1), ..Board::default() };
+    let mut out = [None; 3];
+    assert_eq!(on_board(&s, &board, &keys(&[42, 50, 51]), &mut out), want);
     // With the hand at the tenth fret, four frets up are inside the hand: F sharp 3 is taken
     // at fret 14 on the lowest string, with no shift. Before, fret 14 was outside a
     // three-fret hand and the note went one fret under the hand, to fret 9 on the next string.
