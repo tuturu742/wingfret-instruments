@@ -8,7 +8,7 @@ owner decision. A proposed default can change until the owner records acceptance
 | D01 | Owner confirmed | Wingfret Instruments umbrella and GitHub rename. Keep checkout path, plugin identities, preset paths and session compatibility. |
 | D02 | Owner confirmed | One Rust workspace, shared libraries and separate family bundles. Preserve the existing electric pair together. |
 | D03 | Owner confirmed | Linux CLAP and VST3 first. Design for portability now, Windows and macOS later. |
-| D04 | Owner confirmed | One private open draft for alignment. Split implementation between agents and cross-review each contribution. |
+| D04 | Owner confirmed | One open draft for alignment. See D15 for the change in visibility. Split implementation between agents and cross-review each contribution. |
 | D05 | Owner requested | Acoustic covers steel and nylon six-strings, twelve-string and ukulele. |
 | D06 | Proposed | Acoustic first. Stage Drums, Electric Keys and Bellows experiments next. Reorder based on evidence and available owners. |
 | D07 | Proposed | Keep new families sample-free, including rooms. Use measured coefficients only. Owner may separately authorize cleared feed-forward impulse responses. |
@@ -19,6 +19,7 @@ owner decision. A proposed default can change until the owner records acceptance
 | D12 | Proposed | Confirm [model-specific capture sources](validation.md), the two uke scales and the [agent split](review.md) before committing to release scope. |
 | D13 | Proposed | Permit temporary read-only electric DSP reuse through the steel scan, then gated extraction under A0d. |
 | D14 | Proposed | Cancel an unplayed partner on damping release without sustain in direct mode. Complete ringing pairs and triggered strokes. Explicit choke always cancels. Review short-note feel with players. |
+| D15 | Owner confirmed | The owner made the repository public on 2026-12-22. Keep third-party instrument, maker and plugin names out of tracked content. Keep capture identities and settings local. |
 
 ## Research decisions
 

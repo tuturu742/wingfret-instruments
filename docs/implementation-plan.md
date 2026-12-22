@@ -195,8 +195,8 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
 
 ## 5. Decisions from the owner (2026-12-09)
 
-- Repository: private `tuturu742/wingfret-guitars`, standalone (not part of Spinus Plugins), its own rules.
-  Renamed to `wingfret-instruments` on 2026-12-21 (see [D01](platform/decisions.md)).
+- Wingfret has its own standalone repository. It was renamed to `wingfret-instruments` on
+  2026-12-21 and became public on 2026-12-22 (see [D01 and D15](platform/decisions.md)).
 - Testing host: **Spinus DAW**.
 - Work through **M2** before checking in; pull requests per milestone, continuing without waiting for merges.
 - Concept images: use them to draw the vector bodies (M6); delete the originals once the vectors are done.

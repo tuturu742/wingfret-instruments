@@ -12,8 +12,8 @@ Preserve saved definitions, factory paths, main output and individual string bus
 
 Check alternate picking, sustained leads, palm muting and bass lines. Audit outline
 registration, pickup clearance and fret visibility at editor scales. Preserve the existing
-factory set. Compare Tawny against a dual-pickup J bass and Serotine against a single
-split-pickup P bass using owner-local references only.
+factory set. Compare Tawny with a bass that has two single-coil pickups and Serotine
+with a bass that has one split-coil pickup. Keep both references local.
 
 ## Feasibility and delivery
 

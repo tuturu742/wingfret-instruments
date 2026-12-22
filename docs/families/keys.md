@@ -1,14 +1,14 @@
 # F03 · Wingfret Electric Keys
 
 Target comping, funk and ballads. Begin with a tine electric piano, then a reed piano
-and a tangent-driven clavinet.
+and an electric keyboard with tangent-driven strings.
 
 ## Sound and performance
 
 A velocity-dependent hammer excites a tine and coupled tone bar. Read displacement
 through a nonlinear magnetic pickup. Compare a cantilever reed and capacitive sensing
-for the second model. Reuse string propagation for the clavinet with its own contact
-and damper. Keep saturation outside feedback.
+for the second model. Reuse string propagation for the third model with a dedicated
+tangent and damper. Keep saturation outside feedback.
 
 CC64 operates dampers. Velocity and release velocity shape attack and key-off.
 Map pickup gap and tremolo speed to editor controls above a wing-shaped action cutaway.

@@ -17,7 +17,7 @@ A family can run its experiment before another ships. Names are working titles.
 | [F00 · Electric guitars and bass](../families/electric.md) | Preserve both plugins | Existing string engine | Recall and sustain baselines |
 | [F01 · Acoustic](../families/acoustic.md) | Steel and nylon, twelve-string, uke | Electric string primitives | Passive body and paired courses |
 | [F02 · Drums](../families/drums.md) | Acoustic kit | Independent impact study | Snare, continuous hat and plate cost |
-| [F03 · Electric Keys](../families/keys.md) | Tine, reed and clavinet | Pickup and impact response | Velocity-dependent pickup spectrum |
+| [F03 · Electric Keys](../families/keys.md) | Tine, reed and tangent-driven strings | Pickup and impact response | Velocity-dependent pickup spectrum |
 | [F04 · Bellows](../families/bellows.md) | Accordion and bayan | Independent pressure study | Reversal under chord load |
 | [F05 · Mallets](../families/mallets.md) | Tuned percussion | Keys impact, Drums modes | Bar and resonator decay |
 | [F06 · Folk](../families/folk.md) | Fretted folk strings | Acoustic courses | Membrane coupling |

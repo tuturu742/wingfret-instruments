@@ -132,8 +132,8 @@ changes under allocation assertions and verify the last request wins.
 (`String 1` through `String 12` then `Piezo`), stereo alone, mono alone. Assert 13
 independently of MAX_STRINGS. Snapshot parameter IDs, ranges, defaults, factory paths,
 discovery and automated sessions with embedded definitions. Keep the `Wingfret Guitars`
-bundle name. Exclude the changed repository URL from identity checks. The private
-website requires access until a public homepage is chosen.
+bundle name. Exclude the changed repository URL from identity checks. The public
+repository is the project website until a separate homepage is chosen.
 
 **A0c** builds a data-only registry of bundle name, package, vendor, CLAP ID,
 16-byte VST3 ID, schema version and preset namespace. Test uniqueness per class and
