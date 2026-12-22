@@ -415,10 +415,34 @@ impl AcousticBank {
             t60_low = 1.0 / (1.0 / t60_low + inv_extra);
             t60_high = 1.0 / (1.0 / t60_high + inv_extra * 1.4);
         }
+        // Pitch- and position-normalized passive palm mute: broadband/low-band loop loss gives
+        // consistent fundamental decay across the neck without reflecting the wave or pulling
+        // pitch sharp, while a light absorptive point damper adds position-dependent HF warmth.
+        let mut loss_corner_hz = f64::from(v.def.loss_corner_hz);
+        let p = f64::from(v.palm_amount.clamp(0.0, 1.0));
+        if p > 0.0 {
+            let pos_scale = (f64::from(v.palm_pos_m) / 0.015).clamp(0.25, 3.0).sqrt();
+            let inv_palm_low = (p * p * pos_scale) / 0.20;
+            t60_low = 1.0 / (1.0 / t60_low + inv_palm_low);
+            t60_high = 1.0 / (1.0 / t60_high + inv_palm_low * 3.5);
+            // Keep the HF shelf above the fundamental on high frets so all notes share the same
+            // fundamental palm-mute decay while upper partials roll off warmly.
+            loss_corner_hz += p * (2.5 * f1 - loss_corner_hz).max(0.0);
+
+            let u = (f64::from(v.palm_pos_m) / f64::from(v.vibrating_length_m().max(0.02)))
+                .clamp(0.01, 0.45);
+            let sin2 = (PI * u).sin().powi(2);
+            let ref_rate = 82.4 * (PI * (0.015 / 0.648)).sin().powi(2);
+            let rate_ratio = (f1 * sin2 / ref_rate).max(0.25);
+            let r_rel = (0.12 * p * p / rate_ratio).min(0.12);
+            v.palm_alpha = (1.0 / (1.0 + 0.5 * r_rel)) as f32;
+        } else {
+            v.palm_alpha = 1.0;
+        }
         let loss_coefs = LossCoefs::design(
             t60_low.max(0.02),
             t60_high.min(t60_low).max(0.01),
-            f64::from(v.def.loss_corner_hz),
+            loss_corner_hz.min(0.45 * fs),
             f1,
             fs,
         );
@@ -844,10 +868,12 @@ impl AcousticVoiceBank for AcousticBank {
             return;
         }
         let amt = amount.clamp(0.0, 1.0);
-        v.palm_amount = amt;
-        v.palm_pos_m = position_m.clamp(0.003, 0.12);
-        let r_rel = 12.0 * amt * amt;
-        v.palm_alpha = 1.0 / (1.0 + 0.5 * r_rel);
+        let pos = position_m.clamp(0.003, 0.12);
+        if amt != v.palm_amount || pos != v.palm_pos_m {
+            v.palm_amount = amt;
+            v.palm_pos_m = pos;
+            v.dirty = true;
+        }
     }
 
     fn touch_harmonic(&mut self, member: u8, node_frac: f32, amount: f32, hold_ms: f32) {
@@ -2523,6 +2549,170 @@ mod tests {
                     "u0={u0} w={w} sum mismatch: got {got_sum} vs ref {ref_sum}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn palm_mute_is_uniform_across_neck_monotonic_and_pitch_stable() {
+        let def = steel6_def(0.0);
+        let fs = 48_000.0f32;
+        let render = |member: u8, fret: u8, palm: f32, pos_m: f32| -> Vec<f32> {
+            let mut bank = AcousticBank::prepare(&def, fs, 128).unwrap();
+            if fret > 0 {
+                bank.set_stop(
+                    member,
+                    f32::from(fret),
+                    AcousticTermination::HardFret,
+                    Glide::default(),
+                );
+            }
+            if palm > 0.0 {
+                bank.set_palm_mute(member, palm, pos_m);
+            }
+            bank.excite(member, &pluck(0.10, 0.8));
+            let n_total = (0.30 * f64::from(fs)) as usize;
+            let mut port = [BridgePortOutput::default(); 128];
+            let mut out = Vec::with_capacity(n_total + 128);
+            while out.len() < n_total {
+                bank.render_port(&mut port);
+                out.extend(port.iter().map(|p| p.saddle_force_n));
+            }
+            out.truncate(n_total);
+            out
+        };
+        let rms_window = |sig: &[f32], t0_s: f64, t1_s: f64| -> f64 {
+            let i0 = (t0_s * f64::from(fs)) as usize;
+            let i1 = (t1_s * f64::from(fs)) as usize;
+            let s = &sig[i0..i1];
+            (s.iter().map(|&x| f64::from(x) * f64::from(x)).sum::<f64>() / s.len() as f64)
+                .sqrt()
+                .max(1e-18)
+        };
+
+        let cases = [(0u8, 0u8), (1, 0), (2, 5), (3, 0), (4, 12), (5, 12)];
+        let mut att50_min = f64::INFINITY;
+        let mut att50_max = f64::NEG_INFINITY;
+        for (member, fret) in cases {
+            let mdef = &def.members[member as usize];
+            let f_exp = open_pitch_hz(mdef, 440.0) * 2.0f64.powf(f64::from(fret) / 12.0);
+            let s0 = render(member, fret, 0.0, 0.015);
+            let s5 = render(member, fret, 0.5, 0.015);
+            let s1 = render(member, fret, 1.0, 0.015);
+
+            let r0 = rms_window(&s0, 0.20, 0.25);
+            let r5 = rms_window(&s5, 0.20, 0.25);
+            let r1 = rms_window(&s1, 0.20, 0.25);
+            let att50 = 20.0 * (r0 / r5).log10();
+            let att100 = 20.0 * (r0 / r1).log10();
+            att50_min = att50_min.min(att50);
+            att50_max = att50_max.max(att50);
+            assert!(
+                (14.0..=28.0).contains(&att50),
+                "member={member} fret={fret}: palm 0.5 attenuation {att50:.2} dB outside 14..28 dB"
+            );
+            assert!(
+                att100 > att50 + 25.0,
+                "member={member} fret={fret}: palm 1.0 ({att100:.2} dB) must strictly exceed palm 0.5 ({att50:.2} dB)"
+            );
+
+            let n_pitch = (0.15 * f64::from(fs)) as usize;
+            let f0 = measure_partial1_hz(&s0[..n_pitch], f64::from(fs), f_exp);
+            let f5 = measure_partial1_hz(&s5[..n_pitch], f64::from(fs), f_exp);
+            let f1 = measure_partial1_hz(&s1[..n_pitch], f64::from(fs), f_exp);
+            let c5 = 1200.0 * (f5 / f0).log2();
+            let c1 = 1200.0 * (f1 / f0).log2();
+            assert!(
+                c5.abs() <= 1.0,
+                "member={member} fret={fret}: palm 0.5 pitch shift {c5:+.2} c exceeds 1.0 c"
+            );
+            assert!(
+                c1.abs() <= 3.0,
+                "member={member} fret={fret}: palm 1.0 pitch shift {c1:+.2} c exceeds 3.0 c"
+            );
+        }
+        assert!(
+            att50_max - att50_min <= 8.0,
+            "palm 0.5 spread across neck too wide: {att50_min:.2}..{att50_max:.2} dB"
+        );
+
+        // Moving the palm further from the saddle increases damping monotonically.
+        let near = render(0, 0, 0.5, 0.008);
+        let far = render(0, 0, 0.5, 0.040);
+        let r_near = rms_window(&near, 0.20, 0.25);
+        let r_far = rms_window(&far, 0.20, 0.25);
+        assert!(
+            20.0 * (r_near / r_far).log10() > 4.0,
+            "palm further from saddle should damp more: near={r_near:.4} far={r_far:.4}"
+        );
+    }
+
+    #[test]
+    fn palm_mute_is_passive_sample_rate_consistent_and_reversible() {
+        let def_coupled = steel6_def(0.10);
+        for &palm in &[0.5f32, 1.0] {
+            let mut bank = AcousticBank::prepare(&def_coupled, 48_000.0, 128).unwrap();
+            for m in 0..6u8 {
+                bank.set_palm_mute(m, palm, 0.015);
+            }
+            // Non-finite inputs must be ignored without corrupting state.
+            bank.set_palm_mute(0, f32::NAN, 0.015);
+            bank.set_palm_mute(0, palm, f32::INFINITY);
+            bank.excite(0, &pluck(0.10, 0.9));
+            bank.excite(4, &pluck(0.08, 0.8));
+            let mut port = [BridgePortOutput::default(); 128];
+            for _ in 0..120 {
+                bank.render_port(&mut port);
+                let e = bank.energy_snapshot();
+                assert!(
+                    e.last_port_work_j <= e.last_dissipation_j + 1e-6,
+                    "palm={palm}: port work {} exceeded dissipation {}",
+                    e.last_port_work_j,
+                    e.last_dissipation_j
+                );
+                assert_eq!(e.bridge_resets, 0);
+                assert_eq!(e.member_resets, 0);
+            }
+        }
+
+        // Setting palm mute back to 0.0 restores exact unmuted decay.
+        let def = steel6_def(0.0);
+        let measure_att = |fs: f32, toggle_off: bool| -> f64 {
+            let run = |palm: f32, clear: bool| -> f64 {
+                let mut bank = AcousticBank::prepare(&def, fs, 128).unwrap();
+                if palm > 0.0 {
+                    bank.set_palm_mute(2, palm, 0.015);
+                }
+                if clear {
+                    bank.set_palm_mute(2, 0.0, 0.015);
+                }
+                bank.excite(2, &pluck(0.10, 0.8));
+                let n_tot = (0.26 * f64::from(fs)) as usize;
+                let mut port = [BridgePortOutput::default(); 128];
+                let mut sig = Vec::with_capacity(n_tot + 128);
+                while sig.len() < n_tot {
+                    bank.render_port(&mut port);
+                    sig.extend(port.iter().map(|p| f64::from(p.saddle_force_n)));
+                }
+                let i0 = (0.20 * f64::from(fs)) as usize;
+                let i1 = (0.25 * f64::from(fs)) as usize;
+                let seg = &sig[i0..i1];
+                (seg.iter().map(|x| x * x).sum::<f64>() / seg.len() as f64).sqrt().max(1e-18)
+            };
+            let r0 = run(0.0, false);
+            let r1 = run(0.5, toggle_off);
+            20.0 * (r0 / r1).log10()
+        };
+
+        let cleared_diff = measure_att(48_000.0, true).abs();
+        assert!(cleared_diff < 0.01, "clearing palm mute left {cleared_diff:.4} dB residual");
+
+        let att48 = measure_att(48_000.0, false);
+        for &fs in &[44_100.0f32, 96_000.0, 192_000.0] {
+            let att = measure_att(fs, false);
+            assert!(
+                (att - att48).abs() < 1.5,
+                "palm 0.5 attenuation drifted at {fs} Hz: {att:.2} vs 48 kHz {att48:.2} dB"
+            );
         }
     }
 }
