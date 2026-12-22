@@ -18,12 +18,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: x86_64-pc-windows-gnu, aarch64-apple-darwin
       - name: System libraries
         run: sudo apt-get update && sudo apt-get install -y $SYSTEM_LIBS
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Check portable acoustic libraries and reject Unix-only imports on Windows
+        run: scripts/check-acoustic-portability.sh
 
   validate-plugin:
     permissions:
