@@ -14,7 +14,7 @@
 use crate::bank::{MAX_SAMPLE_RATE_HZ, MIN_SAMPLE_RATE_HZ};
 use crate::radiation::{
     DualTapSchedule, TRANSDUCER_SILENCE_THRESHOLD, TapDelayChannel, decode_ms_fixed_mid,
-    distance_gain, flight_time_samples, max_distance_delay_len,
+    distance_gain, flight_time_samples, flush_denormal_f32, max_distance_delay_len,
 };
 use std::f32::consts::FRAC_PI_2;
 use std::f64::consts::PI;
@@ -109,9 +109,9 @@ impl Biquad {
 
     #[inline]
     fn process(&mut self, x: f32) -> f32 {
-        let y = self.b0 * x + self.z1;
-        self.z1 = self.b1 * x - self.a1 * y + self.z2;
-        self.z2 = self.b2 * x - self.a2 * y;
+        let y = flush_denormal_f32(self.b0 * x + self.z1);
+        self.z1 = flush_denormal_f32(self.b1 * x - self.a1 * y + self.z2);
+        self.z2 = flush_denormal_f32(self.b2 * x - self.a2 * y);
         y
     }
 
@@ -186,8 +186,8 @@ impl KnockNoiseBurst {
             1.0
         };
         let shaped = self.lp.process(self.hp.process(white));
-        let out = shaped * self.amp * att * self.env;
-        self.env *= self.decay;
+        let out = flush_denormal_f32(shaped * self.amp * att * self.env);
+        self.env = flush_denormal_f32(self.env * self.decay);
         out
     }
 
@@ -388,11 +388,11 @@ impl Transducers for AcousticTransducers {
             let mix = self.piezo_mix_cur;
             let (w_piezo, w_mic) = (mix * FRAC_PI_2).sin_cos();
             let g = self.gain_cur;
-            let main_l = (w_mic * mic_l + w_piezo * piezo_aligned) * g;
-            let main_r = (w_mic * mic_r + w_piezo * piezo_aligned) * g;
+            let main_l = flush_denormal_f32((w_mic * mic_l + w_piezo * piezo_aligned) * g);
+            let main_r = flush_denormal_f32((w_mic * mic_r + w_piezo * piezo_aligned) * g);
 
             match &mut out.main {
-                Main::Mono(m) => m[i] = 0.5 * (main_l + main_r),
+                Main::Mono(m) => m[i] = flush_denormal_f32(0.5 * (main_l + main_r)),
                 Main::Stereo(l, r) => {
                     l[i] = main_l;
                     r[i] = main_r;
@@ -406,12 +406,14 @@ impl Transducers for AcousticTransducers {
                 p[i] = piezo_immediate;
             }
 
-            self.out_peak = (self.out_peak * self.peak_decay)
-                .max(main_l.abs())
-                .max(main_r.abs())
-                .max(mic_l.abs())
-                .max(mic_r.abs())
-                .max(piezo_immediate.abs());
+            self.out_peak = flush_denormal_f32(
+                (self.out_peak * self.peak_decay)
+                    .max(main_l.abs())
+                    .max(main_r.abs())
+                    .max(mic_l.abs())
+                    .max(mic_r.abs())
+                    .max(piezo_immediate.abs()),
+            );
         }
     }
 
@@ -1683,6 +1685,102 @@ mod tests {
                     assert_eq!(snap.bridge_resets, 0);
                     assert_eq!(snap.member_resets, 0);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn decaying_tails_emit_zero_subnormals_across_all_buses_and_settle_cleanly() {
+        use crate::AcousticBank;
+        use wingfret_acoustic_def::{
+            AcousticExcitation, AcousticExcitationKind, AcousticVoiceBank,
+        };
+        let fs = 48_000.0f32;
+        let def = test_def(false);
+        let damp_at = 12_000usize;
+        let total = 144_000usize;
+
+        for &mix in &[0.0f32, 0.5, 1.0] {
+            let ctl = MicControls {
+                mic_distance_m: 0.35,
+                mic_angle_deg: 20.0,
+                width: 0.4,
+                piezo_mix: mix,
+                gain_db: -6.0,
+            };
+
+            let render = |block: usize| {
+                let mut bank = AcousticBank::prepare(&def, fs, block).unwrap();
+                let mut tr = AcousticTransducers::prepare(&def, fs, block).unwrap();
+                bank.excite(
+                    0,
+                    &AcousticExcitation {
+                        position_m: 0.12,
+                        strength: 0.8,
+                        kind: AcousticExcitationKind::Pick { stiffness: 0.45 },
+                        contact_ms: 1.0,
+                        upstroke: false,
+                    },
+                );
+                let knock = BodyKnock { seed: 67, strength: 0.5, brightness: 0.5 };
+                bank.body_knock(&knock);
+                tr.knock_noise(&knock);
+
+                let mut port = vec![BridgePortOutput::default(); block];
+                let (mut l, mut r) = (vec![0.0f32; total], vec![0.0f32; total]);
+                let (mut ml, mut mr) = (vec![0.0f32; total], vec![0.0f32; total]);
+                let mut p = vec![0.0f32; total];
+                let mut t = 0usize;
+                let mut damped = false;
+                while t < total {
+                    if !damped && t == damp_at {
+                        bank.set_damping(0, 1.0);
+                        damped = true;
+                    }
+                    let end =
+                        if t < damp_at { (t + block).min(damp_at) } else { (t + block).min(total) };
+                    let n = end - t;
+                    bank.render_port(&mut port[..n]);
+                    tr.process(
+                        &port[..n],
+                        &ctl,
+                        OutputBuses {
+                            main: Main::Stereo(&mut l[t..end], &mut r[t..end]),
+                            mic: Some((&mut ml[t..end], &mut mr[t..end])),
+                            piezo: Some(&mut p[t..end]),
+                        },
+                    );
+                    t = end;
+                }
+                (l, r, ml, mr, p, bank.is_silent(), tr.is_silent(), tr.out_peak)
+            };
+
+            let (l128, r128, ml128, mr128, p128, bs128, ts128, pk128) = render(128);
+            let (l31, r31, ml31, mr31, p31, bs31, ts31, pk31) = render(31);
+            assert!(
+                bs128 && ts128,
+                "mix={mix}: bank ({bs128}) and transducers ({ts128}) must settle"
+            );
+            assert_eq!(
+                (bs128, ts128, pk128),
+                (bs31, ts31, pk31),
+                "mix={mix}: silence state mismatch"
+            );
+            assert_eq!(l128, l31, "mix={mix}: main L differed between block 128 and 31");
+            assert_eq!(r128, r31, "mix={mix}: main R differed between block 128 and 31");
+            assert_eq!(ml128, ml31, "mix={mix}: mic L differed between block 128 and 31");
+            assert_eq!(mr128, mr31, "mix={mix}: mic R differed between block 128 and 31");
+            assert_eq!(p128, p31, "mix={mix}: piezo differed between block 128 and 31");
+            assert!(!pk128.is_subnormal(), "mix={mix}: subnormal out_peak {pk128:e}");
+            for (bus, buf) in [
+                ("main L", &l128),
+                ("main R", &r128),
+                ("mic L", &ml128),
+                ("mic R", &mr128),
+                ("piezo", &p128),
+            ] {
+                let sub = buf.iter().filter(|x| x.is_subnormal()).count();
+                assert_eq!(sub, 0, "mix={mix} {bus}: found {sub} subnormal f32 samples");
             }
         }
     }

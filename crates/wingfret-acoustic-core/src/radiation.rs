@@ -22,6 +22,14 @@ pub const DELAY_CROSSFADE_MS: f32 = 20.0;
 pub const TRANSDUCER_SILENCE_THRESHOLD: f32 = 1.0e-6;
 /// Peak tracker decay time constant (ms) used for sample-rate-invariant silence detection.
 const PEAK_DECAY_MS: f32 = 10.0;
+/// Per-sample denormal flush floor (`-480 dBFS`, well above `f32::MIN_POSITIVE ≈ 1.18e-38`) so
+/// decaying delay tails and peak trackers never emit or accumulate `f32` subnormals.
+pub(crate) const DENORMAL_FLOOR_F32: f32 = 1.0e-24;
+
+#[inline]
+pub(crate) fn flush_denormal_f32(x: f32) -> f32 {
+    if x.abs() < DENORMAL_FLOOR_F32 { 0.0 } else { x }
+}
 
 /// Compute acoustic flight-time delay in samples for `distance_m` at `fs_hz`.
 #[inline]
@@ -185,17 +193,17 @@ impl TapDelayChannel {
     /// `x`, `get(1)` and `get(2)`.
     #[inline]
     pub fn process(&mut self, x: f32, delay_a: f32, delay_b: f32, blend: f32) -> f32 {
-        let x = if x.is_finite() { x } else { 0.0 };
+        let x = if x.is_finite() { flush_denormal_f32(x) } else { 0.0 };
         let y_a = self.read_with_current(x, delay_a);
-        let y = if blend > 0.0 {
+        let y = flush_denormal_f32(if blend > 0.0 {
             let y_b = self.read_with_current(x, delay_b);
             y_a * (1.0 - blend) + y_b * blend
         } else {
             y_a
-        };
+        });
         self.line.push(x);
         let level = x.abs().max(y.abs());
-        self.peak_track = (self.peak_track * self.peak_decay).max(level);
+        self.peak_track = flush_denormal_f32((self.peak_track * self.peak_decay).max(level));
         if level >= TRANSDUCER_SILENCE_THRESHOLD {
             self.tail_left = self.max_delay_samples;
         } else {
