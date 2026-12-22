@@ -490,6 +490,8 @@ mod tests {
         AcousticDef {
             tight_timing,
             velocity_exponent: 1.0,
+            velocity_hardness: 0.0,
+            velocity_contact_octaves: 0.0,
             piezo_trim_db: 0.0,
             hf_radiation_gain: 0.3,
             hf_radiation_corner_hz: 2000.0,
@@ -1108,6 +1110,8 @@ mod tests {
         };
         let steel6 = AcousticDef {
             velocity_exponent: 1.0,
+            velocity_hardness: 0.0,
+            velocity_contact_octaves: 0.0,
             piezo_trim_db: 0.0,
             tight_timing: false,
             hf_radiation_gain: 0.25,
@@ -1148,6 +1152,8 @@ mod tests {
         };
         let steel12 = AcousticDef {
             velocity_exponent: 1.0,
+            velocity_hardness: 0.0,
+            velocity_contact_octaves: 0.0,
             piezo_trim_db: 0.0,
             tight_timing: false,
             hf_radiation_gain: 0.25,

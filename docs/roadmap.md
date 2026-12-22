@@ -329,7 +329,9 @@ it once at the strike: strength is velocity to that power, full velocity stays f
 The three guitars start at 1.44, 1.38 and 1.62, each its reference's rise in loudness from pp
 to ff over the linear rise. The four ukulele configurations use 1.0, a linear response, until
 velocity is mapped to brightness.
-Next, fit the exponent alongside pick brightness using training notes. Check dynamics
+Definitions also validate independent slopes for pick hardness and contact duration.
+All models start with zero slopes. Next, wire both to raw velocity in the engine and
+fit them alongside the exponent using training notes. Check dynamics
 independently on held-out notes after freezing the model.
 
 The performance engine sends the palm mute control to every string, ramps included, and lays

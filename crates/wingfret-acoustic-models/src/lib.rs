@@ -186,6 +186,8 @@ fn definition(
         hf_radiation_gain: 0.0,
         hf_radiation_corner_hz: 2000.0,
         velocity_exponent,
+        velocity_hardness: 0.0,
+        velocity_contact_octaves: 0.0,
         courses,
         members,
         modes: Vec::new(),

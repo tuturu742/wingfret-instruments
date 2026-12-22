@@ -5,6 +5,8 @@ pub enum DefinitionError {
     Capacity,
     Reference,
     VelocityExponent,
+    VelocityHardness,
+    VelocityContactOctaves,
     PiezoTrim,
     Radiation,
     Course(usize),
@@ -34,6 +36,12 @@ impl AcousticDef {
         }
         if !(0.5..=3.0).contains(&self.velocity_exponent) {
             return Err(Error::VelocityExponent);
+        }
+        if !(0.0..=1.0).contains(&self.velocity_hardness) {
+            return Err(Error::VelocityHardness);
+        }
+        if !(0.0..=5.5).contains(&self.velocity_contact_octaves) {
+            return Err(Error::VelocityContactOctaves);
         }
         if !self.piezo_trim_db.is_finite() {
             return Err(Error::PiezoTrim);
@@ -114,6 +122,8 @@ mod tests {
     fn pair() -> AcousticDef {
         AcousticDef {
             velocity_exponent: 1.0,
+            velocity_hardness: 0.0,
+            velocity_contact_octaves: 0.0,
             piezo_trim_db: 0.0,
             tight_timing: false,
             hf_radiation_gain: 0.0,
@@ -266,6 +276,25 @@ mod tests {
         for exponent in [f32::NEG_INFINITY, 0.0, 0.499, 3.001, f32::INFINITY, f32::NAN] {
             def.velocity_exponent = exponent;
             assert_eq!(def.validate(440.0), Err(DefinitionError::VelocityExponent));
+        }
+    }
+
+    #[test]
+    fn velocity_brightness_bounds_are_inclusive_and_finite() {
+        let mut def = pair();
+        for (hardness, octaves) in [(0.0, 0.0), (0.25, 4.0), (1.0, 5.5)] {
+            def.velocity_hardness = hardness;
+            def.velocity_contact_octaves = octaves;
+            assert_eq!(def.validate(440.0), Ok(()));
+        }
+        for bad in [f32::NEG_INFINITY, -0.001, 1.001, f32::INFINITY, f32::NAN] {
+            def.velocity_hardness = bad;
+            assert_eq!(def.validate(440.0), Err(DefinitionError::VelocityHardness));
+        }
+        def.velocity_hardness = 0.0;
+        for bad in [f32::NEG_INFINITY, -0.001, 5.501, f32::INFINITY, f32::NAN] {
+            def.velocity_contact_octaves = bad;
+            assert_eq!(def.validate(440.0), Err(DefinitionError::VelocityContactOctaves));
         }
     }
 

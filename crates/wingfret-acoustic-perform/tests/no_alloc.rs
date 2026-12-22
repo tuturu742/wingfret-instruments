@@ -61,6 +61,8 @@ fn solver_does_not_allocate() {
     };
     let def = wingfret_acoustic_def::AcousticDef {
         velocity_exponent: 1.0,
+        velocity_hardness: 0.0,
+        velocity_contact_octaves: 0.0,
         piezo_trim_db: 0.0,
         tight_timing: false,
         hf_radiation_gain: 0.0,
@@ -111,6 +113,8 @@ fn ledger_and_pairs_do_not_allocate() {
     };
     let def = wingfret_acoustic_def::AcousticDef {
         velocity_exponent: 1.0,
+        velocity_hardness: 0.0,
+        velocity_contact_octaves: 0.0,
         piezo_trim_db: 0.0,
         tight_timing: false,
         hf_radiation_gain: 0.0,
@@ -202,6 +206,8 @@ fn engine_render_neither_allocates_nor_frees() {
     let def = AcousticDef {
         // Not neutral, so the power path is inside the allocation check.
         velocity_exponent: 1.62,
+        velocity_hardness: 0.0,
+        velocity_contact_octaves: 0.0,
         piezo_trim_db: 0.0,
         tight_timing: false,
         hf_radiation_gain: 0.0,
