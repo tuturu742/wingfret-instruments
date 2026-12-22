@@ -489,6 +489,7 @@ mod tests {
         ];
         AcousticDef {
             tight_timing,
+            velocity_exponent: 1.0,
             piezo_trim_db: 0.0,
             hf_radiation_gain: 0.3,
             hf_radiation_corner_hz: 2000.0,
@@ -1106,6 +1107,7 @@ mod tests {
             .to_vec()
         };
         let steel6 = AcousticDef {
+            velocity_exponent: 1.0,
             piezo_trim_db: 0.0,
             tight_timing: false,
             hf_radiation_gain: 0.25,
@@ -1145,6 +1147,7 @@ mod tests {
             modes: dreadnought_modes(),
         };
         let steel12 = AcousticDef {
+            velocity_exponent: 1.0,
             piezo_trim_db: 0.0,
             tight_timing: false,
             hf_radiation_gain: 0.25,

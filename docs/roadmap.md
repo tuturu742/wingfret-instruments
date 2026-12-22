@@ -290,6 +290,10 @@ could report success while leaving the default instrument selected.
 The `wingfret-acoustic-def` crate defines the headless rendering interfaces, event
 timing, controls and validation for the separate acoustic instruments. Course
 stops must fall within absolute frets 0–36. The plugin and sound model are pending.
+Definitions now validate a per-model velocity exponent. Fixtures use 1.0.
+Next, apply the exponent at strike time in the performance engine and fit it
+alongside pick brightness using training notes. Check dynamics independently
+on held-out notes after freezing the model.
 In local six-mode body trials, isolated open G3 exceeded the ±1 cent target on
 both steel models. Test phase correction or reduced coupling near resonance
 and repeat the pitch measurements after fitting string losses.

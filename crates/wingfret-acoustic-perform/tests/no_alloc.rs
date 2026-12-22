@@ -60,6 +60,7 @@ fn solver_does_not_allocate() {
         pluck_offset_m: 0.0,
     };
     let def = wingfret_acoustic_def::AcousticDef {
+        velocity_exponent: 1.0,
         piezo_trim_db: 0.0,
         tight_timing: false,
         hf_radiation_gain: 0.0,
@@ -109,6 +110,7 @@ fn ledger_and_pairs_do_not_allocate() {
         pluck_offset_m: 0.0,
     };
     let def = wingfret_acoustic_def::AcousticDef {
+        velocity_exponent: 1.0,
         piezo_trim_db: 0.0,
         tight_timing: false,
         hf_radiation_gain: 0.0,
@@ -198,6 +200,7 @@ fn engine_render_neither_allocates_nor_frees() {
         });
     }
     let def = AcousticDef {
+        velocity_exponent: 1.0,
         piezo_trim_db: 0.0,
         tight_timing: false,
         hf_radiation_gain: 0.0,
