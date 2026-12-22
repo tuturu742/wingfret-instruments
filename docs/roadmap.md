@@ -365,6 +365,8 @@ The acoustic adapter library `wingfret-acoustic-plugin` pins stereo Main with st
 then stereo alone and mono alone. Framework layout descriptors round-trip through
 initialization lookup with explicit bus names and channel counts. The adapter binds
 host channels without copying. A steel six-string render exercises all three layouts.
+The framework buffer adapter preserves the Piezo slot when Mic is disconnected.
+Unexpected ports are silenced while timed events still reach the engine.
 Bufferless event flushes are supported. On
 malformed output layouts the adapter clears only the active frames and advances
 the full block through a preallocated discard buffer, preserving timed releases

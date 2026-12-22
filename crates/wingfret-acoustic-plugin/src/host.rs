@@ -1,9 +1,14 @@
 //! Host layouts for the acoustic bundle. The default must keep Mic before Piezo
 //! even when the host activates just one of the two stems.
 
-use super::{LAYOUTS, Layout};
+use super::{BlockStatus, LAYOUTS, Layout, silence};
+use nice_plug::prelude::Buffer;
 use nice_plug::prelude::{AudioIOLayout, PortNames};
 use std::num::NonZeroU32;
+use wingfret_acoustic_def::{
+    AcousticEvent, AcousticVoiceBank, ControlChange, Timed, Transducers, Transport,
+};
+use wingfret_acoustic_perform::engine::{Engine, RenderError};
 
 const STEMS: &[(&str, usize)] = Layout::StereoWithStems.outputs();
 const CHANNELS: &[NonZeroU32] =
@@ -40,6 +45,47 @@ impl Layout {
     /// routing instead of guessing the layout from the main channel count.
     pub fn from_host(selected: &AudioIOLayout) -> Option<Self> {
         AUDIO_IO_LAYOUTS.iter().position(|layout| layout == selected).map(|i| LAYOUTS[i])
+    }
+}
+
+// An inactive auxiliary port may retain its channel slots with empty slices.
+// A partially connected port is malformed and must reach the usual layout check.
+fn connected<'a, 'b>(port: &'a mut Buffer<'b>) -> &'a mut [&'b mut [f32]] {
+    let channels = port.as_slice();
+    if channels.iter().all(|c| c.is_empty()) { &mut [] } else { channels }
+}
+
+impl Layout {
+    /// Borrow the framework's main buffer and `AuxiliaryBuffers::outputs` in port order.
+    /// Main owns the callback length even if all its channels are disconnected.
+    pub fn process_host<B: AcousticVoiceBank, T: Transducers>(
+        self,
+        engine: &mut Engine<B, T>,
+        transport: Transport,
+        changes: &[Timed<ControlChange>],
+        events: &[Timed<AcousticEvent>],
+        main: &mut Buffer<'_>,
+        outputs: &mut [Buffer<'_>],
+    ) -> Result<BlockStatus, RenderError> {
+        let frames = main.samples();
+        let (mic, piezo) = match outputs {
+            [] => (&mut [][..], &mut [][..]),
+            [mic] if self == Self::StereoWithStems => (connected(mic), &mut [][..]),
+            [mic, piezo] if self == Self::StereoWithStems => (connected(mic), connected(piezo)),
+            _ => {
+                for port in outputs {
+                    silence(port.as_slice(), frames);
+                }
+                silence(main.as_slice(), frames);
+                engine.render_discard(transport, changes, events, frames)?;
+                return Ok(if frames == 0 {
+                    BlockStatus::Flushed
+                } else {
+                    BlockStatus::InvalidLayout
+                });
+            }
+        };
+        self.process(engine, frames, transport, changes, events, main.as_slice(), mic, piezo)
     }
 }
 

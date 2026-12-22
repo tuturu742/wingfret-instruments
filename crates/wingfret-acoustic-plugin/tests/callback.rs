@@ -205,3 +205,98 @@ fn no_writes_outside_the_host_block_even_with_invalid_channels() {
         }
     }
 }
+
+use nice_plug::prelude::Buffer;
+
+#[allow(unsafe_code)]
+fn buffer<const N: usize>(channels: [&mut [f32]; N]) -> Buffer<'_> {
+    let mut buffer = Buffer::default();
+    let frames = channels.first().map_or(0, |c| c.len());
+    assert!(channels.iter().all(|c| c.len() == frames));
+    // SAFETY: all channels are distinct live mutable slices of the same length.
+    // The returned buffer borrows them for its entire lifetime.
+    unsafe { buffer.set_slices(frames, |s| s.extend(channels)) };
+    buffer
+}
+
+#[test]
+fn disconnected_host_mic_keeps_piezo_in_its_slot() {
+    for mic in [Buffer::default(), buffer([&mut [], &mut []])] {
+        let mut engine = held();
+        let mut direct = held();
+        let mut l = [f32::NAN; 97];
+        let mut r = l;
+        let mut p = l;
+        let mut expected = [[0.; 97]; 3];
+        let [el, er, ep] = &mut expected;
+        let layout = Layout::StereoWithStems;
+        let events = [release(17)];
+        let status = layout
+            .process_host(
+                &mut engine,
+                Transport::default(),
+                &[],
+                &events,
+                &mut buffer([&mut l, &mut r]),
+                &mut [mic, buffer([&mut p])],
+            )
+            .unwrap();
+        assert_eq!(status, BlockStatus::Rendered);
+        layout
+            .process(
+                &mut direct,
+                97,
+                Transport::default(),
+                &[],
+                &events,
+                &mut [el, er],
+                &mut [],
+                &mut [ep],
+            )
+            .unwrap();
+        assert!(p.iter().any(|v| v.abs() > 1e-6));
+        assert_eq!([l, r, p], expected);
+        assert!(tail(&mut engine) == tail(&mut direct));
+    }
+}
+
+#[test]
+fn host_does_not_move_a_mono_stem_or_ignore_extra_ports() {
+    for count in [1, 3] {
+        let mut engine = held();
+        let mut direct = held();
+        let mut l = [f32::NAN; 97];
+        let mut r = l;
+        let mut mono = l;
+        let mut extra = l;
+        let events = [release(17)];
+        let status = Layout::StereoWithStems
+            .process_host(
+                &mut engine,
+                Transport::default(),
+                &[],
+                &events,
+                &mut buffer([&mut l, &mut r]),
+                &mut [buffer([&mut mono]), Buffer::default(), buffer([&mut extra])][..count],
+            )
+            .unwrap();
+        assert_eq!(status, BlockStatus::InvalidLayout);
+        assert_eq!([l, r, mono], [[0.; 97]; 3]);
+        if count == 3 {
+            assert_eq!(extra, [0.; 97]);
+        }
+        Layout::Mono
+            .process(
+                &mut direct,
+                97,
+                Transport::default(),
+                &[],
+                &events,
+                &mut [&mut l],
+                &mut [],
+                &mut [],
+            )
+            .unwrap();
+        assert!(tail(&mut engine) == tail(&mut direct));
+    }
+}

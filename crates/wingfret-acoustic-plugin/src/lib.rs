@@ -92,16 +92,17 @@ impl Layout {
             return Ok(BlockStatus::Rendered);
         }
         // A zero-frame substitute here would lose every event after offset zero.
-        fn silence(bus: &mut [&mut [f32]], frames: usize) {
-            for channel in bus {
-                let active = frames.min(channel.len());
-                channel[..active].fill(0.);
-            }
-        }
         silence(main, frames);
         silence(mic, frames);
         silence(piezo, frames);
         engine.render_discard(transport, changes, events, frames)?;
         Ok(BlockStatus::InvalidLayout)
+    }
+}
+
+fn silence(bus: &mut [&mut [f32]], frames: usize) {
+    for channel in bus {
+        let active = frames.min(channel.len());
+        channel[..active].fill(0.);
     }
 }
