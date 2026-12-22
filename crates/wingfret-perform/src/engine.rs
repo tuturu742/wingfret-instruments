@@ -64,7 +64,7 @@ const GLIDE_SETTLE_S: f32 = 0.45;
 const GLIDE_END_CENTS: f32 = 0.2;
 const GLIDE_STEP_CENTS: f32 = 0.25;
 const GLIDE_STEP_MS: f32 = 3.0;
-/// A picked note's first tenth of a second is brighter than what rings on: on Ample's DI takes
+/// A picked note's first tenth of a second is brighter than what rings on: on reference DI takes
 /// the band from 3 to 6 kHz starts 4 to 9 dB above Wingfret's and falls to it within 0.2 s
 /// (the string sheds the pick's snap fast). A shelf above this corner, opened by each picked
 /// note (more for hard notes and hard picks), closing with this time constant.

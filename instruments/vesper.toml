@@ -1,7 +1,7 @@
 # Vesper: 5-string bass, swept bat-wing body, headless.
 # 35" scale, 45-130 roundwounds, B0 E1 A1 D2 G2. Bridge humbucker, neck single coil.
-# Decay matched to a picked metal 5-string (Ample Metal R): its middle partials (150 Hz to 1.2 kHz)
-# die about a quarter sooner than a fingered P-bass's, so the loss corner sits at 600 Hz.
+# Decay matched to a picked five-string bass. Its middle partials (150 Hz to 1.2 kHz)
+# die about a quarter sooner than those of a fingered split-coil bass, so the loss corner sits at 600 Hz.
 schema_version = 1
 name = "Vesper"
 kind = "bass"

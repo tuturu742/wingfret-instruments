@@ -1,6 +1,6 @@
 # Wren: 6-string guitar, small-bird wing body.
 # 25.5" scale, 10-46 strings, standard tuning. Bridge humbucker (slightly angled), neck single coil.
-# Low partials decay like Ample Guitar VC's (between its bridge and neck takes, 0 to 600 Hz).
+# Low partials decay like the reference (between its bridge and neck takes, 0 to 600 Hz).
 schema_version = 1
 name = "Wren"
 kind = "guitar"

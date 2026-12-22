@@ -7,7 +7,14 @@ pub fn cents(f: f64, reference: f64) -> f64 {
     1200.0 * (f / reference).log2()
 }
 
-/// A magnitude spectrum (Blackman-Harris window, zero-padded).
+/// Window applied before zero padding. Both options normalize by the window sum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Window {
+    BlackmanHarris,
+    Hann,
+}
+
+/// A zero-padded magnitude spectrum for offline measurements.
 pub struct Spectrum {
     pub fs: f64,
     pub bin_hz: f64,
@@ -16,10 +23,22 @@ pub struct Spectrum {
 }
 
 impl Spectrum {
-    /// Spectrum of `x[start..start+len]` zero-padded to at least `pad` times its length.
+    /// Blackman-Harris spectrum of `x[start..start+len]` zero-padded to at least `pad` times its length.
     pub fn new(x: &[f32], fs: f64, start: usize, len: usize, pad: usize) -> Self {
+        Self::with_window(x, fs, start, len, pad, Window::BlackmanHarris)
+    }
+
+    /// Like [Self::new] with an explicit window. A symmetric Hann needs at least three samples.
+    pub fn with_window(
+        x: &[f32],
+        fs: f64,
+        start: usize,
+        len: usize,
+        pad: usize,
+        window: Window,
+    ) -> Self {
         let len = len.min(x.len().saturating_sub(start));
-        if len < 2 {
+        if len < 2 || (window == Window::Hann && len == 2) {
             return Self { fs, bin_hz: fs.max(1.0), mag: Vec::new() };
         }
         let n = (len * pad.max(1)).next_power_of_two();
@@ -28,7 +47,12 @@ impl Spectrum {
         let mut wsum = 0.0;
         for i in 0..len {
             let p = 2.0 * std::f64::consts::PI * i as f64 / (len - 1) as f64;
-            let w = a0 - a1 * p.cos() + a2 * (2.0 * p).cos() - a3 * (3.0 * p).cos();
+            let w = match window {
+                Window::BlackmanHarris => {
+                    a0 - a1 * p.cos() + a2 * (2.0 * p).cos() - a3 * (3.0 * p).cos()
+                }
+                Window::Hann => 0.5 - 0.5 * p.cos(),
+            };
             wsum += w;
             buf[i].re = x[start + i] as f64 * w;
         }
@@ -38,34 +62,37 @@ impl Spectrum {
         Self { fs, bin_hz: fs / n as f64, mag }
     }
 
-    /// Strongest peak between `lo_hz` and `hi_hz`: (frequency, amplitude), with Gaussian
-    /// (log-parabolic) interpolation.
+    /// Strongest local peak (frequency, amplitude) whose log-parabolic
+    /// frequency estimate falls in the inclusive band. Returns `None` if
+    /// no peak qualifies. The bounds apply to the estimate without padding.
     pub fn peak(&self, lo_hz: f64, hi_hz: f64) -> Option<(f64, f64)> {
         if self.mag.len() < 3 || self.bin_hz <= 0.0 {
             return None;
         }
+        // Include adjacent bins for sub-bin estimates, but never accept a
+        // rising or falling flank at a search boundary as a peak.
         let lo = ((lo_hz / self.bin_hz).floor() as usize).max(1);
         let hi = ((hi_hz / self.bin_hz).ceil() as usize).min(self.mag.len() - 2);
-        if lo >= hi {
-            return None;
-        }
-        let (mut k, mut m) = (lo, 0.0);
-        for i in lo..=hi {
-            if self.mag[i] > m {
-                m = self.mag[i];
-                k = i;
+        let mut best = None;
+        for k in lo..=hi {
+            let m = self.mag[k];
+            if m <= 0.0 || m <= self.mag[k - 1] || m < self.mag[k + 1] {
+                continue;
+            }
+            let l = |i: usize| self.mag[i].max(1e-30).ln();
+            let (a, b, c) = (l(k - 1), l(k), l(k + 1));
+            let denom = a - 2.0 * b + c;
+            let delta = if denom.abs() > 1e-12 { 0.5 * (a - c) / denom } else { 0.0 };
+            let delta = delta.clamp(-0.5, 0.5);
+            let hz = (k as f64 + delta) * self.bin_hz;
+            if (lo_hz..=hi_hz).contains(&hz) {
+                let amp = (b - 0.25 * (a - c) * delta).exp();
+                if best.is_none_or(|(_, strongest)| amp > strongest) {
+                    best = Some((hz, amp));
+                }
             }
         }
-        if m <= 0.0 {
-            return None;
-        }
-        let l = |i: usize| self.mag[i].max(1e-30).ln();
-        let (a, b, c) = (l(k - 1), l(k), l(k + 1));
-        let denom = a - 2.0 * b + c;
-        let delta = if denom.abs() > 1e-12 { 0.5 * (a - c) / denom } else { 0.0 };
-        let delta = delta.clamp(-0.5, 0.5);
-        let amp = (b - 0.25 * (a - c) * delta).exp();
-        Some(((k as f64 + delta) * self.bin_hz, amp))
+        best
     }
 
     /// Amplitude at a given frequency (nearest bin).

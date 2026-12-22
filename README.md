@@ -29,8 +29,7 @@ Two plugins from one library, sharing one engine and the same parameters:
 
 The "Instrument" parameter switches instrument within a plugin without losing settings.
 
-Main use: a clean instrument-level DI signal for an amp or capture plugin (Neural Amp Modeler,
-TONE3000 captures).
+Use the clean instrument-level DI output to drive an external amp or capture plugin.
 
 > Status: preview, working towards 0.1.0. The milestones of [docs/implementation-plan.md](docs/implementation-plan.md) are built; the sound and playing are being tuned against real instruments. See [CHANGELOG.md](CHANGELOG.md) for what changed and [docs/roadmap.md](docs/roadmap.md) for what is still open.
 

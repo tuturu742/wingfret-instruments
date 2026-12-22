@@ -1,0 +1,113 @@
+//! The definitions in the real bank and transducers. With no body, every model is on a rigid
+//! bridge: the strings sound on the piezo bus and nothing reaches the microphone bus.
+
+mod common;
+
+use common::models;
+use wingfret_acoustic_core::{AcousticBank, AcousticTransducers};
+use wingfret_acoustic_def::{
+    AcousticDef, AcousticExcitation, AcousticExcitationKind, AcousticVoiceBank, BridgePortOutput,
+    Main, MicControls, OutputBuses, Transducers,
+};
+
+const BLOCK: usize = 128;
+
+#[test]
+fn every_model_prepares_in_the_bank_and_the_transducers_at_every_rate() {
+    for (name, model) in models() {
+        for rate_hz in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let bank = AcousticBank::prepare(&model, rate_hz, BLOCK)
+                .unwrap_or_else(|e| panic!("{name} bank at {rate_hz} Hz: {e:?}"));
+            assert_eq!(bank.member_count(), model.members.len(), "{name}");
+            AcousticTransducers::prepare(&model, rate_hz, BLOCK)
+                .unwrap_or_else(|e| panic!("{name} transducers at {rate_hz} Hz: {e:?}"));
+        }
+    }
+}
+
+/// Peak of the microphone stem, of the piezo stem and of the saddle force over one second
+/// after one pick stroke on `member` at unity gain. Fails on any sample that is not finite.
+struct Pluck {
+    mic: f32,
+    piezo: f32,
+    saddle_force_n: f32,
+    /// The bank's level of the member when the second is over.
+    level_after: f32,
+}
+
+fn pluck(def: &AcousticDef, rate_hz: f32, member: u8) -> Pluck {
+    let mut bank = AcousticBank::prepare(def, rate_hz, BLOCK).expect("the bank prepares");
+    let mut transducers =
+        AcousticTransducers::prepare(def, rate_hz, BLOCK).expect("the transducers prepare");
+    bank.excite(
+        member,
+        &AcousticExcitation {
+            position_m: 0.12,
+            strength: 1.0,
+            kind: AcousticExcitationKind::Pick { stiffness: 0.45 },
+            contact_ms: 1.0,
+            upstroke: false,
+        },
+    );
+    let controls = MicControls {
+        mic_distance_m: 0.35,
+        mic_angle_deg: 20.0,
+        width: 0.4,
+        piezo_mix: 1.0,
+        gain_db: 0.0,
+    };
+    let mut pluck = Pluck { mic: 0.0, piezo: 0.0, saddle_force_n: 0.0, level_after: 0.0 };
+    let (mut l, mut r, mut mic_l, mut mic_r, mut piezo, mut port) = (
+        [0.0f32; BLOCK],
+        [0.0f32; BLOCK],
+        [0.0f32; BLOCK],
+        [0.0f32; BLOCK],
+        [0.0f32; BLOCK],
+        [BridgePortOutput::default(); BLOCK],
+    );
+    for _ in 0..rate_hz as usize / BLOCK {
+        port.fill(BridgePortOutput::default());
+        bank.render_port(&mut port);
+        transducers.process(
+            &port,
+            &controls,
+            OutputBuses {
+                main: Main::Stereo(&mut l, &mut r),
+                mic: Some((&mut mic_l, &mut mic_r)),
+                piezo: Some(&mut piezo),
+            },
+        );
+        for i in 0..BLOCK {
+            for x in [l[i], r[i], mic_l[i], mic_r[i], piezo[i], port[i].saddle_force_n] {
+                assert!(x.is_finite(), "a sample is not finite: {x}");
+            }
+            pluck.mic = pluck.mic.max(mic_l[i].abs()).max(mic_r[i].abs());
+            pluck.piezo = pluck.piezo.max(piezo[i].abs());
+            pluck.saddle_force_n = pluck.saddle_force_n.max(port[i].saddle_force_n.abs());
+        }
+    }
+    pluck.level_after = bank.member_level(member);
+    pluck
+}
+
+fn dbfs(linear: f32) -> f32 {
+    20.0 * linear.max(1e-12).log10()
+}
+
+#[test]
+fn every_member_sounds_on_the_piezo_and_nothing_reaches_the_microphone() {
+    for (name, model) in models() {
+        for member in 0..model.members.len() as u8 {
+            let p = pluck(&model, 48_000.0, member);
+            // Audible, and below full scale at unity gain for one string.
+            assert!(
+                (-40.0..0.0).contains(&dbfs(p.piezo)) && p.saddle_force_n > 0.0,
+                "{name} member {member}: piezo peak {} dBFS, saddle force {} N",
+                dbfs(p.piezo),
+                p.saddle_force_n
+            );
+            assert_eq!(p.mic, 0.0, "{name} member {member}: the microphone bus is not silent");
+            assert!(p.level_after > 0.0, "{name} member {member} is not ringing after one second");
+        }
+    }
+}

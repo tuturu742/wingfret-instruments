@@ -2,7 +2,7 @@
 
 Name: **Wingfret Guitars** (short: Wingfret). Target: Linux first. Rust, using a maintained fork of nih-plug (nice-plug or equivalent; see 9.1). Exports CLAP and VST3. Licence: GPLv3.
 
-Primary use: a clean, instrument-level DI source feeding an external amp/capture plugin (TONE3000 / Neural Amp Modeler). A basic built-in amp and cabinet (bypassed by default) cover testing and simple use without external plugins.
+Primary use: a clean, instrument-level DI source feeding an external amp or capture plugin. A basic built-in amp and cabinet (bypassed by default) cover testing and simple use without external plugins.
 
 ## Revision history
 
@@ -31,7 +31,7 @@ Primary use: a clean, instrument-level DI source feeding an external amp/capture
 - Humaniser seeded from song position and note, so bounces are reproducible from any start point.
 - Instrument file validation and clamping on load; capo defines fret position 0; instrument preset is not automatable.
 - Pitch tests use overtone-based estimation with a ±1 cent pass mark.
-- Microtuning removed (no MTS-ESP, no Scala). Only an adjustable reference pitch remains.
+- Only the reference pitch is adjustable. Microtuning is unsupported.
 
 **Revision 3**
 - Bends, vibrato and whammy change **tension (wave speed)**, not vibrating length. Fretting sets length; the engine derives pitch from both. Removed the duplicate `set_pitch` / `set_vibrating_length` controls.
@@ -324,7 +324,7 @@ Fret noise, slide squeak (stepped clicks when fretted), pick attack, release thu
 - Pickup resonance and realistic high-frequency roll-off: amp captures expect a pickup-shaped signal.
 - Bass: correct low-end weight; avoid excess sub content.
 - "DI shaping" control (tilt/resonance) to match different capture styles.
-- **Open item**: check how TONE3000 / NAM handle input level calibration and choose the default target level to match.
+- **Open item**: compare the default DI level with the input calibration of external amp captures.
 
 ### 8.8 Safety
 - Detect NaN, infinity and runaway energy per string each block; reset that string (and the bridge model if needed) without affecting others.
@@ -453,9 +453,10 @@ Noctule and Vesper are the extended-range bat pair: related bat species, related
 Optional and later: feather-shaped fret inlays on the feathered instruments, membrane-vein inlays on the bat-wing pair, wing-shaped knobs and selector icons.
 
 ### 15.4 IP rules for instrument shapes
-- Use only original shapes and headstocks; no real brand names, logos or recognisable headstocks.
-- Avoid outlines close to protected or contested designs: Gibson's Flying V, Explorer and SG bodies (US trademarks upheld in court); the Stratocaster and Precision Bass outline (copyright protection granted by a German court). In practice: no symmetric split tails or zigzag "pointy" bodies, and no offset double-cutaway with two horns.
+- Use original shapes and headstocks. Avoid existing logos and recognisable headstock profiles.
+- Keep third-party instrument, plugin and maker names out of tracked files, including comments and examples. Keep calibration identities in local settings. Preserve dependency identifiers and required attribution.
+- Use original outlines. Avoid symmetric split tails, pointed zigzag bodies and offset double cutaways with two horns.
 - Feathered or scalloped edges do not make a familiar outline original; the outline itself must be distinct.
-- Avoid other brands' model names for the instruments (for example Avian's Songbird, Skylark, Dove, Ibis, Hawk and Condor; Gibson's Firebird, Thunderbird, Hummingbird and Dove; Gretsch's White Falcon).
+- Avoid model names already associated with other instrument makers.
 - Compare final vector bodies against existing guitars before release; get a trademark review if distributing widely.
-- Check that "Wingfret" and the instrument names are not already used by another audio product or guitar before release. ("Avian Guitars" was rejected because it is an existing guitar brand.)
+- Check the Wingfret name and each instrument name against existing audio products and instruments before release.

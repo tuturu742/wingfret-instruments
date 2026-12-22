@@ -2823,17 +2823,53 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
+name = "wingfret-acoustic-cli"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "wingfret-acoustic-def",
+ "wingfret-acoustic-perform",
+]
+
+[[package]]
+name = "wingfret-acoustic-core"
+version = "0.1.0"
+dependencies = [
+ "wingfret-acoustic-def",
+ "wingfret-core",
+]
+
+[[package]]
+name = "wingfret-acoustic-def"
+version = "0.1.0"
+
+[[package]]
+name = "wingfret-acoustic-models"
+version = "0.1.0"
+dependencies = [
+ "wingfret-acoustic-core",
+ "wingfret-acoustic-def",
+]
+
+[[package]]
+name = "wingfret-acoustic-perform"
+version = "0.1.0"
+dependencies = [
+ "wingfret-acoustic-def",
+]
+
+[[package]]
 name = "wingfret-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
  "hound",
- "rustfft",
  "serde",
  "thiserror 2.0.21",
  "toml",
  "wingfret-core",
  "wingfret-instrument",
+ "wingfret-measure",
  "wingfret-perform",
 ]
 
@@ -2851,6 +2887,13 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "toml",
+]
+
+[[package]]
+name = "wingfret-measure"
+version = "0.1.0"
+dependencies = [
+ "rustfft",
 ]
 
 [[package]]

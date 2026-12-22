@@ -55,8 +55,8 @@ refinements and risks to settle while building, not reasons to change direction.
 
 - **Reference test material.** Listening checks need a fixed set of MIDI clips (single notes, chords,
   riffs, bass lines, strums) stored in the repo, rendered by the CLI at each milestone.
-- **Output level target.** Still open (8.7). NAM and TONE3000 captures record an input calibration level;
-  pick the default DI peak level from what they expect, during M1.
+- **Output level target.** Still open (8.7). Use the input calibration recorded with each amp
+  capture to choose the default DI peak level during M1.
 - **Event script format** for the CLI renderer: plain TOML or RON describing timed performance events,
   plus a MIDI-file input so the same clips work in the CLI and in a DAW.
 
@@ -134,7 +134,7 @@ Deliverables
 
 Checks: validators pass; no audio-thread allocation; DI level test; plugin loads in two Linux hosts.
 
-Listen: the plugin played live in a DAW; first renders through NAM.
+Listen: the plugin played live in a DAW; first renders through an amp capture.
 
 ### M2: performance layer and fretboard
 
@@ -200,8 +200,8 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
 - Testing host: **Spinus DAW**.
 - Work through **M2** before checking in; pull requests per milestone, continuing without waiting for merges.
 - Concept images: use them to draw the vector bodies (M6); delete the originals once the vectors are done.
-- No real DI recordings or amp captures yet. Freely licensed DI datasets to use for comparison (local
-  only, never committed): GOAT (electric guitar DI, CC BY 4.0), GuitarSet (acoustic hexaphonic, CC BY 4.0).
+- Keep comparison datasets and capture details local, including electric DI recordings and
+  separate acoustic string tracks. Retain the source and licence with each local dataset.
 
 - **String models (2026-12-09):** ship both the waveguide and the modal bank, chosen with the "String
   Model" setting (waveguide by default). Both sound usable and different; neither replaces the other.
@@ -234,7 +234,7 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
   wave turns into the left-going one is run through it in place, so the bridge pickup and the bridge
   force see a fully dispersed wave. At the bridge (the first design, 8 stages, partials up to 20) a low
   bass string came out nearly harmonic and the pickup sat inside the filter's stretch: the bass was a
-  pulse train ("farty"). The >500 Hz envelope's modulation at f0, low E on a bass: Ample Metal R
+  pulse train ("farty"). The >500 Hz envelope's modulation at f0, low E on a bass: picked five-string reference
   -10.6 dB, modal -9.9, waveguide at the bridge -4.1, at the fold -8.5. Partials within 21 cents up to
   n = 30. Points that fall in the fold's stretch (pick, touch, next-fret contact) are moved just out of
   it or mirrored about the middle of the string.
@@ -253,8 +253,8 @@ Modal `StringBank` behind the same interface; A/B against the waveguide on the r
   with the square root of the gauge (thin plain strings carry less steel); without it the treble strings were
   ~8 dB louder than the bass strings.
 - **DI level:** a medium-hard single note on the bridge pickup peaks at about -16 dBFS; a hard full strum
-  near -4 dBFS. Tested (`di_level_is_calibrated`). Still to compare against real NAM/TONE3000 capture input
-  expectations once the owner has captures.
+  near -4 dBFS. Tested (`di_level_is_calibrated`). Still to compare against amp capture input
+  levels once the owner has captures.
 - **Instrument parameter postponed to M5:** a one-choice enum has an empty range (normalised default NaN),
   which clap-validator rejects.
 - **Sample rates:** capacity is sized for max(192 kHz, actual rate); any rate up to 768 kHz activates.

@@ -9,24 +9,26 @@ version 0.1.0, no release tag.
 
 ## 1. Where the sound stands
 
-Use these Ample Sound DI references with effects bypassed for calibration.
+Use direct recordings with effects bypassed. Keep plugin names, capture settings and
+recordings outside the repository. Identify the reference for each comparison by its
+Wingfret instrument.
 
-| Wingfret | Reference | Notes |
-|---|---|---|
-| Swift | Guitar SC | bridge and neck |
-| Linnet | Guitar TC | bridge and neck |
-| Rook | Guitar LP | bridge and neck |
-| Wren | Guitar VC | bridge and neck; the VC's neck pickup is a humbucker, the Wren's a single coil |
-| Kestrel | Metal Eclipse | bridge only (the reference exposes one pickup) |
-| Noctule | Metal Hellrazer | bridge only |
-| Tawny | Bass J | two single coils, neck and bridge |
-| Vesper | Metal R | pick, bridge pickup |
-| Serotine | Bass P | one split-coil pickup |
+| Wingfret | Reference setup |
+|---|---|
+| Swift | Three single coils, bridge and neck takes |
+| Linnet | Two single coils, bridge and neck takes |
+| Rook | Two humbuckers, bridge and neck takes |
+| Wren | Bridge and neck takes. The reference has a neck humbucker and Wren has a single coil. |
+| Kestrel | Active bridge humbucker |
+| Noctule | Nine strings, bridge pickup |
+| Tawny | Four strings, separate neck and bridge single coils |
+| Vesper | Five strings, pick and bridge pickup |
+| Serotine | Four strings, one split-coil pickup |
 
 ### Four-string bass sustain, 2026-12-16
 
-Reused the archived fingerstyle DI recordings. Bass J's pickup selection is unconfirmed,
-so the comparison covers Tawny's combined sound. The earlier Tawny pass used Bass P.
+Reused the archived fingerstyle DI recordings. The pickup selection on the dual-pickup reference is unconfirmed,
+so the comparison covers Tawny's combined sound. The earlier Tawny pass used the split-coil reference.
 Both basses now have individual string decay times and weaker coupling at 260 Hz to
 prevent middle C dying early. Serotine's split-coil resonance moved from 1.75 to 2.25 kHz.
 
@@ -34,8 +36,8 @@ Mean absolute error in RMS level drop over 14 notes, in dB. Lower is closer to t
 
 | Instrument | Waveguide before → after | Modal before → after |
 |---|---|---|
-| Tawny vs Bass J | 5.26 → 2.46 | 4.40 → 2.36 |
-| Serotine vs Bass P | 5.58 → 2.16 | 4.73 → 1.94 |
+| Tawny vs the dual-pickup reference | 5.26 → 2.46 | 4.40 → 2.36 |
+| Serotine vs the split-coil reference | 5.58 → 2.16 | 4.73 → 1.94 |
 
 To repeat with Python 3 and FFmpeg, supply local WAVs with effects bypassed. Use sounding
 MIDI keys 28, 33, 38, 43, 35, 40, 45, 50, 55, 60 at velocity 0.8, then 28, 33, 38, 43 at
@@ -45,7 +47,7 @@ and leave one second between notes. The script compares the left channel at 48 k
 
 ```sh
 cargo build --release -p wingfret-cli
-python3 scripts/compare-basses.py --bass-j /path/to/j.wav --bass-p /path/to/p.wav
+python3 scripts/compare-basses.py --tawny /path/to/tawny.wav --serotine /path/to/serotine.wav
 ```
 
 The original [listening clips](../tests/renders/basses/) contain only Wingfret Waveguide output
@@ -57,8 +59,18 @@ The comparison script can generate a Spinus command file for both installed Wind
 The examples use a native Spinus command. For Flatpak, use the same arguments with
 `flatpak run --user --filesystem="$work" io.github.tuturu742.spinus` and a directory visible to the app.
 Keep the command file, projects and recordings outside Git. The file embeds local plugin paths.
-Verify the FX bypass controls when changing plugin versions. Bass J uses parameter 21
-and Bass P uses the Bypass FX preset.
+Store the local plugin records in `~/.config/wingfret/bass-references.json` or
+pass `--references FILE`. Use the exact names reported by the host. Each record gives
+a bundle filename relative to the plugin directory and optional preset and parameter
+settings. Verify the bypass settings after changing plugin versions. For example,
+
+```json
+{
+  "tawny": {"name": "Local dual pickup", "manufacturer": "Local", "bundle": "dual.vst3", "values": {"21": 1.0}},
+  "serotine": {"name": "Local split coil", "manufacturer": "Local", "bundle": "split.vst3", "preset": "Dry"},
+  "vesper": {"name": "Local five string", "manufacturer": "Local", "bundle": "five.vst3", "text": {"Capo": "0"}}
+}
+```
 
 ```sh
 work=$(mktemp -d)
@@ -67,13 +79,13 @@ python3 scripts/compare-basses.py --sweep --spinus "$plugins" > "$work/notes.jso
 spinus --run "$work/notes.json" --save "$work/basses"
 spinus --render "$work/basses" --out "$work/mix.wav" --stems "$work/stems" --tail 2
 python3 scripts/compare-basses.py --sweep \
-  --bass-j "$work/stems/01 Bass J.wav" --bass-p "$work/stems/02 Bass P.wav"
+  --tawny "$work/stems/01 Tawny reference.wav" --serotine "$work/stems/02 Serotine reference.wav"
 ```
 
 Omit `--sweep` from both commands for the 14-note comparison. The sweep plays A2 through
 G3 chromatically three times at velocities 0.8, 0.5 and 0.8 without resetting the plugins.
 Two separate Spinus renders reproduced the same pattern. D3 dropped 15.1 then 5.5 dB
-on Bass J and 19.5 then 6.3 dB on Bass P across the two 0.8 passes. Both Wingfret
+on the dual-pickup reference and 19.5 then 6.3 dB on the split-coil reference across the two 0.8 passes. Both Wingfret
 Waveguide results fall between these extremes. Check string choice and note history
 before fitting a fixed resonance to D3.
 
@@ -83,26 +95,26 @@ Start a fresh Spinus project for each option.
 - `--neck` plays all 33 semitones from C4 down to E1 at velocity 0.8, then back up at 0.65.
 - `--order` swaps those velocities and adds the same 33 notes in a fixed shuffled order at 0.8.
 
-On both descending runs Bass P lost 8.0 and 8.9 dB on D♯3 and E3. On both ascending
+On both descending runs the split-coil reference lost 8.0 and 8.9 dB on D♯3 and E3. On both ascending
 runs it lost 22.3 and 24.5 dB. The shuffled pass lost 20.3 and 23.7 dB. The difference
 persisted after swapping velocities. The captures do not identify which string was used.
 
 ### Serotine Waveguide follow-up
 
-Body modes at 160 and 322 Hz shorten D♯3 and E3 without reproducing the most extreme
-Bass P losses on every pass. The [before](../tests/renders/basses/serotine-neck-before.wav)
+Body modes at 160 and 322 Hz shorten D♯3 and E3 without reproducing the largest
+losses in the split-coil reference on every pass. The [before](../tests/renders/basses/serotine-neck-before.wav)
 and [after](../tests/renders/basses/serotine-neck-after.wav) clips play D3, D♯3, E3 and F3
 from the first sweep at the same gain. The middle two notes drop 12.7 and 13.3 dB,
 up from 9.0 and 8.9 dB. Modal uses a rigid bridge and is unchanged.
 
-| Bass P comparison | Mean absolute fade error before → after (dB) |
+| Split-coil comparison | Mean absolute fade error before → after (dB) |
 |---|---|
 | Original 14 notes | 2.16 → 2.22 |
 | Three A2–G3 sweeps | 4.45 → 3.87 |
 | C4–E1 and back | 2.34 → 2.14 |
 | Shuffled E1–C4 | 2.71 → 2.27 |
 
-### Tawny follow-up against Bass J
+### Tawny follow-up against the dual-pickup reference
 
 The G string sustains longer in both models. In Waveguide a narrow 49 Hz mode shortens
 G1 while preserving the thumb slap on A1. The 155 Hz mode brings D♯3 closer to the
@@ -110,7 +122,7 @@ ascending reference. The two pickup resonances moved to 1.5 and 2.5 kHz based on
 combined fingerstyle sound and the slap and pop check. Individual pickup settings in
 the reference are still unknown.
 
-| Bass J comparison | Waveguide fade error (dB) | Modal fade error (dB) |
+| Dual-pickup comparison | Waveguide fade error (dB) | Modal fade error (dB) |
 |---|---|---|
 | Original 14 notes | 2.46 → 1.70 | 2.36 → 1.82 |
 | Three A2–G3 sweeps | 3.71 → 2.93 | 3.38 → 2.81 |
@@ -121,17 +133,17 @@ the reference are still unknown.
 Compare [before](../tests/renders/basses/tawny-neck-before.wav) and
 [after](../tests/renders/basses/tawny-neck-after.wav) at unchanged gain. Both clips play
 G1, G2, D♯3 and G3 through Waveguide at velocity 0.8. G1 still fades by only 10.2 dB
-against 14.6–15.1 dB on Bass J. A stronger resonance pulled pitches over one cent
+against 14.6–15.1 dB on the dual-pickup reference. A stronger resonance pulled pitches over one cent
 or reduced the contrast between a slap and a finger pluck.
 
-### Vesper against Metal R
+### Vesper against the five-string reference
 
 The five-string comparison uses a pick and the bridge humbucker. Shorter decay on the
 low B and E strings and longer decay on the upper strings bring their sustain closer
 together. The bridge pickup resonance moved from 2.3 to 2.05 kHz. Weaker coupling at
 260 Hz keeps middle C from dying early in Waveguide.
 
-| Metal R comparison | Waveguide fade error (dB) | Modal fade error (dB) |
+| Five-string comparison | Waveguide fade error (dB) | Modal fade error (dB) |
 |---|---|---|
 | Original 14 notes | 3.76 → 1.50 | 3.09 → 1.55 |
 | Descending, ascending and shuffled B0–C4 (114 notes) | 4.30 → 2.19 | 4.08 → 2.09 |
@@ -146,12 +158,12 @@ work=$(mktemp -d)
 python3 scripts/compare-basses.py --spinus "$plugins" --vesper --order > "$work/notes.json"
 spinus --run "$work/notes.json" --save "$work/vesper"
 spinus --render "$work/vesper" --out "$work/mix.wav" --stems "$work/stems" --tail 2
-python3 scripts/compare-basses.py --order --metal-r "$work/stems/01 Metal R.wav"
+python3 scripts/compare-basses.py --order --vesper-reference "$work/stems/01 Vesper reference.wav"
 ```
 
 Omit `--order` from both Python commands for the original 14 notes, which start at E1.
 
-### Noctule against Metal Hellrazer
+### Noctule against the nine-string reference
 
 All nine instruments now have per-string sustain fits. Noctule’s three lowest strings
 fade faster and the upper strings ring longer. Reducing bridge admittance from 0.005
@@ -161,7 +173,7 @@ The [before](../tests/renders/noctule/sustain-before.wav) and
 [after](../tests/renders/noctule/sustain-after.wav) clips play C♯1, B1, G3 and E4
 through Waveguide at velocity 0.8 with identical gain.
 
-| Metal Hellrazer comparison | Waveguide fade error (dB) | Modal fade error (dB) |
+| Nine-string comparison | Waveguide fade error (dB) | Modal fade error (dB) |
 |---|---|---|
 | Original 22 notes | 3.35 → 1.88 | 3.08 → 1.60 |
 | Ascending and shuffled C♯1–E5 (104 notes) | 4.58 → 2.23 | 4.34 → 2.37 |
@@ -200,7 +212,7 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
    (the Modal one is mostly within 3 dB). The loss filter's top is too steep.
 4. **Check string choice around D♯3 and E3.** The new Serotine modes improve the
    ascending sweep but shorten those two notes too much on descent. Confirm fingerings
-   before changing the modes further. On the ascending sweep Bass J drops 13–14 dB on
+   before changing the modes further. On the ascending sweep the dual-pickup reference drops 13–14 dB on
    D♯3 against about 11 dB on Tawny Waveguide.
    D3 itself varies with the pass (§1).
    Revisit Tawny's strong 640–1250 Hz band and Serotine's soft attacks. Vesper still has
@@ -229,7 +241,7 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
 15. **Waveguide hammer-ons are brighter than Modal ones** (the read point moves at the bridge).
 16. **Waveguide attack burst on stiff strings** (the dispersion filter and empty loop filters at the
     pluck), found before 0.1.0. Measure again: #36 moved the dispersion filter and may have changed it.
-17. **Recheck picked Tawny against Bass J.** The earlier bridge pickup comparison in a metal
+17. **Recheck picked Tawny against the dual-pickup reference.** The earlier bridge pickup comparison in a metal
     mix showed about 10 dB excess above 1.6 kHz. Verify that difference with matching playing
     technique and pickup settings after the fingerstyle adjustment.
 
@@ -241,7 +253,7 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
    energy into the string would also brighten the sympathetic strings and the piezo correctly.
 3. **Dispersion-aware waveguide excitation** (the Waveguide is 2 to 6 dB brighter than Modal on
    guitars, 9 to 15 dB on basses; the owner accepted this as each model's character, so optional).
-4. **Compare the DI level with real NAM and TONE3000 capture input levels** (open since M1).
+4. **Compare the DI level with amp capture input levels** (open since M1).
 5. **Waveguide slap/pop polarity and plane-2 contact width:** `WaveguideBank` strikes currently
    displace away from the frets on sample 0 (opposite polarity to `ModalBank`, delaying initial
    fret impact by half a period), and `Banks` scales plane 2's excitation velocity rather than its
@@ -287,6 +299,43 @@ could report success while leaving the default instrument selected.
 2. Version stays 0.1.0 and untagged until the owner calls the sound ready.
 3. Builds are Linux x86_64 only; Windows and macOS are not started.
 4. The [Acoustic proposal](families/acoustic.md) covers a separate plugin. Owner and peer review is pending.
+
+## Shared offline measurements
+
+A0a moved the CLI analysis functions to `wingfret-measure`. The original
+`wingfret_cli::analysis` API keeps Blackman-Harris windowing. Acoustic tests can
+select a symmetric Hann window with `Spectrum::with_window`. Peak searches check
+the interpolated frequency against the requested bounds, even for bands narrower
+than one FFT bin. Shared partial decay measurements with fit quality, electric
+regression fixtures and the CPU baseline remain open.
+
+## Acoustic development
+
+Acoustic plucks now account for filter delays when placing the pick. Rigid-bridge
+tests check harmonic suppression at three positions on open and fretted strings.
+Harmonic touch and palm damping use the same physical length and interpolate
+both travelling waves. Tests check that touching a node preserves the selected
+partial while damping the fundamental. Check the mapping again when changing
+the contact model.
+
+The `wingfret-acoustic-def` crate defines the headless rendering interfaces, event
+timing, controls and validation for the separate acoustic instruments. Course
+stops must fall within absolute frets 0–36. The plugin and sound model are pending.
+`wingfret-acoustic-models` holds the four launch models as data, with no body yet: steel
+six-string, steel twelve-string, nylon six-string and ukulele. The steel loss carries the
+starting values of a fit made on a provisional body; nylon and ukulele loss and stiffness are
+starting values read from the training renders of their references. Measuring the first partial
+through the bank on these models as a test of the repository waits for the shared estimator.
+
+Definitions now validate a per-model velocity exponent, and the performance engine applies
+it once at the strike: strength is velocity to that power, full velocity stays full strength.
+All seven model configurations still use 1.0, a linear response.
+Next, fit the exponent alongside pick brightness using training notes. Check dynamics
+independently on held-out notes after freezing the model.
+
+In local six-mode body trials, isolated open G3 exceeded the ±1 cent target on
+both steel models. Test phase correction or reduced coupling near resonance
+and repeat the pitch measurements after fitting string losses.
 
 ## How the comparisons are made
 

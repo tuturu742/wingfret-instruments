@@ -1,0 +1,14 @@
+[package]
+name = "wingfret-acoustic-perform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+wingfret-acoustic-def = { path = "../wingfret-acoustic-def" }
+
+[lints]
+workspace = true

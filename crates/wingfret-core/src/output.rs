@@ -2,7 +2,7 @@
 //!
 //! Calibration: a single note picked at medium-hard velocity on the bridge pickup peaks near
 //! [`TARGET_NOTE_PEAK_DBFS`]; a hard full strum peaks about 12 dB higher (near -4 dBFS). That is a typical clean DI level
-//! for amp captures (NAM, TONE3000) recorded with healthy headroom. Output trim adjusts it.
+//! for amp captures recorded with healthy headroom. Output trim adjusts it.
 
 use crate::filters::Biquad;
 
