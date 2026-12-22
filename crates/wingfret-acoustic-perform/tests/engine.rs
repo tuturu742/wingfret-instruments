@@ -5,7 +5,7 @@ use wingfret_acoustic_def::{
     Main, MemberDef, Note, NoteTarget, OutputBuses, RenderCounters, RenderHarness, Stroke, Timed,
     Transport,
 };
-use wingfret_acoustic_perform::engine::Engine;
+use wingfret_acoustic_perform::engine::{Engine, PALM_POSITION_M};
 use wingfret_acoustic_perform::fake::{BankCall, FakeBank, FakeTransducers};
 
 type Fake = Engine<FakeBank, FakeTransducers>;
@@ -1664,4 +1664,97 @@ fn a_triggered_stroke_and_every_block_cut_use_the_same_curve() {
     for sizes in [&[64][..], &[7, 1, 300, 64, 65, 2, 129]] {
         assert!(reference == run(sizes), "host blocks {sizes:?} changed the result");
     }
+}
+
+// --- Palm mute ---
+
+/// `(sample, member, amount, position in metres)` of every palm mute call.
+fn palms(e: &Fake) -> Vec<(u64, u8, f32, f32)> {
+    e.bank()
+        .log
+        .iter()
+        .filter_map(|(t, c)| match c {
+            BankCall::PalmMute { member, amount, position_m } => {
+                Some((*t, *member, *amount, *position_m))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn palm(target: f32, duration_samples: u32) -> ControlChange {
+    ControlChange { control: Control::PalmMute, target, duration_samples }
+}
+
+#[test]
+fn the_palm_control_reaches_every_string_when_it_changes() {
+    let mut e = engine(&steel12(), 1);
+    run_ramps(&mut e, &[], 64, &[64], Control::PalmMute);
+    assert!(palms(&e).is_empty(), "nothing is sent for a palm that was never laid");
+    run_ramps(&mut e, &[(100, palm(0.7, 0))], 200, &[64], Control::PalmMute);
+    let got = palms(&e);
+    // All twelve strings at the sample of the change, at the same place.
+    let mut members: Vec<u8> = got.iter().map(|g| g.1).collect();
+    members.sort_unstable();
+    assert_eq!(members, (0..12).collect::<Vec<u8>>());
+    for (at, _, amount, position_m) in got {
+        // The engine had already run 64 samples when the change arrived 100 samples later.
+        assert_eq!((at, amount, position_m), (164, 0.7, PALM_POSITION_M));
+    }
+}
+
+#[test]
+fn a_palm_ramp_moves_all_strings_on_the_grid_and_ends_on_the_target() {
+    let run = |sizes: &[usize]| {
+        let mut e = engine(&steel6(), 1);
+        run_ramps(&mut e, &[(5, palm(1.0, 64))], 200, sizes, Control::PalmMute);
+        palms(&e)
+    };
+    let got = run(&[1]);
+    // Steps at 16, 32 and 48 samples after the start and the exact target at 64, six strings each.
+    let steps: Vec<(u64, f32)> = got.iter().filter(|g| g.1 == 0).map(|g| (g.0, g.2)).collect();
+    assert_eq!(steps, [(21, 0.25), (37, 0.5), (53, 0.75), (69, 1.0)]);
+    assert_eq!(got.len(), 4 * 6);
+    for sizes in [&[64][..], &[7, 1, 300, 64, 65, 2, 129]] {
+        assert_eq!(got, run(sizes), "host blocks {sizes:?} changed the result");
+    }
+}
+
+#[test]
+fn a_palm_out_of_range_is_clamped_and_a_non_finite_one_is_refused() {
+    let mut e = engine(&steel6(), 1);
+    let changes = [(0, palm(3.0, 0)), (10, palm(f32::NAN, 0)), (20, palm(-1.0, 0))];
+    run_ramps(&mut e, &changes, 64, &[64], Control::PalmMute);
+    let firsts: Vec<(u64, f32)> =
+        palms(&e).iter().filter(|g| g.1 == 0).map(|g| (g.0, g.2)).collect();
+    assert_eq!(firsts, [(0, 1.0), (20, 0.0)]);
+    assert_eq!(e.counters().invalid, 1);
+}
+
+#[test]
+fn a_palm_set_before_playing_is_laid_at_prepare_and_again_after_reset() {
+    let mut controls = Controls::default();
+    controls.set(Control::PalmMute, 0.4);
+    let mut e: Fake = Engine::prepare(&steel6(), 48_000.0, 64, controls, 1).unwrap();
+    let laid = |e: &Fake| palms(e).iter().map(|g| (g.1, g.2)).collect::<Vec<_>>();
+    let all: Vec<(u8, f32)> = (0..6).map(|m| (m, 0.4)).collect();
+    assert_eq!(laid(&e), all);
+    run_ramps(&mut e, &[], 64, &[64], Control::PalmMute);
+    e.reset();
+    // The stand-in bank clears its log on reset, so these are the calls made after it.
+    assert_eq!(laid(&e), all);
+    assert_eq!(e.controls().get(Control::PalmMute), 0.4);
+}
+
+#[test]
+fn palm_and_pressure_are_separate_states() {
+    let mut e = engine(&steel6(), 1);
+    let press = AcousticEvent::Pressure { target: note(40).into(), amount: 0.8 };
+    play(&mut e, &[(0, on_course(40, 0)), (10, press)], 64, &[64]);
+    assert!(palms(&e).is_empty(), "pressure never lays the palm");
+    run_ramps(&mut e, &[(0, palm(0.5, 0))], 64, &[64], Control::PalmMute);
+    // The palm arrives without touching the damping the pressure set.
+    let after: Vec<&(u64, BankCall)> = e.bank().log.iter().filter(|(t, _)| *t >= 64).collect();
+    assert_eq!(after.len(), 6);
+    assert!(after.iter().all(|(_, c)| matches!(c, BankCall::PalmMute { .. })));
 }

@@ -267,6 +267,8 @@ fn engine_render_neither_allocates_nor_frees() {
         change(Control::ReferenceHz, 432.0),
         change(Control::Capo, 0.0),
         ramp(Control::GainDb, -12.0, 700),
+        // The palm goes down over a ramp, so every grid step sends it to every string.
+        ramp(Control::PalmMute, 0.8, 300),
         ramp(Control::ReferenceHz, 440.0, 333),
         ramp(Control::PluckPosM, 0.05, 90),
     ];
