@@ -322,8 +322,10 @@ class it compares CLAP and VST3 preset names and state bytes, then checks the
 VST3 preset class ID against the registry. The exporter's read-only `--check`
 compares each class directory with the factory catalogue, catching missing,
 extra or outdated presets even when both formats agree. The registry check rejects
-unexpected formats, vendors and classes in an isolated package staging directory.
-Shared installation directories can contain other packages. Multi-bundle
+unexpected formats, vendors and classes in an isolated package staging directory,
+anything else at its top level, and symbolic links wherever they stand, in place of
+the stage directory itself included: a release archive keeps a link and not its
+target. Shared installation directories can contain other packages. Multi-bundle
 packaging checks and native host tests remain open.
 
 ## Acoustic development
