@@ -1,8 +1,9 @@
 //! Command-line harness for the acoustic engine (A4b).
 //!
-//! Reads a performance as JSON lines and runs it through the engine with the recording fake
-//! bank, so the bank calls can be dumped and compared with an expected log. No audio yet: the
-//! real bank and transducers are wired in once A1 and A2 are on a shared branch.
+//! Reads a performance as JSON lines and runs it through the engine. [`run`] uses the
+//! recording fake bank, so the bank calls can be dumped and compared with an expected log.
+//! [`render`] uses the real string bank and transducers with one of the launch models and
+//! returns stereo audio.
 //!
 //! Input: the first line is a header, every other line one event.
 //! Header keys used: `courses_open_midi` (one list per course, members in downstroke order),
@@ -23,6 +24,8 @@ use wingfret_acoustic_perform::pairs;
 
 #[derive(Clone, Debug)]
 pub struct Fixture {
+    /// The header's `model`, if it names one.
+    pub model: Option<String>,
     pub def: AcousticDef,
     pub rate_hz: f32,
     pub block_frames: usize,
@@ -227,7 +230,214 @@ pub fn read_fixture(text: &str) -> Result<Fixture, String> {
         None => last.checked_add(rate_hz as u64).ok_or("the performance is too long")?,
     };
     let seed = header.get("seed").and_then(Value::as_u64).unwrap_or(1);
-    Ok(Fixture { def, rate_hz, block_frames, duration_samples, seed, controls, events })
+    let model = header.get("model").and_then(Value::as_str).map(str::to_owned);
+    Ok(Fixture { model, def, rate_hz, block_frames, duration_samples, seed, controls, events })
+}
+
+/// Feeds the fixture's events to `render_block` in blocks of `block` frames, with two buffers
+/// of the block's length to fill.
+///
+/// The run ends one sample after the later of the stated duration and the last event, for
+/// every block size, so releases that sit on the duration itself are still taken.
+fn drive(
+    fixture: &Fixture,
+    block: usize,
+    mut render_block: impl FnMut(&[Timed<AcousticEvent>], &mut [f32], &mut [f32]) -> Result<(), String>,
+) -> Result<(), String> {
+    let (mut left, mut right) = (vec![0.0f32; block], vec![0.0f32; block]);
+    let mut timed = Vec::new();
+    let mut next = 0;
+    let mut start = 0u64;
+    let end = fixture
+        .duration_samples
+        .max(fixture.events.last().map_or(0, |e| e.0))
+        .checked_add(1)
+        .ok_or("the performance is too long")?;
+    while start < end {
+        let frames = (end - start).min(block as u64);
+        timed.clear();
+        while let Some(&(t, event)) = fixture.events.get(next).filter(|e| e.0 < start + frames) {
+            timed.push(Timed { offset_samples: (t - start) as u32, event });
+            next += 1;
+        }
+        let n = frames as usize;
+        render_block(&timed, &mut left[..n], &mut right[..n])
+            .map_err(|e| format!("render at {start}: {e}"))?;
+        start += frames;
+    }
+    Ok(())
+}
+
+/// The launch models by name.
+pub const MODELS: [&str; 7] = [
+    "steel6",
+    "steel12",
+    "nylon6",
+    "uke4-concert-high-g",
+    "uke4-concert-low-g",
+    "uke4-tenor-high-g",
+    "uke4-tenor-low-g",
+];
+
+/// The launch model of that name.
+pub fn model(name: &str) -> Option<AcousticDef> {
+    use wingfret_acoustic_models::{UkeScale, UkeTuning, nylon6, steel6, steel12, uke4};
+    Some(match name {
+        "steel6" => steel6(),
+        "steel12" => steel12(),
+        "nylon6" => nylon6(),
+        "uke4-concert-high-g" => uke4(UkeScale::Concert, UkeTuning::HighG),
+        "uke4-concert-low-g" => uke4(UkeScale::Concert, UkeTuning::LowG),
+        "uke4-tenor-high-g" => uke4(UkeScale::Tenor, UkeTuning::HighG),
+        "uke4-tenor-low-g" => uke4(UkeScale::Tenor, UkeTuning::LowG),
+        _ => return None,
+    })
+}
+
+/// Stereo audio of a performance on a real model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rendered {
+    pub rate_hz: f32,
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
+    pub counters: RenderCounters,
+    pub diagnostics: Diagnostics,
+    pub pairs: pairs::Counters,
+    pub held_at_end: usize,
+}
+
+/// Why the fixture's strings are not the model's, or `None` when they are: the same courses,
+/// each with the same open pitches in the same order and the same primary member.
+fn mismatch(fixture: &AcousticDef, real: &AcousticDef) -> Option<String> {
+    if fixture.courses.len() != real.courses.len() {
+        return Some(format!(
+            "the fixture has {} courses and the model {}",
+            fixture.courses.len(),
+            real.courses.len()
+        ));
+    }
+    let pitches = |def: &AcousticDef, c: usize| -> Vec<u8> {
+        let course = &def.courses[c];
+        (0..usize::from(course.count))
+            .map(|i| def.members[usize::from(course.members[i])].open_midi)
+            .collect()
+    };
+    for c in 0..real.courses.len() {
+        let (got, want) = (pitches(fixture, c), pitches(real, c));
+        if got != want {
+            return Some(format!("course {c} is {got:?} in the fixture and {want:?} in the model"));
+        }
+        let (got, want) = (fixture.courses[c].primary_member, real.courses[c].primary_member);
+        if got != want {
+            return Some(format!(
+                "course {c} has primary member {got} in the fixture and {want} in the model"
+            ));
+        }
+    }
+    None
+}
+
+/// Renders the fixture through the engine with the real string bank and transducers.
+///
+/// The model is `name`, or the fixture's own `model` when `None`. The fixture is refused when
+/// its courses are not the model's, since its events were written for other strings. The
+/// model's own string data, velocity curve and body are used; of the header only the timing
+/// mode, the controls, the seed, the rate and the length apply.
+///
+/// The audio is one frame longer than the later of `duration_samples` and the last event's
+/// time, as the call log is, so that an event on the last sample is taken: 48 001 frames for
+/// a duration of 48 000. A measurement over `[0, duration_samples)` leaves that frame out.
+pub fn render(
+    fixture: &Fixture,
+    name: Option<&str>,
+    block_frames: Option<usize>,
+) -> Result<Rendered, String> {
+    use wingfret_acoustic_core::{AcousticBank, AcousticTransducers};
+    let block = block_frames.unwrap_or(fixture.block_frames);
+    if !(1..=8192).contains(&block) {
+        return Err(format!("block size {block} is outside 1 to 8192"));
+    }
+    let name = name
+        .or(fixture.model.as_deref())
+        .ok_or_else(|| format!("no model named; one of {}", MODELS.join(", ")))?;
+    let mut def = model(name)
+        .ok_or_else(|| format!("unknown model `{name}`; one of {}", MODELS.join(", ")))?;
+    if let Some(why) = mismatch(&fixture.def, &def) {
+        return Err(format!("the fixture does not fit `{name}`: {why}"));
+    }
+    def.tight_timing = fixture.def.tight_timing;
+    let mut engine: Engine<AcousticBank, AcousticTransducers> =
+        Engine::prepare(&def, fixture.rate_hz, block, fixture.controls, fixture.seed)
+            .map_err(|e| format!("prepare: {e:?}"))?;
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    drive(fixture, block, |events, l, r| {
+        let out = OutputBuses { main: Main::Stereo(l, r), mic: None, piezo: None };
+        engine.render(Transport::default(), &[], events, out).map_err(|e| format!("{e:?}"))?;
+        left.extend_from_slice(l);
+        right.extend_from_slice(r);
+        Ok(())
+    })?;
+    if left.iter().chain(&right).any(|x| !x.is_finite()) {
+        return Err("the render is not finite".into());
+    }
+    Ok(Rendered {
+        rate_hz: fixture.rate_hz,
+        left,
+        right,
+        counters: engine.counters(),
+        diagnostics: engine.diagnostics(),
+        pairs: engine.pairs().counters(),
+        held_at_end: engine.ledger().len(),
+    })
+}
+
+/// Refuses an output path that is the input file under any name: the same path written
+/// another way, a symbolic link to it or a hard link to it. An output that does not exist yet
+/// cannot be the input.
+pub fn check_output(input: &std::path::Path, out: &std::path::Path) -> Result<(), String> {
+    let same = match (std::fs::canonicalize(input), std::fs::canonicalize(out)) {
+        (Ok(a), Ok(b)) if a == b => true,
+        (Ok(_), Ok(_)) => same_inode(input, out),
+        _ => false,
+    };
+    if same {
+        return Err(format!(
+            "{} is the performance itself; the render would overwrite it",
+            out.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn same_inode(a: &std::path::Path, b: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_inode(_: &std::path::Path, _: &std::path::Path) -> bool {
+    false
+}
+
+/// Writes the render as a stereo 32-bit float WAV file.
+pub fn write_wav(path: &std::path::Path, rendered: &Rendered) -> Result<(), String> {
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: rendered.rate_hz as u32,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let fail = |e: hound::Error| format!("{}: {e}", path.display());
+    let mut writer = hound::WavWriter::create(path, spec).map_err(fail)?;
+    for (l, r) in rendered.left.iter().zip(&rendered.right) {
+        writer.write_sample(*l).map_err(fail)?;
+        writer.write_sample(*r).map_err(fail)?;
+    }
+    writer.finalize().map_err(fail)
 }
 
 /// Renders the fixture in blocks of `block_frames` (the header's when `None`) through the
@@ -241,31 +451,10 @@ pub fn run(fixture: &Fixture, block_frames: Option<usize>) -> Result<Run, String
     let mut engine: Engine<FakeBank, FakeTransducers> =
         Engine::prepare(&fixture.def, fixture.rate_hz, block, fixture.controls, fixture.seed)
             .map_err(|e| format!("prepare: {e:?}"))?;
-    let mut main = vec![0.0f32; block];
-    let mut timed = Vec::new();
-    let mut next = 0;
-    let mut start = 0u64;
-    // The run ends one sample after the later of the stated duration and the last event, for
-    // every block size, so releases that sit on the duration itself are still taken.
-    let end = fixture
-        .duration_samples
-        .max(fixture.events.last().map_or(0, |e| e.0))
-        .checked_add(1)
-        .ok_or("the performance is too long")?;
-    while start < end {
-        let frames = (end - start).min(block as u64);
-        timed.clear();
-        while let Some(&(t, event)) = fixture.events.get(next).filter(|e| e.0 < start + frames) {
-            timed.push(Timed { offset_samples: (t - start) as u32, event });
-            next += 1;
-        }
-        let main = &mut main[..frames as usize];
-        let out = OutputBuses { main: Main::Mono(main), mic: None, piezo: None };
-        engine
-            .render(Transport::default(), &[], &timed, out)
-            .map_err(|e| format!("render at {start}: {e:?}"))?;
-        start += frames;
-    }
+    drive(fixture, block, |events, left, _| {
+        let out = OutputBuses { main: Main::Mono(left), mic: None, piezo: None };
+        engine.render(Transport::default(), &[], events, out).map_err(|e| format!("{e:?}"))
+    })?;
     if engine.bank().log_overflowed {
         return Err(format!(
             "the performance makes more than {LOG_CAPACITY} bank calls; the dump would be cut short"
