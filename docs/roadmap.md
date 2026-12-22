@@ -293,9 +293,11 @@ so in their names.
 The saved state is at version 2: it names a tuning preset and carries whole semitones per
 string beside it, the instrument is stored as loaded, and the one played is built from it under
 the tuning. A version-1 session recalls as Standard with no offsets; the registry's state version
-for the guitars and the bass is 2. Pending: the editor's selector and per-string offsets, which
-apply a tuning as an instrument load off the audio thread. Until then every session plays its
-instrument in its own tuning.
+for the guitars and the bass is 2. The engine and the editor take the instrument to play from
+one read-only resolution of the saved state, so under a recalled tuning the fretboard shown is
+the one played, with the file's and the tuning's warnings beside it. Pending: the editor's
+selector and per-string offsets, which will apply a tuning as an instrument load off the audio
+thread. No control sets a tuning yet.
 
 ## 5. Demos and listening material
 

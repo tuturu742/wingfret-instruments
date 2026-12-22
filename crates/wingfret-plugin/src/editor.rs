@@ -173,7 +173,9 @@ fn logo_image() -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied(LOGO_PX, LOGO_RGBA)
 }
 
-/// Resolve the same embedded instrument as the engine without writing project state.
+/// The instrument the engine plays for the selector's instrument, with its warnings, without
+/// writing project state: the project's copy, migrated and under its tuning, exactly as
+/// `state::resolve` gives it to the engine.
 fn selected_instrument(
     params: &WingfretParams,
     name: &str,
@@ -185,7 +187,8 @@ fn selected_instrument(
     {
         let copy = saved.clone();
         drop(saved);
-        return copy.load_instrument(file);
+        let resolved = copy.migrate(file).resolved(file);
+        return wingfret_instrument::Loaded { def: resolved.def, warnings: resolved.warnings };
     }
     wingfret_instrument::parse(file).expect("built-in instrument is valid")
 }
@@ -970,5 +973,32 @@ mod instrument_tests {
         assert_eq!(selected.def.strings.len(), 9);
         assert!(selected.warnings.is_empty());
         assert_eq!(*params.state.read().unwrap(), saved);
+    }
+
+    #[test]
+    fn the_fretboard_shown_is_the_one_played_under_a_recalled_tuning() {
+        // Codex's probe of 16:36Z: a Wren recalled in Drop D with the high E down as well.
+        let params = WingfretParams::default();
+        let mut saved = SavedState::new(WREN_TOML);
+        saved.tuning = "Drop D".into();
+        saved.string_offsets = vec![-2, 0, 0, 0, 0, 0];
+        *params.state.write().unwrap() = saved.clone();
+        let shown = selected_instrument(&params, "Wren", WREN_TOML);
+        assert_eq!((shown.def.strings[5].note, shown.def.strings[0].note), (38.0, 62.0));
+        // The same instrument the engine is given, and the saved state untouched.
+        let (_, played) = crate::state::resolve(saved.clone(), WREN_TOML, "Wren", WREN_TOML);
+        assert_eq!(shown.def, played);
+        assert_eq!(*params.state.read().unwrap(), saved);
+        assert!(shown.warnings.is_empty(), "{:?}", shown.warnings);
+        // A version-1 session shows its own tuning, and a stray tuning field is ignored.
+        let mut version_1 = saved.clone();
+        version_1.version = 1;
+        *params.state.write().unwrap() = version_1.clone();
+        let shown = selected_instrument(&params, "Wren", WREN_TOML);
+        assert_eq!(shown.def.strings[5].note, 40.0);
+        assert_eq!(*params.state.read().unwrap(), version_1);
+        // Another instrument in the selector is the built-in one, whatever the project saved.
+        let shown = selected_instrument(&params, "Noctule", NOCTULE_TOML);
+        assert_eq!(shown.def.strings.len(), 9);
     }
 }
