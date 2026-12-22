@@ -470,6 +470,19 @@ is for hearing a candidate body before it is in the repository. A file with a mi
 misspelt field, or a value that is not a finite number inside the stated limits, is refused
 before anything is written; nothing is clamped, so a render is of the body in the file.
 
+Tail silence and denormal handling (`wingfret-acoustic-core`): decoupling the `-120 dBFS`
+`is_silent()` query from block-boundary short-circuiting and flushing `f32` subnormals eliminated
+block-size tail divergence and multi-million subnormal tail counts, but revealed two performance
+costs when measured on long renders: waiting for exact zero (`-480 dBFS`) kept the bank active
+for ~80–115 s after an undamped chord dropped below `-120 dBFS`, and unconditional per-sample
+flushes added ~12% CPU on a sustained 60 s strum. Moving deterministic per-sample sleep to
+`-180 dBFS` (60 dB below `-120 dBFS`, clearing residual string and bridge state after one full
+delay round-trip), gating per-voice/transducer denormal flushes behind quiet-envelope thresholds,
+and adding an exact-zero idle fast path in `AcousticTransducers` cut 180 s ring-out render time
+by ~3.5–4.0× and pure idle cost by ~8× while preserving bit-identical block invariance, zero
+subnormals, passive energy, and `0.0` sample difference above `-120 dBFS`. Future CPU baselines
+should measure a decayed ring-out alongside busy and idle passages (never asserted in CI).
+
 In local six-mode body trials, isolated open G3 exceeded the ±1 cent target on
 both steel models. Test phase correction or reduced coupling near resonance
 and repeat the pitch measurements after fitting string losses.

@@ -33,6 +33,13 @@ const DECLICK_MS: f32 = 1.0;
 /// Time constant (ms) of the per-sample leaky RMS envelope reported by `member_level()`.
 pub const LEVEL_ENVELOPE_MS: f32 = 5.0;
 const SILENCE_MS_VEL: f32 = 1.0e-12;
+/// Squared-velocity threshold (`-180 dBFS`, 60 dB below `SILENCE_MS_VEL` and 36 dB below 24-bit
+/// noise floor) for deterministic per-sample idle sleep after one full delay-line round-trip.
+const SLEEP_MS_VEL: f32 = 1.0e-18;
+/// Guard threshold (`-220 dBFS`, 16 orders above `f32::MIN_POSITIVE^2`) below which per-voice
+/// denormal flushing activates, keeping the busy playing path branch-light while preventing any
+/// quiet damped string from entering `f32` subnormals while other strings keep ringing.
+const MS_VEL_DENORMAL_GUARD: f32 = 1.0e-22;
 /// Floor (`-300 dB`, well above `f32::MIN_POSITIVE ≈ 1.18e-38`) for the squared-velocity envelope
 /// so decaying envelopes settle cleanly to exact zero without entering `f32` subnormals.
 const MS_VEL_DENORMAL_FLOOR: f32 = 1.0e-30;
@@ -298,8 +305,10 @@ impl MemberVoice {
         self.line.add(r + 1, -a * delta);
         self.line.add(l, (1.0 - b) * delta);
         self.line.add(l + 1, b * delta);
-        for idx in [r, r + 1, l, l + 1] {
-            self.line.set(idx, flush_denormal_f32(self.line.get(idx)));
+        if self.ms_vel < MS_VEL_DENORMAL_GUARD {
+            for idx in [r, r + 1, l, l + 1] {
+                self.line.set(idx, flush_denormal_f32(self.line.get(idx)));
+            }
         }
     }
 
@@ -985,7 +994,7 @@ impl AcousticVoiceBank for AcousticBank {
         let mut v_out = [0.0f64; MAX_PORT_CHANNELS];
         let mut tail_port = [None::<usize>; MAX_MEMBERS];
 
-        for frame in out.iter_mut().take(frames) {
+        for frame_idx in 0..frames {
             // Smooth damping and refresh filter coefficients periodically.
             for s in 0..n_members {
                 let (need_update, damp_moved, partner) = {
@@ -1013,7 +1022,8 @@ impl AcousticVoiceBank for AcousticBank {
                 }
             }
 
-            let mut sample_quiet = true;
+            let mut max_ms_vel = 0.0f32;
+            let mut any_tail_or_touch = 0u32;
             let mut active_ports = n_members;
             for s in 0..n_members {
                 let target_n = {
@@ -1032,21 +1042,23 @@ impl AcousticVoiceBank for AcousticBank {
                 };
                 v.n_line = n_line.clamp(MIN_LOOP_SAMPLES, self.max_loop);
 
-                let mut x = flush_denormal_f32(v.line.read(v.n_line));
+                let mut x = v.line.read(v.n_line);
                 if !x.is_finite() || x.abs() > RESET_VEL_LIMIT_MPS {
                     v.reset();
                     self.member_resets = self.member_resets.saturating_add(1);
                     x = 0.0;
                 }
                 v.ms_vel = env_alpha * v.ms_vel + env_one_minus * (x * x);
-                if v.ms_vel < MS_VEL_DENORMAL_FLOOR {
-                    v.ms_vel = 0.0;
+                let mut y = v.loss.process(x);
+                if v.ms_vel < MS_VEL_DENORMAL_GUARD {
+                    if v.ms_vel < MS_VEL_DENORMAL_FLOOR {
+                        v.ms_vel = 0.0;
+                    }
+                    y = flush_denormal_f32(y);
                 }
-                let y = flush_denormal_f32(v.loss.process(x));
-                if x != 0.0 || y != 0.0 || v.ms_vel != 0.0 || v.tail.is_active() || v.touch_left > 0
-                {
-                    sample_quiet = false;
-                }
+                max_ms_vel = max_ms_vel.max(v.ms_vel);
+                any_tail_or_touch |= v.tail.left | v.touch_left;
+
                 let z_s = v.current_z();
                 z_ports[s] = z_s;
                 // Second half of the unfolded loop stores negated left-going wave -> incoming = -y.
@@ -1054,7 +1066,7 @@ impl AcousticVoiceBank for AcousticBank {
 
                 if v.tail.is_active() {
                     let t = &mut v.tail;
-                    let tx = flush_denormal_f32(t.line.read(t.n_line));
+                    let tx = t.line.read(t.n_line);
                     let mut ty = flush_denormal_f32(t.loss.process(tx));
                     if t.declick_left > 0 {
                         let k = 1.0 - (t.declick_left as f32 / t.declick_len as f32);
@@ -1071,23 +1083,19 @@ impl AcousticVoiceBank for AcousticBank {
                 }
             }
 
-            *frame = self.bridge.scatter(active_ports, &z_ports, &v_in, &mut v_out);
-            if !self.bridge.is_at_rest()
-                || frame.saddle_force_n != 0.0
-                || frame.mode_velocities_mps[..usize::from(frame.active_modes)]
-                    .iter()
-                    .any(|&mv| mv != 0.0)
-            {
-                sample_quiet = false;
-            }
+            out[frame_idx] = self.bridge.scatter(active_ports, &z_ports, &v_in, &mut v_out);
 
             for s in 0..n_members {
                 let v = &mut self.voices[s];
                 let out_s = v_out[s] as f32;
-                let pushed = if out_s.is_finite() { flush_denormal_f32(out_s) } else { 0.0 };
-                if pushed != 0.0 {
-                    sample_quiet = false;
-                }
+                let quiet_voice = v.ms_vel < MS_VEL_DENORMAL_GUARD;
+                let pushed = if !out_s.is_finite() {
+                    0.0
+                } else if quiet_voice {
+                    flush_denormal_f32(out_s)
+                } else {
+                    out_s
+                };
                 v.line.push(pushed);
 
                 // Stiffness dispersion at the nut fold (each cell passes once).
@@ -1100,7 +1108,11 @@ impl AcousticVoiceBank for AcousticBank {
                     for step in 0..catch_up {
                         let idx = v.fold - step;
                         let cell = v.line.get(idx);
-                        v.line.set(idx, flush_denormal_f32(v.disp.process(cell)));
+                        let filtered = v.disp.process(cell);
+                        v.line.set(
+                            idx,
+                            if quiet_voice { flush_denormal_f32(filtered) } else { filtered },
+                        );
                     }
                     v.fold = target_fold;
                 } else {
@@ -1131,14 +1143,31 @@ impl AcousticVoiceBank for AcousticBank {
                 }
             }
 
-            if sample_quiet {
+            if max_ms_vel < SLEEP_MS_VEL && any_tail_or_touch == 0 && self.bridge.is_below_sleep() {
                 self.quiet_samples = self.quiet_samples.saturating_add(1);
-                if self.quiet_samples == self.sleep_threshold_samples {
+                if self.quiet_samples >= self.sleep_threshold_samples {
                     for v in &mut self.voices {
+                        v.line.clear();
                         v.loss.reset();
                         v.disp.reset();
+                        v.ms_vel = 0.0;
                     }
+                    self.bridge.reset();
                     self.asleep = true;
+                    self.silent = true;
+                    let any_ramp = self.voices.iter().any(|v| {
+                        v.stop.left > 0
+                            || v.wave_speed_ratio.left > 0
+                            || (v.damping_target - v.damping_cur).abs() > 1e-6
+                    });
+                    if !any_ramp {
+                        out[frame_idx + 1..frames].fill(BridgePortOutput {
+                            saddle_force_n: 0.0,
+                            active_modes: self.bridge.mode_count() as u8,
+                            mode_velocities_mps: [0.0; 6],
+                        });
+                        return;
+                    }
                 }
             } else {
                 self.quiet_samples = 0;
@@ -3035,11 +3064,25 @@ mod tests {
         let mut s1 = before_asleep.expect("bank should cross asleep boundary");
         let mut s2 = after_asleep.expect("bank should enter asleep");
         assert_eq!(s2.energy_snapshot().total_observable_j(), 0.0);
+        // Once asleep, every subsequent sample before re-excitation leaves identical zero state.
+        let mut s3 = s2.clone();
+        s3.render_port(&mut one);
+        assert_eq!(s3.energy_snapshot().total_observable_j(), 0.0);
         let sa1 = render_attack(&mut s1);
         let sa2 = render_attack(&mut s2);
-        assert_eq!(
-            sa1, sa2,
-            "re-excitation one sample before vs at exact-zero sleep must be bit-identical"
+        let sa3 = render_attack(&mut s3);
+        let peak_force = sa2.iter().map(|x| x.saddle_force_n.abs()).fold(1.0e-6f32, f32::max);
+        let max_sleep_diff = sa1
+            .iter()
+            .zip(&sa2)
+            .map(|(x, y)| (x.saddle_force_n - y.saddle_force_n).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_sleep_diff / peak_force < 1e-6,
+            "re-excitation across -180 dBFS sleep boundary differed by {max_sleep_diff:e} \
+             (rel {:.2e}, peak {peak_force:.2} N)",
+            max_sleep_diff / peak_force
         );
+        assert_eq!(sa2, sa3, "re-excitation after sleep must remain bit-identical");
     }
 }
