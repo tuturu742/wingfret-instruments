@@ -36,11 +36,18 @@ struct Ramp {
 
 /// Fade of the outgoing vibration when a sounding member is struck again.
 pub const RETAKE_FADE_MS: f32 = 8.0;
-const CONTACT_MS: f32 = 1.0;
+/// Contact time of a plucked strike at the anchor velocity.
+pub const CONTACT_MS: f32 = 1.0;
+/// The raw note velocity at which the model's brightness slopes change nothing.
+pub const BRIGHTNESS_ANCHOR_VELOCITY: f32 = 0.60;
+/// Contact times the bank accepts.
+const CONTACT_RANGE_MS: (f32, f32) = (0.1, 10.0);
 /// Where the edge of the palm rests, from the saddle. One place for every string until the
 /// position becomes a control.
 pub const PALM_POSITION_M: f32 = 0.015;
 /// How firmly the finger rests on the node of a harmonic, and for how long after the strike.
+/// The finger then lifts, as a player's does: the string rings on longer, and the partials the
+/// touch removed do not come back.
 pub const HARMONIC_TOUCH: f32 = 1.0;
 pub const HARMONIC_HOLD_MS: f32 = 100.0;
 /// How long the hand position is remembered after the last fretted note was struck, when no
@@ -132,6 +139,8 @@ pub struct Engine<B, T> {
     samples_per_ms: f32,
     /// The model's strike response: strength is velocity to this power.
     velocity_exponent: f32,
+    velocity_hardness: f32,
+    velocity_contact_octaves: f32,
     counters: RenderCounters,
     diagnostics: Diagnostics,
 }
@@ -460,9 +469,19 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 HARMONIC_HOLD_MS,
             );
         }
+        // Brightness follows the velocity as played, not the strength after the model's curve.
+        // The pick stiffens and every plucked strike shortens as velocity rises above the
+        // anchor; taps, hammers and dead notes keep their strike.
+        let above_anchor = state.velocity.clamp(0.0, 1.0) - BRIGHTNESS_ANCHOR_VELOCITY;
         let kind = match state.gesture {
             Gesture::Pick | Gesture::Harmonic => {
-                AcousticExcitationKind::Pick { stiffness: self.controls.get(Control::Hardness) }
+                let hardness = self.controls.get(Control::Hardness);
+                let stiffness = if self.velocity_hardness == 0.0 {
+                    hardness
+                } else {
+                    (hardness + above_anchor * self.velocity_hardness).clamp(0.0, 1.0)
+                };
+                AcousticExcitationKind::Pick { stiffness }
             }
             Gesture::Finger => AcousticExcitationKind::Finger,
             Gesture::Thumb => AcousticExcitationKind::Thumb,
@@ -470,6 +489,16 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
             Gesture::StringTap => AcousticExcitationKind::StringTap,
             Gesture::Hammer => AcousticExcitationKind::Hammer,
             Gesture::Dead => AcousticExcitationKind::Dead,
+        };
+        let plucked = matches!(
+            state.gesture,
+            Gesture::Pick | Gesture::Harmonic | Gesture::Finger | Gesture::Thumb | Gesture::Nail
+        );
+        let contact_ms = if plucked && self.velocity_contact_octaves != 0.0 {
+            (CONTACT_MS * (-above_anchor * self.velocity_contact_octaves).exp2())
+                .clamp(CONTACT_RANGE_MS.0, CONTACT_RANGE_MS.1)
+        } else {
+            CONTACT_MS
         };
         let mut position_m = self.controls.get(Control::PluckPosM);
         if state.partial >= 2 {
@@ -488,7 +517,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 position_m,
                 strength: self.strength(state.velocity),
                 kind,
-                contact_ms: CONTACT_MS,
+                contact_ms,
                 upstroke: state.stroke == Stroke::Up,
             },
         );
@@ -1018,6 +1047,16 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
                 def.velocity_exponent.clamp(0.5, 3.0)
             } else {
                 1.0
+            },
+            velocity_hardness: if def.velocity_hardness.is_finite() {
+                def.velocity_hardness.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            velocity_contact_octaves: if def.velocity_contact_octaves.is_finite() {
+                def.velocity_contact_octaves.clamp(0.0, 5.5)
+            } else {
+                0.0
             },
             counters: RenderCounters::default(),
             diagnostics: Diagnostics::default(),

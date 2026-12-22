@@ -207,8 +207,9 @@ fn engine_render_neither_allocates_nor_frees() {
     let def = AcousticDef {
         // Not neutral, so the power path is inside the allocation check.
         velocity_exponent: 1.62,
-        velocity_hardness: 0.0,
-        velocity_contact_octaves: 0.0,
+        // Slopes on, so the brightness arithmetic runs under the allocation guard.
+        velocity_hardness: 0.3,
+        velocity_contact_octaves: 3.0,
         piezo_trim_db: 0.0,
         tight_timing: false,
         hf_radiation_gain: 0.0,
