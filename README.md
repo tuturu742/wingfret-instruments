@@ -31,6 +31,7 @@ Use the clean instrument-level DI output to drive an external amp or capture plu
 | `crates/wingfret-instrument` | Instrument definitions (TOML), validation, schema versions |
 | `crates/wingfret-perform` | Input handling, fingering, scheduler, articulations |
 | `crates/wingfret-plugin` | Plugin shell (nice-plug, CLAP + VST3) and GUI |
+| `crates/wingfret-acoustic-plugin` | Acoustic adapter library with Main, Mic and Piezo routing. Host exports are pending. |
 | `crates/wingfret-cli` | `wingfret` command: offline renders and analysis |
 | `instruments/` | Instrument files |
 | `docs/` | Architecture and plan |

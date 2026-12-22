@@ -2869,6 +2869,7 @@ dependencies = [
 name = "wingfret-acoustic-plugin"
 version = "0.1.0"
 dependencies = [
+ "nice-plug",
  "wingfret-acoustic-core",
  "wingfret-acoustic-def",
  "wingfret-acoustic-models",
