@@ -151,7 +151,7 @@ fn dampings(e: &Fake) -> Vec<(u64, u8, f32)> {
         .collect()
 }
 
-/// Same chords and expected order as wingfret_chat.d/claude/a4-fixtures/steel12-Emajor-*.
+/// E major on the twelve-string, down and up: frets 0 2 2 1 0 0.
 #[test]
 fn twelve_string_e_major_sounds_in_stroke_order_whatever_the_key_order() {
     let keys = [40, 47, 52, 56, 59, 64];
@@ -1077,4 +1077,442 @@ fn codex_empty_seek_preserves_fifo() {
     play(&mut e, &[], 1, &[1]);
     assert!(!e.ledger().is_empty(), "old release killed the new attack");
     assert_eq!(excites(&e), [(0, 0)]);
+}
+
+// --- Channel bend and per-note tuning ---
+
+/// `(sample, member, ratio, glide samples)` of every wave speed call.
+fn wave_speeds(e: &Fake) -> Vec<(u64, u8, f32, u32)> {
+    e.bank()
+        .log
+        .iter()
+        .filter_map(|(t, c)| match c {
+            BankCall::WaveSpeed { member, ratio, glide } => {
+                Some((*t, *member, *ratio, glide.samples))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn bend(channel: u8, amount: f32) -> AcousticEvent {
+    AcousticEvent::Bend { channel, amount }
+}
+
+fn ratio(semitones: f32) -> f32 {
+    (semitones / 12.0).exp2()
+}
+
+#[test]
+fn a_bend_moves_the_notes_of_its_channel_and_later_notes_start_bent() {
+    let mut e = engine(&steel6(), 1);
+    let other = Note { channel: 3, key: 45, note_id: None };
+    let on_3 = AcousticEvent::NoteOn {
+        note: other,
+        velocity: 0.8,
+        course: None,
+        stroke: Stroke::Down,
+        gesture: Gesture::Pick,
+    };
+    let events = [
+        (0, on_course(40, 0)),
+        (0, on_3),
+        (100, bend(0, 1.0)),
+        (200, on_course(64, 5)),
+        (300, bend(0, -0.5)),
+    ];
+    play(&mut e, &events, 400, &[64]);
+    assert_eq!(
+        wave_speeds(&e),
+        [
+            (0, 0, 1.0, 0),
+            (0, 1, 1.0, 0),
+            // Full bend at the default range of two semitones: only channel 0's string moves,
+            // gliding over one control step.
+            (100, 0, ratio(2.0), 16),
+            // A note struck while the wheel is up starts bent, with no glide.
+            (200, 5, ratio(2.0), 0),
+            (300, 0, ratio(-1.0), 16),
+            (300, 5, ratio(-1.0), 16),
+        ]
+    );
+    assert_eq!(e.counters(), RenderCounters::default());
+    assert_eq!(e.diagnostics().unsupported, 0);
+}
+
+#[test]
+fn a_new_bend_range_applies_from_the_next_bend_event() {
+    let mut e = engine(&steel6(), 1);
+    let mut buf = [0.0f32; 64];
+    let mut block =
+        |e: &mut Fake, changes: &[Timed<ControlChange>], events: &[Timed<AcousticEvent>]| {
+            let out = OutputBuses { main: Main::Mono(&mut buf), mic: None, piezo: None };
+            e.render(Transport::default(), changes, events, out).unwrap();
+        };
+    let at_0 = |event| Timed { offset_samples: 0, event };
+    block(&mut e, &[], &[at_0(on_course(40, 0)), at_0(bend(0, 1.0))]);
+    let range = Timed {
+        offset_samples: 0,
+        event: ControlChange { control: Control::BendRange, target: 12.0, duration_samples: 0 },
+    };
+    block(&mut e, &[range], &[]);
+    block(&mut e, &[], &[at_0(bend(0, 1.0))]);
+    let ratios: Vec<f32> = wave_speeds(&e).iter().map(|w| w.2).collect();
+    // The strike, the bend that follows it on the same sample, then the bend at the new range.
+    assert_eq!(ratios, [1.0, ratio(2.0), ratio(12.0)], "the range change alone moves nothing");
+}
+
+#[test]
+fn note_tuning_reaches_its_note_adds_to_the_bend_and_is_clamped_and_counted() {
+    let mut e = engine(&steel6(), 1);
+    let tune =
+        |key: u8, semitones| AcousticEvent::NoteTuning { target: note(key).into(), semitones };
+    let events = [
+        (0, on_course(40, 0)),
+        (0, on_course(45, 1)),
+        (10, tune(45, 0.5)),
+        (20, bend(0, 1.0)),
+        (30, tune(45, 30.0)),
+        (40, tune(99, 1.0)), // nothing held on that key
+        // A new attack on the course starts with no tuning of its own.
+        (50, off(45)),
+        (60, on_course(46, 1)),
+    ];
+    play(&mut e, &events, 100, &[64]);
+    assert_eq!(
+        wave_speeds(&e),
+        [
+            (0, 0, 1.0, 0),
+            (0, 1, 1.0, 0),
+            (10, 1, ratio(0.5), 16),
+            (20, 0, ratio(2.0), 16),
+            (20, 1, ratio(2.5), 16),
+            (30, 1, 4.0, 16),
+            (60, 1, ratio(2.0), 0),
+        ]
+    );
+    assert_eq!(e.counters().pitch_clamps, 1);
+}
+
+#[test]
+fn a_selector_tunes_every_match_and_the_pair_detune_is_added_on_the_second_member() {
+    let mut controls = Controls::default();
+    controls.set(Control::PiezoMix, 1.0);
+    controls.set(Control::PairDetuneCents, 6.0);
+    let mut e: Fake = Engine::prepare(&steel12(), 48_000.0, 64, controls, 1).unwrap();
+    let all = NoteTarget::Matching { channel: Some(0), key: None, note_id: None };
+    let events = [
+        (0, on_course(40, 0)),
+        (0, on_course(45, 1)),
+        (200, AcousticEvent::NoteTuning { target: all, semitones: -1.0 }),
+    ];
+    play(&mut e, &events, 300, &[64]);
+    let detuned = ratio(0.06);
+    assert_eq!(
+        wave_speeds(&e),
+        [
+            (0, 0, 1.0, 0),
+            (0, 2, 1.0, 0),
+            (96, 1, detuned, 0),
+            (96, 3, detuned, 0),
+            (200, 0, ratio(-1.0), 16),
+            (200, 1, ratio(-0.94), 16),
+            (200, 2, ratio(-1.0), 16),
+            (200, 3, ratio(-0.94), 16),
+        ]
+    );
+}
+
+#[test]
+fn bends_and_tuning_are_identical_for_every_block_cut() {
+    let mut events = vec![(0, cc(64, 127))];
+    events.extend(E_MAJOR.iter().map(|&k| (0, on(k, Stroke::Down))));
+    for i in 0..200u64 {
+        let amount = ((i as f32) * 0.37).sin();
+        events.push((100 + i * 13, bend(0, amount)));
+        if i % 7 == 0 {
+            let target = note(E_MAJOR[(i % 6) as usize]).into();
+            events.push((
+                100 + i * 13,
+                AcousticEvent::NoteTuning { target, semitones: amount * 3.0 },
+            ));
+        }
+    }
+    events.sort_by_key(|e| e.0);
+    let run = |sizes: &[usize]| {
+        let mut e = engine(&steel12(), 1);
+        let audio = play(&mut e, &events, 3000, sizes);
+        assert!(!e.bank().log_overflowed);
+        (audio, e.bank().log.clone(), e.counters())
+    };
+    let reference = run(&[1]);
+    assert!(
+        reference.1.iter().filter(|(_, c)| matches!(c, BankCall::WaveSpeed { .. })).count() > 2000
+    );
+    for sizes in [&[64][..], &[512], &[7, 1, 300, 64, 65, 2, 129]] {
+        assert!(reference == run(sizes), "host blocks {sizes:?} changed the result");
+    }
+}
+
+/// Pressure is damping (brief): it damps the course of the held note it targets and nothing
+/// else, and the release still applies the release damping.
+#[test]
+fn pressure_damps_the_held_note_it_targets() {
+    let mut e = engine(&steel12(), 1);
+    let press = |key: u8, amount| AcousticEvent::Pressure { target: note(key).into(), amount };
+    let events = [
+        (0, on_course(40, 0)),
+        (0, on_course(45, 1)),
+        (200, press(45, 0.3)),
+        (300, press(45, 0.0)),
+        (400, press(99, 1.0)), // nothing held on that key
+        (500, off(45)),
+        (600, press(45, 1.0)), // released: no longer a target
+    ];
+    play(&mut e, &events, 700, &[64]);
+    let after_strikes: Vec<_> = dampings(&e).into_iter().filter(|d| d.0 >= 200).collect();
+    assert_eq!(after_strikes, [(200, 2, 0.3), (200, 3, 0.3), (500, 2, 0.5), (500, 3, 0.5)]);
+    // Pressure back at zero lets the course ring again.
+    let lifted = e.bank().log.iter().filter(|(t, c)| {
+        *t == 300 && matches!(c, BankCall::Damping { member: 2 | 3, amount } if *amount == 0.0)
+    });
+    assert_eq!(lifted.count(), 2);
+    assert_eq!(e.diagnostics().unsupported, 0);
+}
+
+/// Codex: pressure between the two members of a pair reaches the partner when it strikes; a
+/// retake clears it; another channel's note is not a target.
+#[test]
+fn pressure_follows_the_pair_is_cleared_by_a_retake_and_stays_on_its_channel() {
+    let all_dampings = |e: &Fake| -> Vec<(u64, u8, f32)> {
+        e.bank()
+            .log
+            .iter()
+            .filter_map(|(t, c)| match c {
+                BankCall::Damping { member, amount } => Some((*t, *member, *amount)),
+                _ => None,
+            })
+            .collect()
+    };
+    let press = |channel: u8, key: u8, amount| AcousticEvent::Pressure {
+        target: Note { channel, key, note_id: None }.into(),
+        amount,
+    };
+    let mut e = engine(&steel12(), 1);
+    let events = [
+        (0, cc(64, 127)),
+        (0, on_course(40, 0)),
+        // Between the first member (0) and its partner (96).
+        (40, press(0, 40, 0.6)),
+        // The same key number on another channel holds nothing.
+        (50, press(5, 40, 1.0)),
+        // A second attack on the course: the pressure of the old note is gone.
+        (300, on_course(41, 0)),
+    ];
+    play(&mut e, &events, 500, &[64]);
+    assert_eq!(
+        all_dampings(&e),
+        [
+            (0, 0, 0.0),
+            (40, 0, 0.6),
+            (40, 1, 0.6),
+            (96, 1, 0.6), // the partner strikes already pressed
+            (300, 0, 0.0),
+            (396, 1, 0.0),
+        ]
+    );
+    assert_eq!(excites(&e), [(0, 0), (96, 1), (300, 0), (396, 1)]);
+}
+
+/// Codex's probe at the first pressure commit, kept under its name: pressure applied between
+/// the two members of a pair is still on the partner after it strikes.
+#[test]
+fn codex_pressure_between_pair_members() {
+    let mut e = engine(&steel12(), 1);
+    let events = [
+        (0, on_course(40, 0)),
+        (48, AcousticEvent::Pressure { target: note(40).into(), amount: 0.75 }),
+    ];
+    play(&mut e, &events, 128, &[64]);
+    assert_eq!(excites(&e), [(0, 0), (96, 1)]);
+    let mut last = [None; 2];
+    for (_, call) in &e.bank().log {
+        if let BankCall::Damping { member, amount } = call {
+            last[usize::from(*member)] = Some(*amount);
+        }
+    }
+    assert_eq!(last, [Some(0.75); 2]);
+}
+
+// --- Control ramps ---
+
+fn ramp(control: Control, target: f32, duration_samples: u32) -> ControlChange {
+    ControlChange { control, target, duration_samples }
+}
+
+/// Renders `frames` in blocks of `sizes` with control changes at absolute samples, and returns
+/// `(sample, value)` of `watch` at every block edge where the value had changed.
+fn run_ramps(
+    e: &mut Fake,
+    changes: &[(u64, ControlChange)],
+    frames: u64,
+    sizes: &[usize],
+    watch: Control,
+) -> Vec<(u64, f32)> {
+    let mut seen = vec![(0, e.controls().get(watch))];
+    let (mut at, mut turn) = (0u64, 0);
+    let mut buf = vec![0.0f32; 8192];
+    while at < frames {
+        let n = (sizes[turn % sizes.len()] as u64).min(frames - at) as usize;
+        turn += 1;
+        let timed: Vec<Timed<ControlChange>> = changes
+            .iter()
+            .filter(|(t, _)| *t >= at && *t < at + n as u64)
+            .map(|(t, c)| Timed { offset_samples: (*t - at) as u32, event: *c })
+            .collect();
+        let out = OutputBuses { main: Main::Mono(&mut buf[..n]), mic: None, piezo: None };
+        e.render(Transport::default(), &timed, &[], out).unwrap();
+        at += n as u64;
+        let value = e.controls().get(watch);
+        if seen.last().unwrap().1 != value {
+            seen.push((at, value));
+        }
+    }
+    seen
+}
+
+#[test]
+fn a_ramp_moves_on_the_control_grid_and_lands_on_its_target() {
+    let mut e = engine(&steel6(), 1);
+    // Gain from its default of -6 dB to -8 dB over 40 samples, starting at sample 5: steps at
+    // 21 and 37, the target at 45.
+    let changes = [(5, ramp(Control::GainDb, -8.0, 40))];
+    let seen = run_ramps(&mut e, &changes, 64, &[1], Control::GainDb);
+    assert_eq!(seen, [(0, -6.0), (21, -6.8), (37, -7.6), (45, -8.0)]);
+    assert_eq!(e.diagnostics().unsupported, 0);
+    assert_eq!(e.counters(), RenderCounters::default());
+}
+
+#[test]
+fn a_ramp_runs_across_blocks_and_a_new_change_starts_from_where_it_is() {
+    let mut e = engine(&steel6(), 1);
+    let changes = [
+        (0, ramp(Control::GainDb, -12.0, 96)),
+        // Half-way: the value is -9. A step ends the ramp; a later ramp starts from the step.
+        (48, ramp(Control::GainDb, -3.0, 0)),
+        (64, ramp(Control::GainDb, -4.0, 32)),
+    ];
+    let seen = run_ramps(&mut e, &changes, 128, &[16], Control::GainDb);
+    assert_eq!(
+        seen,
+        [(0, -6.0), (16, -7.0), (32, -8.0), (48, -9.0), (64, -3.0), (80, -3.5), (96, -4.0)],
+        "the value is read after each 16-sample block"
+    );
+}
+
+#[test]
+fn a_ramp_is_clamped_refuses_nonfinite_targets_and_steps_discrete_controls() {
+    let mut e = engine(&steel6(), 1);
+    let changes = [
+        (0, ramp(Control::BendRange, 7.0, 4800)), // discrete: steps
+        (0, ramp(Control::GainDb, f32::NAN, 100)),
+        (0, ramp(Control::PiezoMix, 9.0, 32)), // clamped to 1
+    ];
+    run_ramps(&mut e, &changes, 64, &[64], Control::PiezoMix);
+    assert_eq!(e.controls().get(Control::BendRange), 7.0);
+    assert_eq!(e.controls().get(Control::GainDb), -6.0, "the default is kept");
+    assert_eq!(e.controls().get(Control::PiezoMix), 1.0);
+    assert_eq!(e.counters().invalid, 1);
+}
+
+#[test]
+fn a_reference_pitch_ramp_retunes_the_bank_step_by_step() {
+    let mut e = engine(&steel6(), 1);
+    let changes = [(0, ramp(Control::ReferenceHz, 444.0, 64))];
+    run_ramps(&mut e, &changes, 100, &[7, 64, 3], Control::ReferenceHz);
+    let calls: Vec<(u64, f32)> = e
+        .bank()
+        .log
+        .iter()
+        .filter_map(|(t, c)| match c {
+            BankCall::ReferenceHz(hz) => Some((*t, *hz)),
+            _ => None,
+        })
+        .collect();
+    // The first call is prepare's.
+    assert_eq!(calls, [(0, 440.0), (16, 441.0), (32, 442.0), (48, 443.0), (64, 444.0)]);
+}
+
+#[test]
+fn ramps_are_identical_for_every_block_cut() {
+    let mut events = vec![(0, cc(64, 127))];
+    events.extend(E_MAJOR.iter().map(|&k| (0, on(k, Stroke::Down))));
+    events.extend(E_MAJOR.iter().map(|&k| (700, on(k, Stroke::Up))));
+    let changes = [
+        (3u64, ramp(Control::GainDb, -9.0, 1000)),
+        (3, ramp(Control::PiezoMix, 0.2, 333)),
+        (130, ramp(Control::PluckPosM, 0.05, 700)),
+        (400, ramp(Control::ReferenceHz, 432.0, 517)),
+        (650, ramp(Control::GainDb, 3.0, 90)),
+    ];
+    let run = |sizes: &[usize]| {
+        let mut e = engine(&steel12(), 1);
+        let (mut at, mut turn, frames) = (0u64, 0, 1500u64);
+        let mut audio = Vec::new();
+        let mut buf = vec![0.0f32; 8192];
+        while at < frames {
+            let n = (sizes[turn % sizes.len()] as u64).min(frames - at) as usize;
+            turn += 1;
+            let inside = |t: u64| t >= at && t < at + n as u64;
+            let c: Vec<_> = changes
+                .iter()
+                .filter(|(t, _)| inside(*t))
+                .map(|(t, c)| Timed { offset_samples: (*t - at) as u32, event: *c })
+                .collect();
+            let ev: Vec<_> = events
+                .iter()
+                .filter(|(t, _)| inside(*t))
+                .map(|(t, e)| Timed { offset_samples: (*t - at) as u32, event: *e })
+                .collect();
+            let out = OutputBuses { main: Main::Mono(&mut buf[..n]), mic: None, piezo: None };
+            e.render(Transport::default(), &c, &ev, out).unwrap();
+            audio.extend_from_slice(&buf[..n]);
+            at += n as u64;
+        }
+        assert!(!e.bank().log_overflowed);
+        (audio, e.bank().log.clone(), e.counters(), e.controls())
+    };
+    let reference = run(&[1]);
+    for sizes in [&[64][..], &[512], &[7, 1, 300, 64, 65, 2, 129]] {
+        assert!(reference == run(sizes), "host blocks {sizes:?} changed the result");
+    }
+}
+
+/// Codex: a ramp replaced on one of its grid steps, or on its last sample, starts from the
+/// same value for every block size.
+#[test]
+fn codex_ramp_replacement_on_grid_and_at_endpoint() {
+    for at in [32, 64] {
+        let run = |sizes: &[usize]| {
+            let mut e = engine(&steel6(), 1);
+            let changes =
+                [(0, ramp(Control::GainDb, -14., 64)), (at, ramp(Control::GainDb, 0., 32))];
+            run_ramps(&mut e, &changes, at + 16, sizes, Control::GainDb);
+            e.controls().get(Control::GainDb)
+        };
+        assert_eq!(run(&[128]), run(&[1]), "at {at}");
+        assert_eq!(run(&[128]), (-6. - at as f32 / 8.) * 0.5);
+    }
+}
+
+/// Codex: a reset keeps the value a ramp had reached and stops the ramp.
+#[test]
+fn codex_ramp_reset_keeps_current_value() {
+    let mut e = engine(&steel6(), 1);
+    run_ramps(&mut e, &[(0, ramp(Control::GainDb, -14., 64))], 32, &[64], Control::GainDb);
+    assert_eq!(e.controls().get(Control::GainDb), -10.);
+    e.reset();
+    assert_eq!(e.controls().get(Control::GainDb), -10.);
+    run_ramps(&mut e, &[], 64, &[64], Control::GainDb);
+    assert_eq!(e.controls().get(Control::GainDb), -10., "the ramp does not resume");
 }

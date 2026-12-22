@@ -227,6 +227,12 @@ fn engine_render_neither_allocates_nor_frees() {
     a.push(at(5, AcousticEvent::BodyKnock { strength: 0.5, brightness: 0.5 }));
     a.extend(chord.iter().map(|&k| at(20, off(k, 0))));
     a.extend(chord.iter().map(|&k| at(40, on(k, 0))));
+    // Bend, tuning past the pitch clamp, and pressure on held notes.
+    let held = NoteTarget::Oldest { channel: 0, key: 52 };
+    a.push(at(42, AcousticEvent::Bend { channel: 0, amount: 0.7 }));
+    a.push(at(43, AcousticEvent::NoteTuning { target: held, semitones: 40.0 }));
+    a.push(at(44, AcousticEvent::Pressure { target: held, amount: 0.4 }));
+    a.push(at(45, AcousticEvent::Bend { channel: 0, amount: 0.0 }));
     a.push(at(50, AcousticEvent::Choke { target: NoteTarget::Oldest { channel: 0, key: 64 } }));
     a.push(at(60, cc(120, 0)));
     // More attacks than the ledger holds, then a wildcard release, then keys on the boundary.
@@ -247,10 +253,18 @@ fn engine_render_neither_allocates_nor_frees() {
         event: ControlChange { control, target, duration_samples: 0 },
     };
     let to_triggered = [change(Control::StrumMode, 1.0), change(Control::Capo, 2.0)];
+    // Ramps that outlast the block, one of them replaced while it runs.
+    let ramp = |control, target, duration_samples| Timed {
+        offset_samples: 0,
+        event: ControlChange { control, target, duration_samples },
+    };
     let to_direct = [
         change(Control::StrumMode, 0.0),
         change(Control::ReferenceHz, 432.0),
         change(Control::Capo, 0.0),
+        ramp(Control::GainDb, -12.0, 700),
+        ramp(Control::ReferenceHz, 440.0, 333),
+        ramp(Control::PluckPosM, 0.05, 90),
     ];
 
     let mut controls = Controls::default();
