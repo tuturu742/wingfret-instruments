@@ -147,9 +147,22 @@ pub struct AcousticExcitation {
     /// Normalized physical drive after velocity mapping. The bank applies it linearly.
     pub strength: f32,
     pub kind: AcousticExcitationKind,
+    /// Contact duration in milliseconds. See [Self::bounded_contact_ms].
     pub contact_ms: f32,
     pub upstroke: bool,
 }
+
+impl AcousticExcitation {
+    /// Duration at the anchor velocity and fallback for nonfinite input.
+    pub const DEFAULT_CONTACT_MS: f32 = 1.0;
+
+    /// Shared by the performance engine and the bank, which also accepts direct strikes.
+    #[inline]
+    pub fn bounded_contact_ms(contact_ms: f32) -> f32 {
+        if contact_ms.is_finite() { contact_ms.clamp(0.1, 10.0) } else { Self::DEFAULT_CONTACT_MS }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodyKnock {
     pub seed: u32,
@@ -228,6 +241,16 @@ pub trait Transducers: Sized + Send {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn contact_duration_preserves_valid_values_and_recovers_from_nonfinite_input() {
+        for (input, expected) in [(-1.0, 0.1), (0.1, 0.1), (2.5, 2.5), (10.0, 10.0), (12.0, 10.0)] {
+            assert_eq!(AcousticExcitation::bounded_contact_ms(input), expected);
+        }
+        for input in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(AcousticExcitation::bounded_contact_ms(input), 1.0);
+        }
+    }
+
     #[test]
     fn nominal_pitch_drives_tension() {
         let mut m = MemberDef {
