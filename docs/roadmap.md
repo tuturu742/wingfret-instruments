@@ -462,6 +462,11 @@ and writes a stereo float WAV file. It refuses a performance whose courses are n
 model's, or whose output would be the performance file. The file is one frame longer than
 the stated duration, which a measurement over that duration leaves out. Until the launch models have body modes the mic path is silent, so a performance
 must set `piezo_mix` above zero to be heard; the tool warns when a render is silent.
+`--body <file.json>` puts a body from a local file on the named model for that render: one to
+six modes and, if given, the high-frequency radiation gain and corner and the piezo trim. It
+is for hearing a candidate body before it is in the repository. A file with a missing or
+misspelt field, or a value that is not a finite number inside the stated limits, is refused
+before anything is written; nothing is clamped, so a render is of the body in the file.
 
 In local six-mode body trials, isolated open G3 exceeded the ±1 cent target on
 both steel models. Test phase correction or reduced coupling near resonance
