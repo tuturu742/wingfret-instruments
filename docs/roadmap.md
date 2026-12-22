@@ -319,7 +319,9 @@ every one of them: within 0.002 cents, 0.02 dB and 0.012 dB of the 48 kHz
 render on 21 notes of the seven models, unison courses apart. Linux CI checks
 that both electric plugin files are present and nonempty. For each registered
 class it compares CLAP and VST3 preset names and state bytes, then checks the
-VST3 preset class ID against the registry. Multi-bundle
+VST3 preset class ID against the registry. The exporter's read-only `--check`
+compares each class directory with the factory catalogue, catching missing,
+extra or outdated presets even when both formats agree. Multi-bundle
 packaging checks and native host tests remain open.
 
 ## Acoustic development
