@@ -186,7 +186,7 @@ fn the_steepest_slopes_keep_headroom_at_both_velocity_ends() {
                     least = least.min(change);
                     assert!(bright <= 1.0, "{name} course {course} {gesture:?}: peak {bright}");
                     assert!(
-                        (-9.0..=6.0).contains(&change),
+                        (-9.0..=3.0).contains(&change),
                         "{name} course {course} {gesture:?} at {velocity}: {change:+.1} dB"
                     );
                 }

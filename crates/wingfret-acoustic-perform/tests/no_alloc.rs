@@ -296,6 +296,7 @@ fn engine_render_neither_allocates_nor_frees() {
 
     let mut controls = Controls::default();
     controls.set(Control::PiezoMix, 1.0);
+    controls.set(Control::Variation, 1.0);
     let mut e: Engine<FakeBank, FakeTransducers> =
         Engine::prepare(&def, 48_000.0, 256, controls, 7).unwrap();
     let (mut l, mut right, mut piezo) = ([0.0_f32; 256], [0.0_f32; 256], [0.0_f32; 256]);

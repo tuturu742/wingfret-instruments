@@ -264,6 +264,12 @@ fn the_fundamental_stays_away_after_the_finger_lifts() {
                 assert!(open_fundamental > 1e-6 && harmonic > 1e-6, "{what}: nothing to measure");
                 let removed_db = db(level(&audio, 1.0) / open_fundamental);
                 let ratio_db = db(level(&audio, 1.0) / harmonic);
+                // Measured -46.5 dB on the launch definitions, whose brightness slopes are zero
+                // (-42.7 dB before the bass strings got eight dispersion stages).
+                // GLM read -39.8 dB at the softest velocity with both slopes at their maximum,
+                // on the earlier bank:
+                // whoever sets the slopes will meet this limit and should decide it then, with
+                // the fitted values in hand.
                 assert!(removed_db <= -40.0, "{what}: {removed_db:.1} dB of the open note's");
                 assert!(ratio_db <= -20.0, "{what}: {ratio_db:.1} dB under the harmonic");
                 worst_removed = worst_removed.max(removed_db);

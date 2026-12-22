@@ -365,8 +365,22 @@ Stiffness sharpens every partial further, by up to
 are right is for the fit to say. On an octave pair both strings are touched, so the course
 sounds the harmonic and its octave. Fretted harmonics are not supported.
 
-Still to do in the engine: seeded variation between strikes, and checks of taps and knocks
-against a pluck.
+The `variation` control, off by default, gives each strike small seeded differences: up to
+1.5 dB of strength either way, 2 mm of pluck position on plucked gestures and 0.08 of pick
+stiffness at full amount. Timing is never varied. The values are a function of the seed, the
+count of course attacks since the reset or the last transport jump, and the string, so a
+knock, a refused note or the host's block size cannot change them; an inserted note does move
+the later ones on by one. A jump restarts the count from the song position, so a passage
+sounds the same each time it is reached. The two strings of a pair share strength and
+stiffness. Through the bank at full amount the fundamental of a repeated open note moves by
+at most 2.4 dB and no partial within 30 dB of the strongest by more than 4.6 dB. The position
+range is small because of the twelve-string's unison B course: its default pair delay is
+177.8 degrees of the fundamental, next to cancellation, and with each string struck at its
+own place the fundamental moved by 8.0 dB at 8 mm and 4.1 dB at 4 mm. A wider range, perhaps
+with one position for both strings of a pair, is a listening question. The amounts are starting values for the ear,
+and the shipped default amount is a preset decision.
+
+Still to do in the engine: checks of taps and knocks against a pluck.
 
 In local six-mode body trials, isolated open G3 exceeded the ±1 cent target on
 both steel models. Test phase correction or reduced coupling near resonance

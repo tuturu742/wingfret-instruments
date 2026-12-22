@@ -13,6 +13,7 @@
 use crate::ledger::{Entry, LEDGER_CAPACITY, Ledger, Rejected, UNASSIGNED};
 use crate::pairs::{Pairs, Strike};
 use crate::solver::{Board, CourseUse, HAND_REACH_FRETS, Occupancy, Placement, Request, Solver};
+use crate::variation::Captured;
 use wingfret_acoustic_def::{
     AcousticDef, AcousticEvent, AcousticExcitation, AcousticExcitationKind, AcousticTermination,
     AcousticVoiceBank, BodyKnock, BridgePortOutput, CONTROL_GRID_SAMPLES, Control, ControlChange,
@@ -99,6 +100,8 @@ struct CourseState {
     stroke: Stroke,
     /// The owning note ended under this channel's pedal; damp when the pedal lifts.
     damp_at_pedal_up: Option<u8>,
+    /// Strike variation as captured at the attack; a delayed partner reads it from here.
+    variation: Captured,
 }
 
 pub struct Engine<B, T> {
@@ -139,6 +142,9 @@ pub struct Engine<B, T> {
     velocity_exponent: f32,
     velocity_hardness: f32,
     velocity_contact_octaves: f32,
+    /// Course attacks since the reset or the last transport jump, and what that jump set.
+    attacks: u64,
+    epoch: u64,
     counters: RenderCounters,
     diagnostics: Diagnostics,
 }
@@ -163,6 +169,7 @@ const IDLE: CourseState = CourseState {
     gesture: Gesture::Pick,
     stroke: Stroke::Down,
     damp_at_pedal_up: None,
+    variation: Captured::NONE,
 };
 
 const BLANK: Entry = Entry {
@@ -386,6 +393,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 gesture,
                 stroke,
                 damp_at_pedal_up: None,
+                variation: self.capture_variation(),
             };
             if stop_frets > self.first_fret[c].max(board.capo) {
                 // As the electric plugins track it: the hand moves only as far as it must.
@@ -474,10 +482,11 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
         let kind = match state.gesture {
             Gesture::Pick | Gesture::Harmonic => {
                 let hardness = self.controls.get(Control::Hardness);
-                let stiffness = if self.velocity_hardness == 0.0 {
+                let offset = state.variation.stiffness_offset();
+                let stiffness = if self.velocity_hardness == 0.0 && offset == 0.0 {
                     hardness
                 } else {
-                    (hardness + above_anchor * self.velocity_hardness).clamp(0.0, 1.0)
+                    (hardness + above_anchor * self.velocity_hardness + offset).clamp(0.0, 1.0)
                 };
                 AcousticExcitationKind::Pick { stiffness }
             }
@@ -500,6 +509,13 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
             CONTACT_MS
         };
         let mut position_m = self.controls.get(Control::PluckPosM);
+        // Variation moves a plucked strike along the string, inside the control's own range
+        // and before the harmonic's limit below, which therefore still holds.
+        let moved_m = state.variation.position_offset_m(member);
+        if plucked && moved_m != 0.0 {
+            let spec = Control::PluckPosM.spec();
+            position_m = (position_m + moved_m).clamp(spec.min, spec.max);
+        }
         if state.partial >= 2 {
             // Strike no further from the saddle than the partial's first antinode, a quarter
             // of its wavelength. Beyond it the strike nears the partial's own node and the
@@ -514,7 +530,9 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
             member,
             &AcousticExcitation {
                 position_m,
-                strength: self.strength(state.velocity),
+                // Variation scales the strength of every gesture; it never passes full.
+                strength: (self.strength(state.velocity) * state.variation.strength_gain())
+                    .min(1.0),
                 kind,
                 contact_ms,
                 upstroke: state.stroke == Stroke::Up,
@@ -611,6 +629,20 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
             velocity
         } else {
             velocity.clamp(0.0, 1.0).powf(self.velocity_exponent)
+        }
+    }
+
+    /// What the next course attack captures: the control's value now and the attack's index.
+    /// The index advances at zero amount too, so turning the control up mid-song does not
+    /// change which values the later attacks get.
+    fn capture_variation(&mut self) -> Captured {
+        let index = self.attacks;
+        self.attacks = self.attacks.wrapping_add(1);
+        Captured {
+            amount: self.controls.get(Control::Variation).clamp(0.0, 1.0),
+            seed: self.seed,
+            epoch: self.epoch,
+            index,
         }
     }
 
@@ -868,6 +900,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 gesture: step.gesture,
                 stroke: step.stroke,
                 damp_at_pedal_up: self.course[c].damp_at_pedal_up,
+                variation: self.capture_variation(),
             };
             let capo = self.controls.get(Control::Capo) as u8;
             if step.stop_frets > self.first_fret[c].max(capo) {
@@ -1057,6 +1090,8 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
             } else {
                 0.0
             },
+            attacks: 0,
+            epoch: 0,
             counters: RenderCounters::default(),
             diagnostics: Diagnostics::default(),
         };
@@ -1086,6 +1121,14 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
             // dropped; its releases, chokes and controllers still apply, so nothing sticks.
             self.pairs.cancel_all();
             self.cancel_sweep();
+            // Variation restarts from the song position, so a passage sounds the same each
+            // time it is reached by a jump. No position, a non-finite one and either zero
+            // all count as the start.
+            self.attacks = 0;
+            self.epoch = match transport.pos_beats {
+                Some(beats) if beats.is_finite() && beats != 0.0 => beats.to_bits(),
+                _ => 0,
+            };
             // What is kept is closed up in order, so events queued after the jump follow it.
             let mut kept = 0;
             for i in 0..CARRY_EVENTS {
@@ -1246,6 +1289,8 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
         self.carried_changes = [None; CARRY_CHANGES];
         self.clock = 0;
         self.random = self.seed;
+        self.attacks = 0;
+        self.epoch = 0;
         self.counters = RenderCounters::default();
         self.diagnostics = Diagnostics::default();
     }
