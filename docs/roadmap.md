@@ -313,7 +313,10 @@ provisional acoustic identities. Workspace tests check the electric classes,
 state versions, preset namespaces and bundler coverage. The electric plugin
 uses the registry only in tests. Linux CI cross-checks the acoustic definition,
 model, core and performance libraries for Windows x86-64 and macOS ARM64.
-The model tests render at 44.1, 48, 88.2, 96, 176.4 and 192 kHz. Per-bundle
+The model tests render at 44.1, 48, 88.2, 96, 176.4 and 192 kHz,
+and through the engine the same open note keeps its pitch, level and fall at
+every one of them: within 0.002 cents, 0.02 dB and 0.012 dB of the 48 kHz
+render on 21 notes of the seven models, unison courses apart. Per-bundle
 packaging checks and native host tests remain open.
 
 ## Acoustic development
