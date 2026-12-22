@@ -79,7 +79,7 @@ impl Layout {
         mic: &mut [&mut [f32]],
         piezo: &mut [&mut [f32]],
     ) -> Result<BlockStatus, RenderError> {
-        if frames == 0 && main.iter().chain(mic.iter()).chain(piezo.iter()).all(|c| c.is_empty()) {
+        if frames == 0 {
             engine.render_discard(transport, changes, events, 0)?;
             return Ok(BlockStatus::Flushed);
         }
@@ -90,14 +90,15 @@ impl Layout {
             return Ok(BlockStatus::Rendered);
         }
         // A zero-frame substitute here would lose every event after offset zero.
-        fn silence(bus: &mut [&mut [f32]]) {
+        fn silence(bus: &mut [&mut [f32]], frames: usize) {
             for channel in bus {
-                channel.fill(0.);
+                let active = frames.min(channel.len());
+                channel[..active].fill(0.);
             }
         }
-        silence(main);
-        silence(mic);
-        silence(piezo);
+        silence(main, frames);
+        silence(mic, frames);
+        silence(piezo, frames);
         engine.render_discard(transport, changes, events, frames)?;
         Ok(BlockStatus::InvalidLayout)
     }

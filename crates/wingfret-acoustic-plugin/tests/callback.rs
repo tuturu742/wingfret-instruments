@@ -175,3 +175,33 @@ fn host_frame_count_takes_precedence_over_a_consistently_short_bus() {
         .unwrap();
     assert!(tail(&mut e) == tail(&mut direct));
 }
+
+#[test]
+fn no_writes_outside_the_host_block_even_with_invalid_channels() {
+    let mut engine = held();
+    for frames in [0, 3] {
+        let mut main = [1.; 8];
+        let mut mic = [2.; 7];
+        let mut piezo = [3.; 6];
+        let status = Layout::StereoWithStems
+            .process(
+                &mut engine,
+                frames,
+                Transport::default(),
+                &[],
+                &[],
+                &mut [&mut main],
+                &mut [&mut mic],
+                &mut [&mut piezo],
+            )
+            .unwrap();
+        assert_eq!(
+            status,
+            if frames == 0 { BlockStatus::Flushed } else { BlockStatus::InvalidLayout }
+        );
+        for (bus, sentinel) in [(&main[..], 1.), (&mic[..], 2.), (&piezo[..], 3.)] {
+            assert!(bus[..frames].iter().all(|&x| x == 0.));
+            assert!(bus[frames..].iter().all(|&x| x == sentinel));
+        }
+    }
+}

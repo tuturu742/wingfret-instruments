@@ -229,6 +229,8 @@ pub struct MicControls {
 pub trait Transducers: Sized + Send {
     type Error: core::fmt::Debug;
     fn prepare(def: &AcousticDef, rate_hz: f32, max_block: usize) -> Result<Self, Self::Error>;
+    /// Advance all stem histories even with mono Main or disconnected outputs.
+    /// Reconnecting a stem after a discarded block must preserve its delay and filter state.
     fn process(&mut self, port: &[BridgePortOutput], controls: &MicControls, out: OutputBuses<'_>);
     fn knock_noise(&mut self, knock: &BodyKnock);
     /// Use a 1e-6 full-scale amplitude floor (−120 dBFS) across all outputs.

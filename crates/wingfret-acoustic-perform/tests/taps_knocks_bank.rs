@@ -438,3 +438,48 @@ fn a_full_knock_stays_under_full_scale() {
         assert!(peak(&k) <= 0.5, "mix {mix}: peak {:.2}", peak(&k));
     }
 }
+
+#[test]
+fn reconnecting_every_output_after_discard_preserves_the_body_and_stem_tails() {
+    type Steel = Engine<AcousticBank, AcousticTransducers>;
+    let mut controls = Controls::default();
+    controls.set(Control::PiezoMix, 0.5);
+    let prepare = || Steel::prepare(&coupled(), FS as f32, 32, controls, 67).unwrap();
+    let mut reference = prepare();
+    let mut discarded = prepare();
+    let events = [
+        Timed {
+            offset_samples: 17,
+            event: AcousticEvent::NoteOn {
+                note: Note { channel: 0, key: 42, note_id: None },
+                velocity: 0.8,
+                course: Some(CourseIndex(0)),
+                stroke: Stroke::Down,
+                gesture: Gesture::StringTap,
+            },
+        },
+        Timed {
+            offset_samples: 480,
+            event: AcousticEvent::BodyKnock { strength: 0.7, brightness: 0.5 },
+        },
+    ];
+    let full = |e: &mut Steel, frames, events: &[Timed<AcousticEvent>]| {
+        let mut audio = [(); 5].map(|_| vec![f32::NAN; frames]);
+        let [l, r, ml, mr, p] = &mut audio;
+        let out = OutputBuses { main: Main::Stereo(l, r), mic: Some((ml, mr)), piezo: Some(p) };
+        e.render(Transport::default(), &[], events, out).unwrap();
+        audio
+    };
+    full(&mut reference, 513, &events);
+    discarded.render_discard(Transport::default(), &[], &events, 513).unwrap();
+    assert_eq!(discarded.snapshot(), reference.snapshot());
+    let expected = full(&mut reference, 4096, &[]);
+    let actual = full(&mut discarded, 4096, &[]);
+    for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
+        assert!(a.iter().any(|x| x.abs() > 1e-6), "silent channel {i}");
+        assert!(
+            a.iter().zip(b).all(|(x, y)| x.is_finite() && x.to_bits() == y.to_bits()),
+            "channel {i}"
+        );
+    }
+}
