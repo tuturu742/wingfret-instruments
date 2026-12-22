@@ -240,9 +240,21 @@ fn the_ukulele_tunings_share_three_strings_and_the_concert_scales_its_stiffness(
 }
 
 #[test]
-fn every_model_is_linear_in_velocity_until_an_exponent_is_fitted() {
+fn each_guitar_takes_its_measured_exponent_and_the_ukuleles_stay_linear() {
+    let near = |model: &AcousticDef, want: f32| (model.velocity_exponent - want).abs() < 1e-6;
+    assert!(near(&steel6(), 1.44));
+    assert!(near(&steel12(), 1.38));
+    assert!(near(&nylon6(), 1.62));
+    for scale in [UkeScale::Concert, UkeScale::Tenor] {
+        for tuning in [UkeTuning::HighG, UkeTuning::LowG] {
+            assert_eq!(uke4(scale, tuning).velocity_exponent, 1.0);
+        }
+    }
+    // Every value is inside the range the contract validates, at both reference ends.
     for (name, model, _) in chart_tensions() {
-        assert_eq!(model.velocity_exponent, 1.0, "{name}");
+        for reference_hz in [415.0, 440.0, 466.0] {
+            assert_eq!(model.validate(reference_hz), Ok(()), "{name} at {reference_hz} Hz");
+        }
     }
 }
 
