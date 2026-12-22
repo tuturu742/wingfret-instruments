@@ -47,14 +47,36 @@ fn every_model_validates_at_both_reference_ends() {
 
 #[test]
 fn every_member_is_within_one_cent_of_its_pitch_at_zero_detune() {
-    // The brief's first-stage gate. It holds by construction while the contract derives
-    // tension from the open pitch; it stays so that a definition that ever stores tension
-    // cannot drift.
+    // The brief's first-stage gate with definition detune offsets explicitly zeroed: holds by
+    // construction while the contract derives tension from the open pitch; stays so that a
+    // definition that ever stores tension cannot drift.
     for (name, model, _) in chart_tensions() {
         for m in &model.members {
-            assert_eq!(m.detune_cents, 0.0, "{name}: member {}", m.open_midi);
-            let c = cents(ideal_hz(m), hz(m.open_midi));
-            assert!(c.abs() <= 1.0, "{name}: member {} is {c:+.3} cents", m.open_midi);
+            let mut zeroed = *m;
+            zeroed.detune_cents = 0.0;
+            let c = cents(ideal_hz(&zeroed), hz(zeroed.open_midi));
+            assert!(c.abs() <= 1.0, "{name}: member {} is {c:+.3} cents", zeroed.open_midi);
+        }
+    }
+}
+
+#[test]
+fn tuned_members_hit_their_intended_pitch_and_only_steel12_unisons_are_detuned() {
+    for (name, model, _) in chart_tensions() {
+        for (i, m) in model.members.iter().enumerate() {
+            let expected_detune =
+                if name == "steel12" && i >= 8 { if i % 2 == 0 { -1.0 } else { 1.0 } } else { 0.0 };
+            assert_eq!(
+                m.detune_cents, expected_detune,
+                "{name}: member {i} (midi {}) detune",
+                m.open_midi
+            );
+            let intended_hz = hz(m.open_midi) * 2.0f64.powf(m.detune_cents / 1200.0);
+            let err_c = cents(ideal_hz(m), intended_hz);
+            assert!(
+                err_c.abs() <= 0.01,
+                "{name}: member {i} is {err_c:+.4} cents from intended pitch"
+            );
         }
     }
 }
