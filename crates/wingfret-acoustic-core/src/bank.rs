@@ -608,31 +608,42 @@ impl AcousticVoiceBank for AcousticBank {
         let sign = if e.upstroke { -1.0 } else { 1.0 };
         let peak = sign * PLUCK_PEAK_MPS * strength * amp_scale;
 
-        // First compute exact mean so the injected velocity wave is strictly zero-mean (zero DC).
-        let mut sum_pos = 0.0f32;
-        let mut count_cells = 0usize;
-        for cell in 1..=last {
-            let cf = cell as f32;
-            let (u, right) = if cf <= half {
-                (cf / half, true)
-            } else {
-                (((n_line - cf) / half).clamp(0.0, 1.0), false)
-            };
-            sum_pos += wave_profile(u, u0, w, is_strike, right);
-            count_cells += 1;
+        // The delay line omits the time spent in the bridge and nut filters.
+        // Centre each at its physical endpoint, as in the electric waveguide.
+        // Otherwise stiff strings shorten the apparent bridge-to-pick distance.
+        let offset = 0.5 * (v.loss_delay + v.bridge_delay).max(0.0);
+        let period = n_line + 2.0 * offset + v.fold_delay;
+        let length = 0.5 * period;
+        let profile = |z: f32| {
+            let z = if z >= period { z.rem_euclid(period) } else { z };
+            let right = z <= length;
+            let u = if right { z } else { period - z };
+            wave_profile(u / length, u0, w, is_strike, right)
+        };
+        // Remove DC over the whole period, including the stretches in the filters.
+        let count = period.ceil() as usize;
+        let mean = (0..count).map(|k| profile(k as f32 * (period / count as f32))).sum::<f32>()
+            / count as f32;
+        let wave = |z| peak * (profile(z) - mean);
+        // Cell 1 is the last sample pushed. Include the extra interpolation tap.
+        for cell in 1..=last + 1 {
+            let z = (cell - 1) as f32 + offset + if cell >= v.fold { v.fold_delay } else { 0.0 };
+            v.line.add(cell, wave(z));
         }
-        let mean = if count_cells > 0 { sum_pos / count_cells as f32 } else { 0.0 };
-
-        for cell in 1..=last {
-            let cf = cell as f32;
-            let (u, right) = if cf <= half {
-                (cf / half, true)
-            } else {
-                (((n_line - cf) / half).clamp(0.0, 1.0), false)
-            };
-            let val = peak * (wave_profile(u, u0, w, is_strike, right) - mean);
-            v.line.add(cell, val);
+        // Seed the two filters from the same travelling wave. Add only the
+        // new excitation, preserving the existing state on a ringing string.
+        // The fold reads after the next push, the loss filter before it.
+        let mut disp = v.disp.zeroed();
+        let mut loss = v.loss.zeroed();
+        let preroll = |d: f32| ((4.0 * d + 64.0).min(period) as usize).min(4096);
+        for i in (1..=preroll(v.fold_delay)).rev() {
+            disp.process(wave(v.fold as f32 - 2.0 + offset + i as f32));
         }
+        for i in (1..=preroll(v.loss_delay)).rev() {
+            loss.process(wave(period - offset - 1.0 + i as f32));
+        }
+        v.disp.add_state(&disp);
+        v.loss.add_state(&loss);
 
         // If a harmonic touch was armed prior to excite, apply one immediate pass of its node
         // filter so non-harmonic modes start attenuated cleanly.
@@ -1147,6 +1158,68 @@ mod tests {
             kind: AcousticExcitationKind::Pick { stiffness: 0.6 },
             contact_ms: 1.0,
             upstroke: false,
+        }
+    }
+
+    // At 1/n of the vibrating length the nth partial has a node. Compare its
+    // saddle amplitude with the geometric mean of its two neighbours.
+    #[test]
+    fn pluck_position_tracks_physical_nodes_with_and_without_dispersion() {
+        let fs = 48_000.0;
+        for dispersive in [false, true] {
+            let mut def = steel6_def(0.0);
+            if !dispersive {
+                for member in &mut def.members {
+                    member.inharmonicity = 0.0;
+                }
+            }
+            for (s, member) in def.members.iter().enumerate() {
+                for fret in [0, 12] {
+                    let ratio = if fret == 0 { 1.0 } else { 2.0 };
+                    let f1 = open_pitch_hz(member, 440.0) * ratio;
+                    let b = f64::from(member.inharmonicity) * ratio * ratio;
+                    for n in if fret == 0 { [3, 4, 5] } else { [2, 3, 4] } {
+                        let mut bank = AcousticBank::prepare(&def, fs, 128).unwrap();
+                        if fret != 0 {
+                            bank.set_stop(
+                                s as u8,
+                                fret as f32,
+                                AcousticTermination::HardFret,
+                                Glide::default(),
+                            );
+                        }
+                        let pos_m = member.scale_length_m / ratio / f64::from(n);
+                        bank.excite(s as u8, &pluck(pos_m as f32, 0.8));
+                        let mut samples = Vec::new();
+                        for _ in 0..96 {
+                            let mut block = [BridgePortOutput::default(); 128];
+                            bank.render_port(&mut block);
+                            samples.extend(block.iter().map(|p| f64::from(p.saddle_force_n)));
+                        }
+                        let amp = |partial: i32| {
+                            let k = f64::from(partial);
+                            let hz = k * f1 * ((1.0 + b * k * k) / (1.0 + b)).sqrt();
+                            let step = 2.0 * PI * hz / f64::from(fs);
+                            let (mut re, mut im) = (0.0, 0.0);
+                            let tail = &samples[2048..];
+                            for (i, &sample) in tail.iter().enumerate() {
+                                let t = i as f64;
+                                let x =
+                                    sample * (1.0 - (2.0 * PI * t / (tail.len() - 1) as f64).cos());
+                                let (sin, cos) = (step * t).sin_cos();
+                                re += x * cos;
+                                im += x * sin;
+                            }
+                            re.hypot(im)
+                        };
+                        let notch_db = 20.0 * (amp(n) / (amp(n - 1) * amp(n + 1)).sqrt()).log10();
+                        assert!(
+                            notch_db < -18.0,
+                            "dispersion={dispersive} member={s} fret={fret} partial={n} notch={notch_db:.2} dB"
+                        );
+                    }
+                }
+            }
         }
     }
 
