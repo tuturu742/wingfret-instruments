@@ -109,7 +109,8 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
   - *Pattern*: hold a chord and a pattern strums it in time with the host (nine built-in patterns, swing);
     with the transport stopped it runs at the last tempo.
   - *Strum Voicing*: "Notes as Played", or "Guitar Chord Shapes": hold any chord (three notes are enough)
-    and it is played as a guitarist would, with muted strings.
+    and it is played as a guitarist would, with muted strings. On a seven-string or a nine-string the
+    shapes use the six highest strings and mute the rest.
   - Stroke keys right after the articulation keyswitches (base + 10 to 13): down stroke, up stroke, chuck
     (muted strings), mute.
   - "Lookahead (DAW playback)" adds 30 ms latency (reported to the host) so strums are centred on the
