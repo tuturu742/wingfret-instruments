@@ -326,7 +326,9 @@ through the bank on these models as a test of the repository waits for the share
 
 Definitions now validate a per-model velocity exponent, and the performance engine applies
 it once at the strike: strength is velocity to that power, full velocity stays full strength.
-All seven model configurations still use 1.0, a linear response.
+The three guitars start at 1.44, 1.38 and 1.62, each its reference's rise in loudness from pp
+to ff over the linear rise. The four ukulele configurations use 1.0, a linear response, until
+velocity is mapped to brightness.
 Next, fit the exponent alongside pick brightness using training notes. Check dynamics
 independently on held-out notes after freezing the model.
 

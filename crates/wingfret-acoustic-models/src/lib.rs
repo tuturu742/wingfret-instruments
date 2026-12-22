@@ -19,6 +19,9 @@
 //! * **Stiffness.** Estimated. Plain steel takes its pinned-end value times 1.25, the ratio
 //!   measured on the two plain strings of the steel reference. Wound steel takes the electric
 //!   family's value by gauge. Nylon and ukulele stiffness is read from the same renders.
+//! * **Velocity.** Each guitar takes a starting exponent for the rise of loudness with
+//!   velocity, read from its reference and exact for a linear bank. The ukuleles are linear
+//!   until the engine maps velocity to brightness, because there the two rise together.
 //! * **The fit.** None of these is fitted through the bank yet. A8a fits what the bank renders
 //!   against the renders of the reference.
 //! * **No body.** Body modes are a separate fit. Every model here has a rigid bridge, so the
@@ -27,6 +30,16 @@
 //! * **Intonation and pluck offset** are zero until measured.
 
 use wingfret_acoustic_def::{AcousticDef, CourseDef, MemberDef};
+
+/// How loud a note rises with velocity: the bank is linear, and the engine raises velocity to
+/// this power. Each guitar's is its reference's rise in RMS from pp to ff, 12.6, 12.1 and
+/// 14.3 dB, over the linear rise of 8.8 dB. A starting value, to be fitted again by A8a once
+/// velocity also drives brightness. The ukuleles stay linear: there, loudness and brightness
+/// rise together by too much to separate them from RMS alone.
+const STEEL6_VELOCITY_EXPONENT: f32 = 1.44;
+const STEEL12_VELOCITY_EXPONENT: f32 = 1.38;
+const NYLON_VELOCITY_EXPONENT: f32 = 1.62;
+const UKULELE_VELOCITY_EXPONENT: f32 = 1.0;
 
 /// Fret limits are a playable range, not physics.
 const STEEL_FRETS: u8 = 20;
@@ -161,14 +174,18 @@ fn course(members: [u8; 2], count: u8, primary_member: u8, last_fret: u8) -> Cou
     CourseDef { members, count, primary_member, first_fret: 0, last_fret }
 }
 
-fn definition(piezo_trim_db: f32, courses: Vec<CourseDef>, members: Vec<MemberDef>) -> AcousticDef {
+fn definition(
+    piezo_trim_db: f32,
+    velocity_exponent: f32,
+    courses: Vec<CourseDef>,
+    members: Vec<MemberDef>,
+) -> AcousticDef {
     AcousticDef {
         tight_timing: false,
         piezo_trim_db,
         hf_radiation_gain: 0.0,
         hf_radiation_corner_hz: 2000.0,
-        // Linear in velocity until an exponent is fitted for each model on its training notes.
-        velocity_exponent: 1.0,
+        velocity_exponent,
         courses,
         members,
         modes: Vec::new(),
@@ -194,7 +211,7 @@ pub fn steel6() -> AcousticDef {
         .map(|&(midi, density, diameter, wound)| steel(midi, scale, density, diameter, wound))
         .collect();
     let courses = (0..6).map(|i| course([i, 0], 1, 0, STEEL_FRETS)).collect();
-    definition(0.0, courses, members)
+    definition(0.0, STEEL6_VELOCITY_EXPONENT, courses, members)
 }
 
 /// Steel twelve-string: a light set, 0.008 to 0.047 inches, at a 635 mm scale.
@@ -232,7 +249,7 @@ pub fn steel12() -> AcousticDef {
             course([first, first + 1], 2, primary, STEEL_FRETS)
         })
         .collect();
-    definition(0.0, courses, members)
+    definition(0.0, STEEL12_VELOCITY_EXPONENT, courses, members)
 }
 
 /// Nylon six-string: a normal-tension set at a 650 mm scale.
@@ -260,7 +277,7 @@ pub fn nylon6() -> AcousticDef {
         })
         .collect();
     let courses = (0..6).map(|i| course([i, 0], 1, 0, NYLON_FRETS)).collect();
-    definition(4.0, courses, members)
+    definition(4.0, NYLON_VELOCITY_EXPONENT, courses, members)
 }
 
 /// Ukulele scale length.
@@ -348,7 +365,7 @@ pub fn uke4(scale: UkeScale, tuning: UkeTuning) -> AcousticDef {
         })
         .collect();
     let courses = (0..4).map(|i| course([i, 0], 1, 0, frets)).collect();
-    definition(trim_db, courses, members)
+    definition(trim_db, UKULELE_VELOCITY_EXPONENT, courses, members)
 }
 
 /// The stiffness of a string carried to another gauge, tension and scale, as `d^4 / (T L^2)`

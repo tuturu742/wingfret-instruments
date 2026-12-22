@@ -42,6 +42,11 @@ They are not all alike, so each field states its kind.
   ring. The concert takes the tenor's loss. Its stiffness follows from the tenor's by
   `d^4 / (T L^2)` of its own strings: 1.5 to 1.6 times higher on the monofilaments, 1.66 on the
   wound fourth course.
+- **Velocity: a starting exponent per guitar.** The bank is linear, and the engine raises
+  velocity to this power. Each guitar's exponent is its reference's rise in loudness from pp to
+  ff over the linear rise: 1.44, 1.38 and 1.62. A8a fits it again once velocity also drives
+  brightness. The ukuleles stay linear until then, because there loudness and brightness rise
+  together by too much to tell apart from loudness alone.
 - **Not fitted through the bank yet.** A8a fits what the bank renders against the renders of
   the reference.
 - **Frets: a playable range, not physics.** 20 for the steel models, 19 for the nylon, 15 for
