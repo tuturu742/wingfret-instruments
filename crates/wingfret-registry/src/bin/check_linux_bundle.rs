@@ -191,6 +191,9 @@ fn matching_state(clap: &[u8], vst: &[u8], id: &str) -> bool {
 
 /// Check the whole stage, and return each class with its number of matching preset pairs.
 fn check(root: &Path, bundle: &Bundle) -> io::Result<Vec<(&'static str, usize)>> {
+    // The stage is read by the names of its components. Spelled with a trailing separator or
+    // a dot in the last place, a link there is resolved by the system before it can be seen.
+    let root = root.components().as_path();
     check_top(root, bundle)?;
     check_vst3(&root.join(format!("{}.vst3", bundle.name)), bundle.name)?;
     let presets = root.join("presets");
@@ -290,8 +293,10 @@ mod stage {
 
     static STAGES: AtomicUsize = AtomicUsize::new(0);
 
-    /// A path a test owns, removed when the test ends, however it ends. A directory left
-    /// behind by a failed run would make the next run of the same name fail at its first step.
+    /// An empty directory a test created, removed with whatever the test put in it when the
+    /// test ends, however it ends. A test keeps its stage, and anything it moves out of the
+    /// stage, inside it, so nothing it did not make is ever removed. A directory left behind
+    /// by a failed run would make the next run of the same name fail at its first step.
     struct Owned(PathBuf);
 
     impl Owned {
@@ -305,12 +310,9 @@ mod stage {
             Ok(Self(root))
         }
 
-        /// A place beside this one, for the real thing that a link stands in for.
-        fn beside(&self, name: &str) -> Self {
-            Self(self.0.with_file_name(format!(
-                "{}-{name}",
-                self.0.file_name().unwrap_or_default().to_string_lossy()
-            )))
+        /// Where this test's stage goes: a directory of its own inside the one it owns.
+        fn root(&self) -> PathBuf {
+            self.0.join("stage")
         }
 
         fn path(&self) -> &Path {
@@ -320,11 +322,11 @@ mod stage {
 
     impl Drop for Owned {
         fn drop(&mut self) {
-            let _ = remove(&self.0);
+            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
-    /// Remove a path and what is in it. A link is removed as itself, not followed.
+    /// Remove a path that was moved out of a stage: the thing itself, a link not followed.
     fn remove(path: &Path) -> io::Result<()> {
         match fs::symlink_metadata(path) {
             Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
@@ -382,9 +384,10 @@ mod stage {
 
     #[test]
     fn a_clean_stage_passes_and_counts_each_class() -> io::Result<()> {
-        let root = Owned::fresh("clean")?;
-        stage(root.path())?;
-        let counted = check(root.path(), &ELECTRIC)?;
+        let work = Owned::fresh("clean")?;
+        let root = work.root();
+        stage(&root)?;
+        let counted = check(&root, &ELECTRIC)?;
         let wanted: Vec<_> = ELECTRIC.classes.iter().map(|class| (class.name, 1)).collect();
         assert_eq!(counted, wanted);
         Ok(())
@@ -404,10 +407,11 @@ mod stage {
             (format!("presets/clap/{guitar}"), "cannot read"),
             (format!("presets/clap/{guitar}/One.clap-state"), "no presets in"),
         ] {
-            let root = Owned::fresh("removed")?;
-            stage(root.path())?;
-            remove(&root.path().join(&missing))?;
-            refused(root.path(), reason);
+            let work = Owned::fresh("removed")?;
+            let root = work.root();
+            stage(&root)?;
+            remove(&root.join(&missing))?;
+            refused(&root, reason);
         }
         Ok(())
     }
@@ -419,10 +423,11 @@ mod stage {
         let library = format!("{name}.vst3/Contents/{VST3_ARCH}/{name}.so");
         // A plugin file emptied.
         for emptied in [format!("{name}.clap"), library.clone()] {
-            let root = Owned::fresh("empty")?;
-            stage(root.path())?;
-            fs::write(root.path().join(&emptied), "")?;
-            refused(root.path(), "empty file");
+            let work = Owned::fresh("empty")?;
+            let root = work.root();
+            stage(&root)?;
+            fs::write(root.join(&emptied), "")?;
+            refused(&root, "empty file");
         }
         // A directory where none belongs, at the top level, in the bundle, in the tree, and
         // where the library itself belongs.
@@ -433,12 +438,13 @@ mod stage {
             (format!("presets/clap/{guitar}/backup"), "not a regular file"),
             (library, "unexpected entry in the stage"),
         ] {
-            let root = Owned::fresh("stray")?;
-            stage(root.path())?;
-            let path = root.path().join(&stray);
+            let work = Owned::fresh("stray")?;
+            let root = work.root();
+            stage(&root)?;
+            let path = root.join(&stray);
             remove(&path)?;
             fs::create_dir(&path)?;
-            refused(root.path(), reason);
+            refused(&root, reason);
         }
         // A file where none belongs, at the top level, in the bundle, beside the presets, and
         // where the vendor directory belongs.
@@ -448,12 +454,13 @@ mod stage {
             (format!("presets/clap/{guitar}/readme.txt"), "unexpected preset"),
             (format!("presets/vst3/{}", ELECTRIC.vendor), "unexpected entry in the stage"),
         ] {
-            let root = Owned::fresh("stray")?;
-            stage(root.path())?;
-            let path = root.path().join(&stray);
+            let work = Owned::fresh("stray")?;
+            let root = work.root();
+            stage(&root)?;
+            let path = root.join(&stray);
             remove(&path)?;
             fs::write(&path, "stray")?;
-            refused(root.path(), reason);
+            refused(&root, reason);
         }
         Ok(())
     }
@@ -463,7 +470,7 @@ mod stage {
     fn a_symbolic_link_anywhere_in_the_stage_is_refused() -> io::Result<()> {
         let name = ELECTRIC.name;
         let (guitar, bass) = (ELECTRIC.classes[0].preset_dir, ELECTRIC.classes[1].preset_dir);
-        for link in [
+        for link_at in [
             format!("{name}.clap"),
             format!("{name}.vst3"),
             format!("{name}.vst3/Contents"),
@@ -477,27 +484,32 @@ mod stage {
             format!("presets/clap/{guitar}/One.clap-state"),
             format!("presets/vst3/{}/{bass}/One.vstpreset", ELECTRIC.vendor),
         ] {
-            // The real thing is moved beside the stage and a link put in its place, so that a
-            // checker following links would find everything in order and pass.
-            let root = Owned::fresh("link")?;
-            stage(root.path())?;
-            let kept = root.beside("kept");
-            let path = root.path().join(&link);
-            fs::rename(&path, kept.path())?;
-            std::os::unix::fs::symlink(kept.path(), &path)?;
-            refused(root.path(), "symbolic link");
+            // The real thing is moved out of the stage, into the directory the test owns, and
+            // a link put in its place, so that a checker following links would find everything
+            // in order and pass.
+            let work = Owned::fresh("link")?;
+            let root = work.root();
+            stage(&root)?;
+            let kept = work.path().join("kept");
+            let path = root.join(&link_at);
+            fs::rename(&path, &kept)?;
+            std::os::unix::fs::symlink(&kept, &path)?;
+            refused(&root, "symbolic link");
             // The same link left dangling.
-            remove(kept.path())?;
-            refused(root.path(), "symbolic link");
+            remove(&kept)?;
+            refused(&root, "symbolic link");
         }
-        // The stage itself reached through a link.
-        let root = Owned::fresh("linked")?;
-        stage(root.path())?;
-        let link = root.beside("link");
-        std::os::unix::fs::symlink(root.path(), link.path())?;
-        refused(link.path(), "symbolic link");
+        // The stage itself reached through a link, by each spelling of its name.
+        let work = Owned::fresh("linked")?;
+        let root = work.root();
+        stage(&root)?;
+        let link = work.path().join("link");
+        std::os::unix::fs::symlink(&root, &link)?;
+        for spelled in [link.clone(), link.join(""), link.join(".")] {
+            refused(&spelled, "symbolic link");
+        }
         // And the clean control again, unchanged by any of that.
-        check(root.path(), &ELECTRIC)?;
+        check(&root, &ELECTRIC)?;
         Ok(())
     }
 }
