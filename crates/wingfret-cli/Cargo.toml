@@ -23,7 +23,7 @@ serde.workspace = true
 toml.workspace = true
 thiserror.workspace = true
 hound.workspace = true
-rustfft.workspace = true
+wingfret-measure = { path = "../wingfret-measure" }
 clap.workspace = true
 
 [lints]

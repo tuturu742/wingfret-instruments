@@ -285,6 +285,15 @@ could report success while leaving the default instrument selected.
 3. Builds are Linux x86_64 only; Windows and macOS are not started.
 4. An acoustic guitar is planned as a separate plugin, not part of this one.
 
+## Shared offline measurements
+
+A0a moved the CLI analysis functions to `wingfret-measure`. The original
+`wingfret_cli::analysis` API keeps Blackman-Harris windowing. Acoustic tests can
+select a symmetric Hann window with `Spectrum::with_window`. Peak searches check
+the interpolated frequency against the requested bounds, even for bands narrower
+than one FFT bin. Shared partial decay measurements with fit quality, electric
+regression fixtures and the CPU baseline remain open.
+
 ## Acoustic development
 
 Acoustic plucks now account for filter delays when placing the pick. Rigid-bridge
