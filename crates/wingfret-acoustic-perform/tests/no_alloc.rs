@@ -321,6 +321,8 @@ fn engine_render_neither_allocates_nor_frees() {
             e.render(Transport::default(), &[], &[], out).unwrap();
         }
         let _ = (e.counters(), e.diagnostics(), e.is_silent(), e.latency_samples());
+        // The display snapshot is taken on the audio thread after a block.
+        std::hint::black_box(e.snapshot());
         if round == 1 {
             e.reset();
         }

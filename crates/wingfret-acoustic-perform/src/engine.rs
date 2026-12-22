@@ -10,6 +10,7 @@
 //! played is counted in [`Diagnostics::unsupported`], never silently dropped. An offset equal to the block length is carried and applied with the next block's
 //! offset zero, ahead of that block's own events; larger offsets are counted as dropped.
 
+use crate::display::{CourseStatus, CourseView, MemberView, Snapshot};
 use crate::ledger::{Entry, LEDGER_CAPACITY, Ledger, Rejected, UNASSIGNED};
 use crate::pairs::{Pairs, Strike};
 use crate::solver::{Board, CourseUse, HAND_REACH_FRETS, Occupancy, Placement, Request, Solver};
@@ -17,7 +18,7 @@ use crate::variation::Captured;
 use wingfret_acoustic_def::{
     AcousticDef, AcousticEvent, AcousticExcitation, AcousticExcitationKind, AcousticTermination,
     AcousticVoiceBank, BodyKnock, BridgePortOutput, CONTROL_GRID_SAMPLES, Control, ControlChange,
-    Controls, CourseIndex, Gesture, Glide, MAX_COURSES, Note, NoteTarget, OutputBuses,
+    Controls, CourseIndex, Gesture, Glide, MAX_COURSES, MAX_MEMBERS, Note, NoteTarget, OutputBuses,
     RenderCounters, RenderHarness, Stroke, Timed, Transducers, Transport,
 };
 
@@ -145,6 +146,19 @@ pub struct Engine<B, T> {
     /// Course attacks since the reset or the last transport jump, and what that jump set.
     attacks: u64,
     epoch: u64,
+    /// For the display: each string's open pitch and latest strike, the latest knock and the
+    /// latest triggered stroke.
+    open_midi: [u8; MAX_MEMBERS],
+    /// The definition's own detune of each string, in semitones.
+    member_detune_st: [f32; MAX_MEMBERS],
+    member_struck_at: [Option<u64>; MAX_MEMBERS],
+    /// What each string was last told to sound: frets above its course's first fret and
+    /// partial at its own latest strike, and the pitch offset last sent to the bank for it.
+    member_frets: [u8; MAX_MEMBERS],
+    member_partial: [u8; MAX_MEMBERS],
+    member_offset_st: [f32; MAX_MEMBERS],
+    last_knock_at: Option<u64>,
+    last_strum: Option<(u64, Stroke)>,
     counters: RenderCounters,
     diagnostics: Diagnostics,
 }
@@ -223,6 +237,70 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
 
     pub fn pairs(&self) -> &Pairs {
         &self.pairs
+    }
+
+    /// The engine as an editor would draw it. Reads state only: no allocation, no change, and
+    /// the same value whenever nothing has been rendered in between.
+    pub fn snapshot(&self) -> Snapshot {
+        let held = self.ledger.held();
+        let mut courses = [CourseView::default(); MAX_COURSES];
+        let course_count = self.count.iter().take_while(|&&n| n > 0).count();
+        for (c, view) in courses.iter_mut().enumerate().take(course_count) {
+            let state = self.course[c];
+            let status = if held[c].is_some() {
+                CourseStatus::Held
+            } else if !state.struck {
+                CourseStatus::Idle
+            } else if state.chokeable {
+                CourseStatus::Ringing
+            } else {
+                CourseStatus::Damped
+            };
+            let mut members = [MemberView::default(); 2];
+            let slots = usize::from(self.count[c]);
+            for (slot, member_view) in members.iter_mut().enumerate().take(slots) {
+                let member = self.members[c][slot];
+                let m = usize::from(member).min(MAX_MEMBERS - 1);
+                // Each string by what it was itself last told: a partner still to come keeps
+                // its earlier fret and harmonic until its own strike.
+                let partial = self.member_partial[m];
+                let harmonic_st = if partial >= 2 { 12.0 * f32::from(partial).log2() } else { 0.0 };
+                *member_view = MemberView {
+                    member,
+                    struck_at: self.member_struck_at[m],
+                    sounding_midi: f32::from(self.open_midi[m])
+                        + self.member_detune_st[m]
+                        + f32::from(self.member_frets[m])
+                        + harmonic_st
+                        + self.member_offset_st[m],
+                    level: self.bank.member_level(member),
+                };
+            }
+            *view = CourseView {
+                status,
+                key: state.key,
+                stop_frets: state.stop_frets,
+                partial: state.partial,
+                velocity: state.velocity,
+                gesture: state.gesture,
+                stroke: state.stroke,
+                struck_at: state.struck_at,
+                member_count: self.count[c],
+                members,
+                pending_partner: self.pairs.pending(CourseIndex(c as u8)).map(|p| (p.member, p.at)),
+            };
+        }
+        Snapshot {
+            clock: self.clock,
+            course_count: course_count as u8,
+            courses,
+            held_notes: self.ledger.len().min(255) as u8,
+            last_knock_at: self.last_knock_at,
+            last_strum: self.last_strum,
+            counters: self.counters,
+            diagnostics: self.diagnostics,
+            pairs: self.pairs.counters(),
+        }
     }
 
     pub fn diagnostics(&self) -> Diagnostics {
@@ -458,6 +536,12 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
         let open = state.stop_frets == self.first_fret[c];
         let term = if open { AcousticTermination::Open } else { AcousticTermination::HardFret };
         let ratio = self.wave_speed_ratio(c, member);
+        let m = usize::from(member);
+        if m < MAX_MEMBERS {
+            self.member_struck_at[m] = Some(self.clock);
+            self.member_frets[m] = state.stop_frets.saturating_sub(self.first_fret[c]);
+            self.member_partial[m] = state.partial;
+        }
         self.bank.retake(member, RETAKE_FADE_MS);
         self.bank.set_stop(member, f32::from(state.stop_frets), term, Glide::default());
         self.bank.set_wave_speed_ratio(member, ratio, Glide::default());
@@ -553,7 +637,12 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
         if semitones.abs() > MAX_PITCH_OFFSET_ST {
             bump(&mut self.counters.pitch_clamps);
         }
-        (semitones.clamp(-MAX_PITCH_OFFSET_ST, MAX_PITCH_OFFSET_ST) / 12.0).exp2()
+        let semitones = semitones.clamp(-MAX_PITCH_OFFSET_ST, MAX_PITCH_OFFSET_ST);
+        // Every caller sends the ratio to the bank for this member; the display reads it back.
+        if let Some(offset) = self.member_offset_st.get_mut(usize::from(member)) {
+            *offset = semitones;
+        }
+        (semitones / 12.0).exp2()
     }
 
     /// Sends the current pitch offset of a sounding course to the bank, gliding over one
@@ -795,6 +884,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
     /// already has a course keeps it, so repeated strokes keep their fingering. A new stroke
     /// replaces what is left of the previous one.
     fn strum(&mut self, stroke: Stroke) {
+        self.last_strum = Some((self.clock, stroke));
         self.sweep = [None; MAX_COURSES];
         let mut targets = [BLANK; MAX_COURSES];
         let mut count = 0;
@@ -1012,6 +1102,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 AcousticEvent::Panic => self.panic(),
                 AcousticEvent::BodyKnock { strength, brightness } => {
                     let knock = BodyKnock { seed: self.next_random(), strength, brightness };
+                    self.last_knock_at = Some(self.clock);
                     self.bank.body_knock(&knock);
                     self.transducers.knock_noise(&knock);
                 }
@@ -1092,6 +1183,14 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
             },
             attacks: 0,
             epoch: 0,
+            open_midi: [0; MAX_MEMBERS],
+            member_detune_st: [0.0; MAX_MEMBERS],
+            member_struck_at: [None; MAX_MEMBERS],
+            member_frets: [0; MAX_MEMBERS],
+            member_partial: [0; MAX_MEMBERS],
+            member_offset_st: [0.0; MAX_MEMBERS],
+            last_knock_at: None,
+            last_strum: None,
             counters: RenderCounters::default(),
             diagnostics: Diagnostics::default(),
         };
@@ -1099,6 +1198,12 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
             engine.members[c] = course.members;
             engine.count[c] = course.count.clamp(1, 2);
             engine.first_fret[c] = course.first_fret;
+        }
+        for (m, member) in def.members.iter().take(MAX_MEMBERS).enumerate() {
+            engine.open_midi[m] = member.open_midi;
+            if member.detune_cents.is_finite() {
+                engine.member_detune_st[m] = (member.detune_cents / 100.0) as f32;
+            }
         }
         // A fresh bank has no palm on it, so there is nothing to send for zero.
         if engine.controls.get(Control::PalmMute) > 0.0 {
@@ -1291,6 +1396,12 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
         self.random = self.seed;
         self.attacks = 0;
         self.epoch = 0;
+        self.member_struck_at = [None; MAX_MEMBERS];
+        self.member_frets = [0; MAX_MEMBERS];
+        self.member_partial = [0; MAX_MEMBERS];
+        self.member_offset_st = [0.0; MAX_MEMBERS];
+        self.last_knock_at = None;
+        self.last_strum = None;
         self.counters = RenderCounters::default();
         self.diagnostics = Diagnostics::default();
     }

@@ -179,6 +179,11 @@ impl Pairs {
     }
 
     /// Choke or explicit mute of one course: always cancels, pedal or not.
+    /// The partner on `course` that is still waiting to sound, with its due time.
+    pub fn pending(&self, course: CourseIndex) -> Option<Strike> {
+        self.pending.get(usize::from(course.0)).copied().flatten().map(|p| p.strike)
+    }
+
     /// Whether a partner on `course` is still waiting to sound.
     pub fn is_pending(&self, course: CourseIndex) -> bool {
         self.pending.get(usize::from(course.0)).is_some_and(Option::is_some)
