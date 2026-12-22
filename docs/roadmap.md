@@ -492,7 +492,19 @@ delay round-trip), gating per-voice/transducer denormal flushes behind quiet-env
 and adding an exact-zero idle fast path in `AcousticTransducers` cut 180 s ring-out render time
 by ~3.5–4.0× and pure idle cost by ~8× while preserving bit-identical block invariance, zero
 subnormals, passive energy, and `0.0` sample difference above `-120 dBFS`. Future CPU baselines
-should measure a decayed ring-out alongside busy and idle passages (never asserted in CI).
+should measure a decayed ring-out and simultaneous muted-release chords alongside busy and idle
+passages (never asserted in CI).
+
+Damping-ramp coefficient updates (`wingfret-acoustic-core`): stepping damping per sample while
+redesigning `LossCoefs` (up to two 60-iteration binary searches) on every active sample spiked
+simultaneous full-chord release blocks above the 75% real-time budget on `steel12` (~81–87% of a
+128-frame 48 kHz block) and overrode `LossFilter::set_ramped(..., 32)` before its interpolation
+could run. Stepping per-voice damping on a block-size-invariant `CHUNK_SAMPLES` (32-sample)
+cadence, snapping damping immediately on silent/retaken voices (also preventing stale release
+damping from attenuating freshly retaken attacks), and splitting coefficient dirty flags into
+loss, bridge, and pitch groups (preserving unison-partner bridge-delay updates) cut worst-case
+simultaneous release blocks by ~18–20× on sounding chords (~4% of a 128-frame block on `steel12`)
+and >150× on silent releases while cutting 60 s muted-release throughput ~3.8×.
 
 In local six-mode body trials, isolated open G3 exceeded the ±1 cent target on
 both steel models. Test phase correction or reduced coupling near resonance
