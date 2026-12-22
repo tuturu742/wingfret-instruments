@@ -52,6 +52,12 @@ checked against `Control::ALL`.
 | `reference_hz` | 415–466 Hz | 440 Hz |
 | `bend_range` | 1–12 semitones | 2 |
 | `release_mute` | 0 ringing to 1 damped | 0.5 |
+| `variation` | 0 off to 1 full strike variation | 0 |
+
+`variation` scales seeded changes in strength, pluck position and pick stiffness.
+Sample timing, pair delay and strum spacing stay fixed. Read the amount once
+per course attack so a ramp between paired strikes cannot change the amount
+for the second member. Use zero for reference comparisons.
 
 For a natural harmonic, the finger touches the string at `L / n` from the
 bridge. The pick strikes at `min(pluck_pos_m, L / (2 * n))` so it stays at

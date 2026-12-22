@@ -39,7 +39,7 @@ TAIL_S = 10
 RETAKE_FADE_MS = 8.0          # the engine's retake fade
 SEED = 67
 
-# The sixteen controls of Control::ALL, by the key Control::spec gives them.
+# The controls of Control::ALL, by the key Control::spec gives them.
 CONTROLS = {
     "pluck_pos_m": 0.12,
     "hardness": 0.45,
@@ -57,6 +57,7 @@ CONTROLS = {
     "reference_hz": 440.0,
     "bend_range": 2.0,
     "release_mute": 0.5,
+    "variation": 0.0,
 }
 
 # Members in downstroke order, bass-side course first, and the index of the primary member.
@@ -205,7 +206,7 @@ def check(name, lines):
     prim = [c[p] for c, p in zip(h["courses_open_midi"], h["primary_member"])]
     ons = [e["key"] for e in lines[1:] if e["event"] == "note_on"]
     assert len(h["primary_member"]) == len(h["courses_open_midi"])
-    assert len(h["controls_initial"]) == 16
+    assert h["controls_initial"]["variation"] == 0.0
     for e in lines[1:]:
         if "velocity" in e:
             assert 0.0 <= e["velocity"] <= 1.0, e

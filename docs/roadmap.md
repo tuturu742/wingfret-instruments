@@ -340,6 +340,9 @@ At 48 kHz, velocity 0.8 and piezo mix 0.5, increasing palm mute from 0 to 0.5
 reduced mono RMS by 17.34 to 20.94 dB across 34 open courses in the seven rigid models
 (200 to 250 ms after the strike). The spread fell from 51.17 to 3.60 dB.
 
+The acoustic control contract now includes a continuous `variation` amount.
+It defaults to zero and all five A8 comparison fixtures explicitly disable it.
+
 A note with the harmonic gesture names the pitch that sounds. The engine looks for a course
 whose unfretted pitch lies 12, 19, 24 or 28 semitones below it, takes the lowest partial that
 can sound it, touches the string at one over that partial and strikes it no further out than
