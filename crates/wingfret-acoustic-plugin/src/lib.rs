@@ -1,7 +1,11 @@
 //! Host-facing acoustic routing. No plugin symbols are exported until the playable
 //! adapter is ready. Keep the electric plugin out of this dependency graph.
 
-use wingfret_acoustic_def::{Main, OutputBuses};
+use wingfret_acoustic_def::{
+    AcousticEvent, AcousticVoiceBank, ControlChange, Main, OutputBuses, RenderHarness, Timed,
+    Transducers, Transport,
+};
+use wingfret_acoustic_perform::engine::{Engine, RenderError};
 pub use wingfret_registry::ACOUSTIC as IDENTITY;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,5 +55,50 @@ impl Layout {
         let buses = OutputBuses { main, mic, piezo };
         buses.checked_len()?;
         Some(buses)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockStatus {
+    Rendered,
+    Flushed,
+    InvalidLayout,
+}
+
+impl Layout {
+    /// The frame count comes from the host independently of its output buffers.
+    /// For an event-only flush, the host may omit every channel.
+    pub fn process<B: AcousticVoiceBank, T: Transducers>(
+        self,
+        engine: &mut Engine<B, T>,
+        frames: usize,
+        transport: Transport,
+        changes: &[Timed<ControlChange>],
+        events: &[Timed<AcousticEvent>],
+        main: &mut [&mut [f32]],
+        mic: &mut [&mut [f32]],
+        piezo: &mut [&mut [f32]],
+    ) -> Result<BlockStatus, RenderError> {
+        if frames == 0 && main.iter().chain(mic.iter()).chain(piezo.iter()).all(|c| c.is_empty()) {
+            engine.render_discard(transport, changes, events, 0)?;
+            return Ok(BlockStatus::Flushed);
+        }
+        if let Some(out) =
+            self.bind(main, mic, piezo).filter(|out| out.checked_len() == Some(frames))
+        {
+            engine.render(transport, changes, events, out)?;
+            return Ok(BlockStatus::Rendered);
+        }
+        // A zero-frame substitute here would lose every event after offset zero.
+        fn silence(bus: &mut [&mut [f32]]) {
+            for channel in bus {
+                channel.fill(0.);
+            }
+        }
+        silence(main);
+        silence(mic);
+        silence(piezo);
+        engine.render_discard(transport, changes, events, frames)?;
+        Ok(BlockStatus::InvalidLayout)
     }
 }

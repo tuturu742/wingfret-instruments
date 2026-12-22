@@ -343,7 +343,10 @@ stops must fall within absolute frets 0–36.
 
 The acoustic adapter library pins stereo Main with stereo Mic and mono Piezo,
 then stereo alone and mono alone. It binds host channels without copying and
-tests a steel six-string render. Framework exports, the editor, host recall and
+tests a steel six-string render. Bufferless event flushes are supported. On
+malformed output layouts the adapter clears the supplied channels and advances
+the full block through a preallocated discard buffer, preserving timed releases
+and automation. Framework exports, the editor, host recall and
 packaging the acoustic bundle remain open.
 
 `wingfret-acoustic-models` holds the four launch models as data, with no body yet: steel
