@@ -1,4 +1,4 @@
-//! The pick's snap: a picked note's first moments are brighter than what rings on (on Ample's DI
+//! The pick's snap: a picked note's first moments are brighter than what rings on (on reference DI
 //! takes the band from 3 to 6 kHz falls 8 to 13 dB between the first 25 ms and 0.2 to 0.4 s; it
 //! fell 6 to 7 dB here). A fingered note has none, and a soft note less than a hard one.
 

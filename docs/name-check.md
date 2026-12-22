@@ -21,7 +21,7 @@ Names to check, in the music-software and musical-instrument classes (Nice class
 Where to look:
 - Trademark registers: USPTO (TESS successor), EUIPO eSearch, WIPO Global Brand Database, and the
   owner's home country register.
-- Existing products: plugin shops and databases (KVR Audio), guitar and bass makers' model names,
+- Existing products: plugin shops and databases, guitar and bass makers' model names,
   app stores, GitHub and crates.io.
 - Domains and handles the project might want.
 

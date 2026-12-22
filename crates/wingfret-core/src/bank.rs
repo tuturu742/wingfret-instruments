@@ -241,9 +241,9 @@ impl BankOutput {
     }
 }
 
-/// Heavier strings, as measured on metal instruments (Ample Metal Eclipse, Hellrazer and Metal R
-/// against Guitar VC, SC, TC, LP and Bass P): the partials from about 150 Hz to 1.2 kHz die about
-/// a quarter sooner, the lowest and the highest ones alike. The loss corner moves down by this
+/// On the heavier reference strings, partials from 150 Hz to 1.2 kHz decay about a quarter
+/// sooner than on standard strings. The lowest and highest partials decay at similar rates
+/// for both gauges. The loss corner moves down by this
 /// factor ...
 pub const HEAVY_CORNER_SCALE: f32 = 0.6;
 /// ... and the low partials' decay lengthens by this one, to keep the lowest partials as they were.

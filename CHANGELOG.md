@@ -10,18 +10,18 @@ glibc 2.35 or newer).
 
 ### Noctule sustain
 - Shortened the three extended strings’ sustain and lengthened the upper strings’
-  sustain against Ample Metal Hellrazer. Reduced pitch pull around body resonances.
+  sustain against the nine-string reference. Reduced pitch pull around body resonances.
 
 ### Bass sustain
 - Vesper’s low B and E strings fade faster and its upper strings sustain longer.
   Retuned the bridge humbucker and reduced the early loss of middle C in Waveguide.
-  Across 114 picked notes, mean fade error against Metal R fell by about half in both models.
+  Across 114 picked notes, mean fade error against the five-string reference fell by about half in both models.
 - Tawny’s upper G string rings longer in both models. Retuned its pickup resonances and
-  shortened low G in Waveguide to follow Ample Bass J more closely.
+  shortened low G in Waveguide to follow the dual-pickup reference more closely.
 - Adjusted Serotine’s Waveguide body resonances so D♯3 and E3 fade faster. The change
-  brings ascending runs closer to Bass P. These notes sustain longer in the descending
+  brings ascending runs closer to the split-coil reference. These notes sustain longer in the descending
   reference. Modal is unchanged.
-- Retuned Tawny against Ample Bass J and Serotine against Ample Bass P. Both sustain longer,
+- Retuned Tawny against the dual-pickup reference and Serotine against the split-coil reference. Both sustain longer,
   especially around middle C in Waveguide. Serotine's split coil has a brighter attack.
   Across 14 fingerstyle notes, mean fade error fell by 46–61% depending on the bass and model.
 
@@ -48,18 +48,19 @@ glibc 2.35 or newer).
 - Two string models: Waveguide (default; light on CPU, bridge coupling and sympathetic ringing) and
   Modal (every partial tuned and damped exactly, about four times the CPU). They agree in level,
   decay and brightness within about 2 dB.
-- String decay measured against sampled instruments (Ample Sound DIs: Guitar VC, Metal Eclipse,
-  Metal Hellrazer, Metal R, Bass P): the low partials sustain for 10 to 15 s, the decay rate rises
-  to about 1 kHz and levels off, so partials at 3 to 6 kHz ring for about 3 s. Instrument files give
+- String decay measured against guitar and bass reference DIs. The low partials sustain for
+  10 to 15 s. The decay rate rises to about 1 kHz and levels off, so partials at 3 to 6 kHz
+  ring for about 3 s. Instrument files give
   `t60_low_s`, `t60_high_s` (the highest partials) and `loss_corner_hz` per string.
 - Tone matched to the same references: a pick or fingertip takes a moment to let go of the string
   (0.2 to 0.6 ms for a pick, 0.9 ms for a finger, rounding the pluck in both string models), and the
   pickups' resonances are those of pickups loaded by a cable (2 to 3.4 kHz on the guitars, about
   1.5 kHz on the Tawny). The Vesper is darker than an active bass.
-- Strings switch, Standard or Heavy, for every instrument and both string models. Heavy follows
-  Ample Metal R against Bass P: the middle partials (150 Hz to 1.2 kHz) die about a quarter sooner,
-  the lowest ones not; strings a little stiffer (inharmonicity x1.3) and thicker under the pick
-  (gauge x1.15). A heavy Tawny matches Metal R's decay within 0.7 s per band up to 2.4 kHz.
+- Strings switch, Standard or Heavy, for every instrument and both string models. Heavy uses the
+  measured difference between the picked five-string and split-coil basses. Middle partials
+  (150 Hz to 1.2 kHz) decay about a quarter sooner. The lowest partials keep their sustain.
+  Strings are a little stiffer (inharmonicity x1.3) and thicker under the pick
+  (gauge x1.15). A heavy Tawny matches the five-string reference's decay within 0.7 s per band up to 2.4 kHz.
 - Magnetic pickups (single coils and humbuckers, selector), an under-saddle piezo with its own output
   and a Piezo Mix, fret buzz, finger noise and string squeak.
 - Every instrument plays at the same DI level.
@@ -69,15 +70,15 @@ glibc 2.35 or newer).
 - Each six- and seven-string guitar has its own sustain per string, fitted to its sampled
   reference (how much a note fades in two seconds was 2.7 to 5.8 dB off across 14 notes, now 1.7
   to 3.0 dB). Notes high up the neck fade sooner on the Wren and a little on the Swift
-  (`fretted_decay_per_khz`), as on Guitar VC and SC; the other references do not show it.
+  (`fretted_decay_per_khz`), as on their reference DIs. The other references do not show it.
 - The highs of wound strings die sooner the higher they are (Wren, Swift, Rook, Linnet): low notes
   no longer keep ringing at 4 to 8 kHz for a second or more, which the references do not do.
 - Picked notes start brighter than they ring on: above 3 kHz the first moments are up to 7 dB
-  stronger and settle within 0.2 s, as on Ample's picked takes (4 to 9 dB over Wingfret before).
+  stronger and settle within 0.2 s, as on the reference picked takes (4 to 9 dB over Wingfret before).
   Harder notes and harder picks snap more.
 - Strings swing in two planes (both string models): the second is quieter, a tenth of a hertz off
   and longer-lived, so partials beat slowly and stray from a straight decay by about 1 dB, as on
-  Ample's takes (0.5 to 1.9 dB). "String Beating" sets how much of it plays; 0 % is one plane.
+  the reference takes (0.5 to 1.9 dB). "String Beating" sets how much of it plays; 0 % is one plane.
 
 ### Playing
 - Automatic fingering for single notes and chords, with a hand position that can be held from the
@@ -133,8 +134,8 @@ glibc 2.35 or newer).
 - The waveguide bass sounded "farty", a pulse train: its stiffness filter sat at the bridge, too
   short to make a low string inharmonic, with the bridge pickup inside it. It now sits at the nut end
   of the loop with twice the stages, fitted up to partial 80. The bass's high partials no longer pulse
-  with the fundamental (-8.5 dB of modulation, Ample -10.6, the modal bank -9.9; it was -4.1). Tawny
-  and Serotine's body resonances moved up 25 % to keep their brightness against Ample Bass P.
+  with the fundamental (-8.5 dB of modulation, reference -10.6, the modal bank -9.9; it was -4.1). Tawny
+  and Serotine's body resonances moved up 25 % to keep their brightness against the split-coil reference.
 - Every pluck clicked through the piezo (both models): the pluck sets the bent string at once,
   and with it the whole static load on the saddle, a step the piezo turned into a bright tick
   on every note ("harsh, like clipping" in the fingerstyle ballad). The load now comes in over
@@ -142,13 +143,13 @@ glibc 2.35 or newer).
   waveguide, each fret of a hammer-on, pull-off or slide also moved the loop's read point by up
   to 16 samples at once (the dispersion filter's new delay); it now follows the filter's
   32-sample coefficient ramp (10 dB less >4 kHz in a bass hammer-on through the piezo).
-- Slap and pop were 30 dB too bright against Ample Bass P (presence over the fundamental in the
+- Slap and pop were 30 dB too bright against the split-coil reference (presence over the fundamental in the
   first 100 ms): the thumb was an instant, narrow strike that drove every partial nearly equally,
   a steady buzz instead of a slap. A strike now has a contact time (thumb 0.6 ms, pop 0.45 ms):
   the wave runs away from the contact meanwhile, which softens it. Both models use the same
-  profile. Slap and pop now match Ample within 1 to 3 dB, in the attack and in the sustain.
+  profile. Slap and pop now match the reference within 1 to 3 dB, in the attack and in the sustain.
 - Natural harmonics in the modal bank were purer than any string: the partials the finger damps
-  fell 90 dB (Ample's guitar: 41 to 55 dB), the synthetic intro of the folk demo. A firm
+  fell 90 dB (reference guitar 41 to 55 dB), the synthetic intro of the folk demo. A firm
   fingertip is nearly a clamp that reflects more than it absorbs; the modal bank now absorbs
   r / (1 + r)^2 of the small-damper rate, and those partials fall 46 to 59 dB, as in the
   waveguide.
@@ -157,37 +158,37 @@ glibc 2.35 or newer).
   both sounded, a dead stroke stacked three deep or a note from a loop of the wrong length on top
   of the right one. Now the last pluck of a string at one instant replaces the others. A strummed
   bass chord was up to 2 dB louder, with a harder attack, than its notes played alone.
-- Neck pickups were 3 to 7 dB dark from 640 Hz to 10 kHz against Ample's neck DIs, which no
+- Neck pickups were 3 to 7 dB dark from 640 Hz to 10 kHz against the reference neck DIs, which no
   pickup resonance could fill: the guitars were picked too far from the bridge. Pick Position
   now defaults to 90 mm on guitars (was 110 mm), the best fit over Swift, Linnet and Rook on both
-  pickups against Guitar SC, TC and LP (band error 3.4 -> 2.2 dB rms) and the Wren against VC
+  pickups against their respective DIs (band error 3.4 -> 2.2 dB rms) and the Wren against its reference
   (4.3 -> 3.2 dB). The Kestrel and Noctule bridge pickups are refitted at that position against
-  Metal Eclipse and Hellrazer (2.2 kHz Q 0.7; 3 kHz Q 1.5). Guitar outputs and piezo trims are
+  the extended-range references (2.2 kHz Q 0.7; 3 kHz Q 1.5). Guitar outputs and piezo trims are
   lowered 1.1 to 2.4 dB to keep the DI level. Saved projects keep their pick position.
-- The Linnet's bridge pickup was 4 to 11 dB brighter than Ample Guitar TC's bridge DI from 2.5 to
+- The Linnet's bridge pickup was 4 to 11 dB brighter than the reference bridge DI from 2.5 to
   10 kHz, most of it in the attack. Its resonance is now 2.8 kHz, Q 1.8 (was 3.9 kHz, Q 2.3):
   within 2.5 dB from 320 Hz to 10 kHz.
-- The Kestrel's bridge humbucker was 7 to 8 dB brighter from 1.25 to 5 kHz than Ample Metal
-  Eclipse's DI, a guitar with active pickups. Its resonance is now broad and low (1.8 kHz, Q 0.6),
+- The Kestrel's bridge humbucker was 7 to 8 dB brighter from 1.25 to 5 kHz than the active
+  pickup reference DI. Its resonance is now broad and low (1.8 kHz, Q 0.6),
   within about 2 dB from 160 Hz to 5 kHz; output and piezo trim raised 2.9 and 1.9 dB to keep the DI
-  level. Ample Metal Hellrazer (v4, one pickup) already matches the Noctule's bridge within 3 dB.
+  level. The nine-string reference already matches the Noctule's bridge within 3 dB.
 - A pick held every string for the same time, so the guitars were 4 to 14 dB dark from 1.25 to
-  5 kHz against Ample's picked DIs (Guitar SC, TC, LP, VC; every pickup), while the picked Vesper
-  was already 3 to 6 dB bright against Metal R. The pick now holds a string longer the thicker it
+  5 kHz against the reference DIs across all pickups, while the picked Vesper
+  was already 3 to 6 dB bright against the five-string reference. The pick now holds a string longer the thicker it
   is (0.30 ms per mm of diameter, less 0.08 ms; Pick Hardness adds up to 0.4 ms as before). Bridge
   pickups are within about 2.5 dB from 640 Hz to 5 kHz; neck pickups gained 4 to 9 dB there (3 to
   6 dB short still). Guitar outputs and piezo trims are lowered 0.9 to 1.9 dB to keep the DI level.
-- The Wren's low partials died about a quarter too soon against Ample Guitar VC's bridge and neck
+- The Wren's low partials died about a quarter too soon against the reference bridge and neck
   DI takes (0 to 600 Hz: 13.4 / 10.7 / 8.3 s against 15.4-17.9 / 11.4-14.9 / 9.2-10.0 s). Its
   low-partial decay is 25 % longer (16.5 / 12.8 / 9.1 s); the upper partials are unchanged. Swift, Linnet and
-  Rook (built from the Wren) were as short against Guitar SC, TC and LP and take the same change.
-- The Vesper was measured 12 to 16 dB darker than Ample Metal R, but Metal R is played with a
-  pick: picked, the Vesper is within -2 to +6 dB of it in every band. Metal R's middle partials
-  (150 Hz to 1.2 kHz) die about a quarter sooner than Bass P's and the Tawny's; the Vesper now
+  Rook (built from the Wren) were as short against their respective DIs and take the same change.
+- The Vesper was measured 12 to 16 dB darker than the picked five-string reference.
+  With a pick, the Vesper is within -2 to +6 dB of it in every band. The reference’s middle partials
+  (150 Hz to 1.2 kHz) die about a quarter sooner than the split-coil reference's and the Tawny's; the Vesper now
   follows it (loss corner 600 Hz, low partials 8% longer), within 0.6 s per band up to 2.4 kHz.
-  Ample Bass J was also captured: its DI is 7 to 13 dB darker than Bass P above 640 Hz and
-  exposes no pickup selection, so that pass kept Tawny tuned to Bass P (within 1.5 dB, 160 Hz to
-  5 kHz; per-partial decay within about 1 s).
+  The dual-pickup bass DI was 7 to 13 dB darker than the split-coil reference above 640 Hz.
+  The pickup selection was unknown, so that pass kept Tawny tuned to the split-coil reference
+  (within 1.5 dB from 160 Hz to 5 kHz and about 1 s per partial).
 - Every released note clicked in the waveguide: the damper deepens the loss filter, whose delay
   grows by up to 9 samples, and the loop's read point and the pickups' cells followed it within a
   few samples. The click ran round the loop, 14 to 23 dB over the ringing highs above 4 kHz: the
