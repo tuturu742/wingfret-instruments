@@ -41,6 +41,16 @@ const KNOCK_COOLDOWN_MS: f64 = 2.0;
 const MODAL_VELOCITY_LIMIT_MPS: f64 = 100.0;
 /// Maximum modal velocity magnitude (m/s) reachable via repeated `body_knock` injections.
 const KNOCK_VELOCITY_CAP_MPS: f64 = 0.20;
+/// Per-sample output denormal floor (`-480 dB`) so `BridgePortOutput` never emits `f32`
+/// subnormals (`< 1.18e-38`) and idle modes settle deterministically to exact zero.
+const PORT_DENORMAL_FLOOR: f64 = 1.0e-24;
+/// Per-mode energy floor (J, matching `0.5 * m * (1e-24)^2`) for passive exact-zero settling.
+const MODE_REST_ENERGY_J: f64 = 1.0e-48;
+
+#[inline]
+fn flush_port_f32(x: f64) -> f32 {
+    if x.abs() < PORT_DENORMAL_FLOOR { 0.0 } else { x as f32 }
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 struct ModeState {
@@ -250,7 +260,7 @@ impl PassiveBridge {
             for p in 0..count {
                 v_out[p] = -v_in[p];
             }
-            out.saddle_force_n = f_drive as f32;
+            out.saddle_force_n = flush_port_f32(f_drive);
             self.last_port_work_j = 0.0;
             self.last_dissipation_j = 0.0;
             return out;
@@ -280,10 +290,17 @@ impl PassiveBridge {
             {
                 broken = true;
             }
-            m.v_mps = v_next;
-            m.x_m = x_next;
+            let next_energy =
+                0.5 * (m.mass_kg * v_next * v_next + m.stiffness_n_per_m * x_next * x_next);
+            if next_energy < MODE_REST_ENERGY_J {
+                m.v_mps = 0.0;
+                m.x_m = 0.0;
+            } else {
+                m.v_mps = v_next;
+                m.x_m = x_next;
+            }
             diss += m.damping_ns_per_m * v_bar_k * v_bar_k;
-            out.mode_velocities_mps[k] = v_bar_k as f32;
+            out.mode_velocities_mps[k] = flush_port_f32(v_bar_k);
         }
 
         if broken {
@@ -306,7 +323,7 @@ impl PassiveBridge {
 
         self.last_port_work_j = self.dt_s * work;
         self.last_dissipation_j = self.dt_s * diss;
-        out.saddle_force_n = f_bar_b as f32;
+        out.saddle_force_n = flush_port_f32(f_bar_b);
         out
     }
 
@@ -345,6 +362,12 @@ impl PassiveBridge {
 
     pub fn is_silent(&self) -> bool {
         self.body_energy_j() < 1.0e-18
+    }
+
+    /// True only once every modal state has settled to exact zero and knock cooldown has expired.
+    pub fn is_at_rest(&self) -> bool {
+        self.knock_cooldown_left == 0
+            && self.modes[..self.mode_count].iter().all(|m| m.v_mps == 0.0 && m.x_m == 0.0)
     }
 
     pub fn reset(&mut self) {
