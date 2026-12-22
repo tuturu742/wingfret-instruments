@@ -4,6 +4,7 @@ use super::{AcousticDef, MAX_ACOUSTIC_FRET, MAX_BODY_MODES, MAX_COURSES, MAX_MEM
 pub enum DefinitionError {
     Capacity,
     Reference,
+    VelocityExponent,
     PiezoTrim,
     Radiation,
     Course(usize),
@@ -30,6 +31,9 @@ impl AcousticDef {
         }
         if !(415.0..=466.0).contains(&reference_hz) {
             return Err(Error::Reference);
+        }
+        if !(0.5..=3.0).contains(&self.velocity_exponent) {
+            return Err(Error::VelocityExponent);
         }
         if !self.piezo_trim_db.is_finite() {
             return Err(Error::PiezoTrim);
@@ -109,6 +113,7 @@ mod tests {
 
     fn pair() -> AcousticDef {
         AcousticDef {
+            velocity_exponent: 1.0,
             piezo_trim_db: 0.0,
             tight_timing: false,
             hf_radiation_gain: 0.0,
@@ -248,6 +253,19 @@ mod tests {
             for w in [0.0, 0.5, 1.0] {
                 assert!(((m + w * s + (m - w * s)) * 0.5 - m).abs() < 1e-6);
             }
+        }
+    }
+
+    #[test]
+    fn velocity_exponent_accepts_only_finite_values_in_range() {
+        let mut def = pair();
+        for exponent in [0.5, 1.0, 1.67, 3.0] {
+            def.velocity_exponent = exponent;
+            assert_eq!(def.validate(440.0), Ok(()));
+        }
+        for exponent in [f32::NEG_INFINITY, 0.0, 0.499, 3.001, f32::INFINITY, f32::NAN] {
+            def.velocity_exponent = exponent;
+            assert_eq!(def.validate(440.0), Err(DefinitionError::VelocityExponent));
         }
     }
 

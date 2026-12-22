@@ -5,6 +5,15 @@ the string bank and the microphone and piezo outputs. It has no runtime dependen
 Call `AcousticDef::validate` before preparing a bank. Check delay capacity at
 the chosen sample rate during preparation.
 
+## Strike response
+
+Each model specifies a `velocity_exponent` from 0.5 through 3.0. The performance
+engine is responsible for converting normalized note velocity to strike strength
+once, at excitation, using `velocity.powf(velocity_exponent)`. The neutral value
+1.0 preserves linear response. Full velocity always gives full strength.
+Course assignment uses the original velocity. The bank receives the mapped
+strength, and body knocks supply their own strength directly.
+
 ## Controls
 
 `Controls` uses physical units. Finite updates clamp to the supported range.

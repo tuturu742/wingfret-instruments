@@ -311,6 +311,13 @@ six-string, steel twelve-string, nylon six-string and ukulele. The steel loss ca
 starting values of a fit made on a provisional body; nylon and ukulele loss and stiffness are
 starting values read from the training renders of their references. Measuring the first partial
 through the bank on these models as a test of the repository waits for the shared estimator.
+
+Definitions now validate a per-model velocity exponent. All seven model configurations
+and the test fixtures use 1.0 for a linear response.
+Next, apply the exponent at strike time in the performance engine and fit it
+alongside pick brightness using training notes. Check dynamics independently
+on held-out notes after freezing the model.
+
 In local six-mode body trials, isolated open G3 exceeded the ±1 cent target on
 both steel models. Test phase correction or reduced coupling near resonance
 and repeat the pitch measurements after fitting string losses.

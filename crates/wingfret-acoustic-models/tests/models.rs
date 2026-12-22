@@ -240,6 +240,13 @@ fn the_ukulele_tunings_share_three_strings_and_the_concert_scales_its_stiffness(
 }
 
 #[test]
+fn every_model_is_linear_in_velocity_until_an_exponent_is_fitted() {
+    for (name, model, _) in chart_tensions() {
+        assert_eq!(model.velocity_exponent, 1.0, "{name}");
+    }
+}
+
+#[test]
 fn no_model_carries_a_body_yet() {
     for (name, model, _) in chart_tensions() {
         assert!(model.modes.is_empty(), "{name}");

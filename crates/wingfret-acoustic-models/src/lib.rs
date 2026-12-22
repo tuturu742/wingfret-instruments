@@ -167,6 +167,8 @@ fn definition(piezo_trim_db: f32, courses: Vec<CourseDef>, members: Vec<MemberDe
         piezo_trim_db,
         hf_radiation_gain: 0.0,
         hf_radiation_corner_hz: 2000.0,
+        // Linear in velocity until an exponent is fitted for each model on its training notes.
+        velocity_exponent: 1.0,
         courses,
         members,
         modes: Vec::new(),

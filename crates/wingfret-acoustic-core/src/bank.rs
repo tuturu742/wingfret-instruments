@@ -1139,6 +1139,7 @@ mod tests {
         };
         AcousticDef {
             tight_timing: false,
+            velocity_exponent: 1.0,
             piezo_trim_db: 0.0,
             hf_radiation_gain: 0.25,
             hf_radiation_corner_hz: 2000.0,

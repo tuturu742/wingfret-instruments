@@ -94,6 +94,9 @@ impl BodyMode {
 pub struct AcousticDef {
     /// Prepared state only. Changing timing requires rebuilding the transducers.
     pub tight_timing: bool,
+    /// Performance maps normalized note velocity v to strike strength v^exponent.
+    /// Use 1.0 for a linear response. Valid range is 0.5 through 3.0 inclusive.
+    pub velocity_exponent: f32,
     pub piezo_trim_db: f32,
     /// Feed-forward force radiation only. Zero gain bypasses this path.
     pub hf_radiation_gain: f32,
@@ -135,6 +138,7 @@ pub enum AcousticExcitationKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AcousticExcitation {
     pub position_m: f32,
+    /// Normalized physical drive after velocity mapping. The bank applies it linearly.
     pub strength: f32,
     pub kind: AcousticExcitationKind,
     pub contact_ms: f32,
