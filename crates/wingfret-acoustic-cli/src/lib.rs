@@ -176,6 +176,8 @@ fn def(header: &Value) -> Result<AcousticDef, String> {
     }
     Ok(AcousticDef {
         velocity_exponent: 1.0,
+        velocity_hardness: 0.0,
+        velocity_contact_octaves: 0.0,
         piezo_trim_db: 0.0,
         tight_timing: header.get("timing_mode").and_then(Value::as_str) == Some("tight"),
         hf_radiation_gain: 0.0,

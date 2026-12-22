@@ -14,6 +14,17 @@ once, at excitation, using `velocity.powf(velocity_exponent)`. The neutral value
 Course assignment uses the original velocity. The bank receives the mapped
 strength, and body knocks supply their own strength directly.
 
+Two independent slopes describe how a pick strike brightens with velocity.
+Both are zero in all current models. Engine integration and fitting are pending.
+Use the normalized velocity before the strength curve, with `d = velocity - 0.60`.
+
+* `velocity_hardness` ranges from 0 to 1. Pick stiffness is
+  `(hardness + d * velocity_hardness).clamp(0.0, 1.0)`.
+* `velocity_contact_octaves` ranges from 0 to 5.5. Contact time in milliseconds
+  is `(-d * velocity_contact_octaves).exp2()`. Each octave halves contact time
+  as velocity rises. At the maximum slope the duration falls from 9.85 ms to
+  0.218 ms, inside the bank's 0.1 to 10 ms limits.
+
 ## Controls
 
 `Controls` uses physical units. Finite updates clamp to the supported range.

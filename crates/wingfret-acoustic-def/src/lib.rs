@@ -97,6 +97,12 @@ pub struct AcousticDef {
     /// Performance maps normalized note velocity v to strike strength v^exponent.
     /// Use 1.0 for a linear response. Valid range is 0.5 through 3.0 inclusive.
     pub velocity_exponent: f32,
+    /// Pick stiffness increase per unit of raw velocity, anchored at 0.60.
+    /// Valid range 0..=1. Zero preserves the hardness control.
+    pub velocity_hardness: f32,
+    /// Contact duration halvings per unit of raw velocity, anchored at 1 ms
+    /// at velocity 0.60. Valid range 0..=5.5. Zero keeps duration fixed.
+    pub velocity_contact_octaves: f32,
     pub piezo_trim_db: f32,
     /// Feed-forward force radiation only. Zero gain bypasses this path.
     pub hf_radiation_gain: f32,
