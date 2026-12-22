@@ -2,7 +2,9 @@
 //! does not share code with the solver.
 
 use wingfret_acoustic_def::{AcousticDef, CourseDef, CourseIndex, MAX_COURSES, MemberDef};
-use wingfret_acoustic_perform::solver::{Board, CourseUse, Occupancy, Placement, Request, Solver};
+use wingfret_acoustic_perform::solver::{
+    Board, CourseUse, HARMONIC_KEYS, Occupancy, Placement, Request, Solver,
+};
 
 fn member(open_midi: u8) -> MemberDef {
     MemberDef {
@@ -68,7 +70,7 @@ fn steel12() -> AcousticDef {
 const FREE: [Option<u8>; MAX_COURSES] = [None; MAX_COURSES];
 
 fn keys(list: &[u8]) -> Vec<Request> {
-    list.iter().map(|&key| Request { key, course: None }).collect()
+    list.iter().map(|&key| Request { key, course: None, harmonic: false }).collect()
 }
 
 fn solve(
@@ -88,7 +90,9 @@ fn on_board(
     out: &mut [Option<Placement>],
 ) -> Vec<Option<(u8, u8)>> {
     s.solve(board, r, out);
-    out.iter().map(|p| p.map(|Placement { course, stop_frets }| (course.0, stop_frets))).collect()
+    out.iter()
+        .map(|p| p.map(|Placement { course, stop_frets, .. }| (course.0, stop_frets)))
+        .collect()
 }
 
 /// Every ordering of `items`, by Heap's algorithm.
@@ -185,7 +189,7 @@ fn out_of_range_and_surplus_requests_are_left_unplaced() {
 #[test]
 fn a_chosen_course_is_respected_or_refused() {
     let s = Solver::new(&steel6());
-    let on = |key, c| Request { key, course: Some(CourseIndex(c)) };
+    let on = |key, c| Request { key, course: Some(CourseIndex(c)), harmonic: false };
     // E4 on the B string, fifth fret, although the open top string is cheaper.
     assert_eq!(solve(&s, 0, &FREE, &[on(64, 4)]), [Some((4, 5))]);
     // E4 cannot sound on the top string below its nut, nor on a course that is not there.
@@ -295,7 +299,8 @@ fn a_restruck_pitch_retakes_its_ringing_course_but_not_a_held_one() {
     assert_eq!(one(&s, &board, 64), Some((4, 5)), "still held: another string, both sound");
     // A chosen course wins over the retake.
     board.courses[5] = ringing(64, 0, 0.2, 4800);
-    let forced = [Request { key: 64, course: Some(wingfret_acoustic_def::CourseIndex(4)) }];
+    let forced =
+        [Request { key: 64, course: Some(wingfret_acoustic_def::CourseIndex(4)), harmonic: false }];
     assert_eq!(on_board(&s, &board, &forced, &mut [None]), [Some((4, 5))]);
     // The ringing pitch must be the requested one: a ringing F on that string is no retake.
     board.courses[5] = ringing(65, 1, 0.2, 4800);
@@ -354,8 +359,9 @@ fn report_worst_case_solve_time() {
         // Every six-key set from E4 to A4 plus spread chords: all can sit on any course.
         for base in 64..=72u8 {
             for step in 0..=2u8 {
-                let keys: Vec<Request> =
-                    (0..6).map(|i| Request { key: base + i * step, course: None }).collect();
+                let keys: Vec<Request> = (0..6)
+                    .map(|i| Request { key: base + i * step, course: None, harmonic: false })
+                    .collect();
                 for _ in 0..200 {
                     let t = std::time::Instant::now();
                     std::hint::black_box(s.solve(&board, std::hint::black_box(&keys), &mut out));
@@ -367,5 +373,130 @@ fn report_worst_case_solve_time() {
             }
         }
         println!("{name}: mean {:?}, worst {:?} over {runs} six-key solves", total / runs, worst);
+    }
+}
+
+// --- Natural harmonics ---
+
+/// `(course, stop, partial)` of each harmonic request, each asked alone on a free board.
+fn harmonic(s: &Solver, capo: u8, key: u8, course: Option<u8>) -> Option<(u8, u8, u8)> {
+    let request = Request { key, course: course.map(CourseIndex), harmonic: true };
+    let mut out = [None];
+    s.solve(&Board::held(capo, &FREE), &[request], &mut out);
+    out[0].map(|p| (p.course.0, p.stop_frets, p.partial))
+}
+
+#[test]
+fn a_harmonic_key_is_the_pitch_that_sounds_and_the_course_stays_unfretted() {
+    let s = Solver::new(&steel6());
+    // Sixth string E2 = 40: octave, twelfth, double octave and the fifth partial.
+    assert_eq!(harmonic(&s, 0, 52, None), Some((0, 0, 2)));
+    assert_eq!(harmonic(&s, 0, 59, None), Some((0, 0, 3)));
+    assert_eq!(harmonic(&s, 0, 68, None), Some((0, 0, 5)));
+    // E4 = 64 is partial 4 of the sixth string and partial 3 of the fifth: the lower partial.
+    assert_eq!(harmonic(&s, 0, 64, None), Some((1, 0, 3)));
+    // A4 = 69: partial 4 of the fifth string, 3 of the fourth (D3 = 50).
+    assert_eq!(harmonic(&s, 0, 69, None), Some((2, 0, 3)));
+    // The player's choice of course is kept, with the partial that course needs.
+    assert_eq!(harmonic(&s, 0, 64, Some(0)), Some((0, 0, 4)));
+    // No open string has a harmonic on F3, and a harmonic never falls back to a fretted note.
+    assert_eq!(harmonic(&s, 0, 53, None), None);
+    assert_eq!(harmonic(&s, 0, 52, Some(1)), None);
+    // The same key as an ordinary note is fretted as usual.
+    assert_eq!(solve(&s, 0, &FREE, &keys(&[52])), [Some((2, 2))]);
+}
+
+#[test]
+fn every_listed_interval_gives_its_partial_on_every_course() {
+    for def in [steel6(), steel12(), uke(false), uke(true)] {
+        let s = Solver::new(&def);
+        for c in 0..s.courses() {
+            let open = (0..=127).find(|&k| s.stop_for(c, k, 0) == Some(0)).unwrap();
+            for (semitones, partial) in HARMONIC_KEYS {
+                assert_eq!(s.harmonic_for(c, open + semitones, 0), Some((0, partial)));
+            }
+            for semitones in (0..40).filter(|n| HARMONIC_KEYS.iter().all(|h| h.0 != *n)) {
+                assert_eq!(s.harmonic_for(c, open + semitones, 0), None, "{semitones}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_capo_raises_the_harmonics_with_the_strings_and_is_applied_once() {
+    let s = Solver::new(&steel6());
+    // Capo at 2: the sixth string is F#2 = 42, its octave harmonic F#3 = 54, stop at the capo.
+    assert_eq!(harmonic(&s, 2, 54, None), Some((0, 2, 2)));
+    assert_eq!(harmonic(&s, 2, 52, None), None, "the uncapoed harmonic is gone");
+    // A capo above the last fret leaves nothing to play.
+    assert_eq!(harmonic(&s, 21, 73, None), None);
+}
+
+#[test]
+fn harmonics_walk_the_courses_in_physical_order_on_a_re_entrant_tuning() {
+    // High G: G4 C4 E4 A4. G5 = 79 is partial 2 of the first course and partial 3 of the
+    // second, which is the lowest string: the lower partial wins, not the lower string.
+    let s = Solver::new(&uke(false));
+    assert_eq!(harmonic(&s, 0, 79, None), Some((0, 0, 2)));
+    assert_eq!(harmonic(&s, 0, 72, None), Some((1, 0, 2)));
+    // Low G: G3 = 55, so G4 = 67 is its octave harmonic and G5 = 79 its double octave; the
+    // second course still gives G5 as partial 3.
+    let s = Solver::new(&uke(true));
+    assert_eq!(harmonic(&s, 0, 67, None), Some((0, 0, 2)));
+    assert_eq!(harmonic(&s, 0, 79, None), Some((1, 0, 3)));
+}
+
+#[test]
+fn two_courses_at_the_same_pitch_give_the_one_nearer_the_bass_edge() {
+    let s = Solver::new(&model(&[&[45], &[50], &[50], &[59]], &[0; 4], 20));
+    assert_eq!(harmonic(&s, 0, 62, None), Some((1, 0, 2)));
+}
+
+#[test]
+fn a_harmonic_prefers_a_silent_course_then_a_ringing_one_then_a_held_one() {
+    let s = Solver::new(&steel6());
+    let request = [Request { key: 64, course: None, harmonic: true }];
+    let mut out = [None];
+    // E4 is partial 3 of the fifth string and partial 4 of the sixth. With the fifth held,
+    // the sixth is taken although its partial is higher.
+    let mut held = FREE;
+    held[1] = Some(3);
+    assert_eq!(on_board(&s, &Board::held(0, &held), &request, &mut out), [Some((0, 0))]);
+    assert_eq!(out[0].map(|p| p.partial), Some(4));
+    // With both held it takes the lower partial and interrupts that note; it is still a
+    // harmonic, never an ordinary E4.
+    held[0] = Some(3);
+    assert_eq!(on_board(&s, &Board::held(0, &held), &request, &mut out), [Some((1, 0))]);
+    assert_eq!(out[0].map(|p| p.partial), Some(3));
+}
+
+#[test]
+fn harmonics_and_ordinary_notes_share_a_chord_without_sharing_a_course() {
+    let s = Solver::new(&steel6());
+    // E2 fretted nowhere (open sixth) with the harmonic E4: the sixth string is taken by the
+    // ordinary note, so the harmonic goes to the fifth as partial 3.
+    let requests = [
+        Request { key: 40, course: None, harmonic: false },
+        Request { key: 64, course: None, harmonic: true },
+    ];
+    let mut out = [None; 2];
+    assert_eq!(
+        on_board(&s, &Board::held(0, &FREE), &requests, &mut out),
+        [Some((0, 0)), Some((1, 0))]
+    );
+    assert_eq!(out.map(|p| p.map(|p| p.partial)), [Some(0), Some(3)]);
+}
+
+#[test]
+fn the_documented_offsets_of_the_harmonic_keys_are_those_of_whole_multiples() {
+    // Cents by which partial n of an ideal string differs from the key that names it.
+    let offsets: Vec<f64> = HARMONIC_KEYS
+        .iter()
+        .map(|&(semitones, partial)| {
+            1200.0 * f64::from(partial).log2() - 100.0 * f64::from(semitones)
+        })
+        .collect();
+    for (got, want) in offsets.iter().zip([0.0, 1.955, 0.0, -13.686]) {
+        assert!((got - want).abs() < 0.001, "{got}");
     }
 }

@@ -2855,7 +2855,10 @@ dependencies = [
 name = "wingfret-acoustic-perform"
 version = "0.1.0"
 dependencies = [
+ "wingfret-acoustic-core",
  "wingfret-acoustic-def",
+ "wingfret-acoustic-models",
+ "wingfret-measure",
 ]
 
 [[package]]
