@@ -41,6 +41,12 @@ const STEEL12_VELOCITY_EXPONENT: f32 = 1.38;
 const NYLON_VELOCITY_EXPONENT: f32 = 1.62;
 const UKULELE_VELOCITY_EXPONENT: f32 = 1.0;
 
+/// Starting symmetric detune (cents) on the twelve-string's two unison courses (B3 and E4),
+/// derived from the training reference's per-partial beat rates (~2.0–2.5 cents). Keeps each
+/// member within ±1 cent of concert pitch and avoids 2 ms pair-delay cancellation at open B3
+/// and fret-14 E4 while preserving the 0-cent `PairDetuneCents` control default.
+const STEEL12_UNISON_DETUNE_CENTS: f64 = 1.0;
+
 /// Fret limits are a playable range, not physics.
 const STEEL_FRETS: u8 = 20;
 const NYLON_FRETS: u8 = 19;
@@ -220,10 +226,14 @@ pub fn steel6() -> AcousticDef {
 ///
 /// Each course lists its members in downstroke order. The four bass courses carry the octave
 /// string first, and the solver matches the fundamental, which is member 1 there. The two
-/// treble courses are unison pairs. Loss is the six-string's by pitch. That interpolation
-/// ignores construction: the A3 octave string, plain, lies between a wound and a plain
-/// neighbour, and the G4 octave string takes the high E's values unchanged. No octave
-/// string's loss is fitted.
+/// treble courses are unison pairs with a starting symmetric ±1 cent per-member detune
+/// (`-1.0` / `+1.0` cents, derived from the training reference's per-partial beat rate),
+/// keeping the `PairDetuneCents` control default at 0 while preventing 2 ms pair-delay
+/// cancellation at open B3 and fret-14 E4. (Setting `PairDetuneCents` to `-2` shifts the
+/// second member of every pair, including the octave courses, and brings the unisons together
+/// at `-1` cent.) Loss is the six-string's by pitch. That interpolation ignores construction:
+/// the A3 octave string, plain, lies between a wound and a plain neighbour, and the G4 octave
+/// string takes the high E's values unchanged. No octave string's loss is fitted.
 pub fn steel12() -> AcousticDef {
     let scale = 0.635;
     // Open pitch, linear density and diameter of each string, course by course in downstroke
@@ -238,8 +248,20 @@ pub fn steel12() -> AcousticDef {
     ];
     let members = strings
         .iter()
-        .flatten()
-        .map(|&(midi, density, diameter, wound)| steel(midi, scale, density, diameter, wound))
+        .flat_map(|pair| {
+            let unison = pair[0].0 == pair[1].0;
+            pair.iter().enumerate().map(move |(slot, &(midi, density, diameter, wound))| {
+                let mut m = steel(midi, scale, density, diameter, wound);
+                if unison {
+                    m.detune_cents = if slot == 0 {
+                        -STEEL12_UNISON_DETUNE_CENTS
+                    } else {
+                        STEEL12_UNISON_DETUNE_CENTS
+                    };
+                }
+                m
+            })
+        })
         .collect();
     let courses = strings
         .iter()
