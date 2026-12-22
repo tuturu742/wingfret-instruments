@@ -6,7 +6,9 @@ Read `docs/architecture.md` (the design) and `docs/implementation-plan.md` (the 
 1. **Real-time safety.** Code reachable from `process()` must not allocate, lock, do I/O, log or make
    system calls. All buffers are sized in `prepare()` from `Capacity`.
 2. **Crate direction.** `plugin -> perform -> core`, `perform -> instrument`, `core -> instrument`.
-   `core` never depends on `perform`. Only `wingfret-plugin` may depend on the plugin framework.
+   `core` never depends on `perform`. Only plugin adapters may depend on the plugin framework.
+   Keep the electric guitar and bass adapter in `wingfret-plugin` and the acoustic adapter in
+   `wingfret-acoustic-plugin`. Keep shared libraries and headless tools framework-free.
 3. **Units.** Positions in metres from the bridge; vibrating length is set only by the stop (fretting);
    bends/vibrato/whammy change tension (wave speed). Harmonic nodes are fractions of vibrating length.
    Name variables with their unit when it is not obvious (`_m`, `_hz`, `_ms`, `_samples`).

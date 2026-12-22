@@ -340,7 +340,10 @@ A simple, usable rig for testing and for players without external amp plugins. B
 ## 9. Plugin shell
 
 ### 9.1 Framework
-nih-plug exports CLAP and VST3 only (no LV2) and is no longer maintained by its original author; maintained community forks exist (for example nice-plug). Pick one at M1, check release activity at that time, and keep framework-specific code inside `wingfret-plugin` only.
+Keep framework-specific code inside each family's plugin adapter.
+Electric guitars and basses continue to share `wingfret-plugin`. Acoustic instruments use
+`wingfret-acoustic-plugin`. Each adapter translates host layouts and events into the engine's
+own types so the same engine can run in a headless renderer.
 
 ### 9.2 Licensing (decided)
 Open source under GPLv3. CLAP and VST3 both ship from M1. Keep dependencies GPLv3-compatible.
