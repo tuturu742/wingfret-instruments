@@ -19,6 +19,12 @@ path = "src/main.rs"
 wingfret-acoustic-def = { path = "../wingfret-acoustic-def" }
 wingfret-acoustic-perform = { path = "../wingfret-acoustic-perform" }
 serde_json = "1"
+wingfret-acoustic-core = { path = "../wingfret-acoustic-core" }
+wingfret-acoustic-models = { path = "../wingfret-acoustic-models" }
+hound.workspace = true
+
+[dev-dependencies]
+wingfret-measure = { path = "../wingfret-measure" }
 
 [lints]
 workspace = true

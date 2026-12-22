@@ -382,6 +382,13 @@ and the shipped default amount is a preset decision.
 
 Still to do in the engine: checks of taps and knocks against a pluck.
 
+The acoustic command-line tool renders audio as well as bank calls:
+`wingfret-acoustic --render <performance.jsonl> --out <file.wav> [--model NAME]` plays a
+performance through the engine with the real string bank and transducers on a launch model
+and writes a stereo float WAV file. It refuses a performance whose courses are not the
+model's. Until the launch models have body modes the mic path is silent, so a performance
+must set `piezo_mix` above zero to be heard; the tool warns when a render is silent.
+
 In local six-mode body trials, isolated open G3 exceeded the ±1 cent target on
 both steel models. Test phase correction or reduced coupling near resonance
 and repeat the pitch measurements after fitting string losses.
