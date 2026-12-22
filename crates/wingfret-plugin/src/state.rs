@@ -295,6 +295,22 @@ impl<T> Watched<T> {
         self.0.sets.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 
+    /// [`set_counted`](Self::set_counted) only if the value is still `was`: a change made from
+    /// what was read is not written over what has replaced it in the meantime. True when set.
+    pub fn set_counted_if_unchanged(&self, was: &T, new: T) -> bool
+    where
+        T: PartialEq,
+    {
+        if let Ok(mut v) = self.0.value.write()
+            && *v == *was
+        {
+            *v = new;
+            self.0.sets.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            return true;
+        }
+        false
+    }
+
     /// Set the value to `new` only if it is still `was`, as the builder thread brings an older
     /// state up to date: a project the host has loaded since, or a change made in the editor,
     /// must not be put back behind what it replaced. Not counted, like `write`. True when set.
@@ -618,6 +634,14 @@ mod tests {
             saved.with_string_offset(WREN, 6, 1).unwrap_err(),
             "The instrument has no string 7."
         );
+        // The high E, as the keyboard probe of 18:11Z typed it: twelve semitones up is within
+        // its tension, nineteen are not.
+        assert!(saved.with_string_offset(WREN, 0, 12).is_ok());
+        let why = saved.with_string_offset(WREN, 0, 19).unwrap_err();
+        assert!(
+            why.contains("string 0, the 6 from the bass") && why.contains("N at that pitch"),
+            "{why}"
+        );
     }
 
     #[test]
@@ -640,6 +664,22 @@ mod tests {
         let (again, def) = resolve(serde_json::from_str(&stored).unwrap(), WREN, "Wren", WREN);
         assert_eq!(again, project);
         assert_eq!((def.strings[5].note, def.strings[0].note), (38.0, 63.0));
+    }
+
+    #[test]
+    fn a_counted_set_is_made_only_from_the_state_it_was_asked_on() {
+        let watched = Watched::new(SavedState::new(WREN));
+        let read = watched.read().unwrap().clone();
+        // The host, or the editor, has written something else since: not written, not counted.
+        watched.set_counted(SavedState::new(NOCTULE));
+        assert!(!watched.set_counted_if_unchanged(&read, SavedState::default()));
+        assert_eq!(*watched.read().unwrap(), SavedState::new(NOCTULE));
+        assert_eq!(watched.sets(), 1, "the host's set alone is counted");
+        // Nothing written since it was read: written and counted.
+        let read = watched.read().unwrap().clone();
+        assert!(watched.set_counted_if_unchanged(&read, SavedState::default()));
+        assert_eq!(*watched.read().unwrap(), SavedState::default());
+        assert_eq!(watched.sets(), 2);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! and the nut. The left-handed view mirrors the whole drawing.
 
 use crate::art::{self, Outline};
-use crate::params::{CabParam, InputModeParam, WingfretParams};
+use crate::params::{CabParam, InputModeParam, StrumModeParam, WingfretParams};
 use crate::presets::Preset;
 use crate::shared::{Shared, Snapshot};
 use crate::state::{STANDARD, SavedState};
@@ -57,8 +57,8 @@ pub struct Editor {
     tuning: TuningView,
     /// Why the last change of tuning was refused, shown until the next change is made.
     refusal: Option<String>,
-    /// The semitone control being dragged and the value it last showed, while the drag lasts.
-    drag: Option<(usize, i8)>,
+    /// What the semitone controls remember from one frame to the next: a drag, a cancelled edit.
+    semitones: SemitoneMemory,
     gui: Option<GuiContext>,
     /// User IR path being typed, and the watched-state counter when it was last synced.
     ir_text: String,
@@ -242,9 +242,10 @@ fn tuning_view(params: &WingfretParams, name: &str, file: &str) -> TuningView {
 /// Change the tuning of instrument `name` (`file` is its built-in file). `edit` gives the state
 /// wanted, from the project's state for that instrument, or the reason there is none. A wanted
 /// state is written as a host writes a loaded project, counted: the builder thread builds the
-/// engine again from it, and the fretboard is read again from it. A refused one changes nothing,
-/// the counter included; one equal to the present state is not written. For the editor's thread,
-/// never the audio thread's.
+/// engine again from it, and the fretboard is read again from it. It is written only while the
+/// state is still the one it was made from: a project the host has loaded in the meantime
+/// stands, and the change is refused. A refused one changes nothing, the counter included; one
+/// equal to the present state is not written. For the editor's thread, never the audio thread's.
 fn tuning_edit(
     params: &WingfretParams,
     name: &str,
@@ -252,57 +253,73 @@ fn tuning_edit(
     edit: impl FnOnce(&SavedState) -> Result<SavedState, String>,
 ) -> Result<(), String> {
     let saved = params.state.read().map(|s| s.clone()).unwrap_or_default();
-    let current = crate::state::resolve(saved, file, name, file).0;
+    let current = crate::state::resolve(saved.clone(), file, name, file).0;
     let next = edit(&current)?;
-    if next != current {
-        params.state.set_counted(next);
+    if next == current {
+        return Ok(());
     }
-    Ok(())
+    if params.state.set_counted_if_unchanged(&saved, next) {
+        Ok(())
+    } else {
+        Err("The project changed while the tuning was being changed. Nothing was written.".into())
+    }
 }
 
-/// Keys the keyswitches take above their base: the articulations, then the four stroke keys.
-const KEYS_ABOVE_BASE: i32 = Articulation::KEYSWITCHES.len() as i32 + 4;
+/// Keys the keyswitches take above their base: the articulations, then, when a keyboard is
+/// strummed, the performer's four stroke keys.
+const KEYS_ABOVE_BASE: i32 = Articulation::KEYSWITCHES.len() as i32;
+const STROKE_KEYS: i32 = 4;
 
 /// A line for the window when the keyswitches would take notes this instrument sounds, as when
 /// a tuning drops the low string down among them. Nothing is moved: the player is told, and
 /// where the base is set. None when the keyswitches are off, do not apply to the input mode, or
-/// sit clear of the instrument's notes from its lowest open string to its highest fret.
+/// sit clear of the instrument's notes from its lowest open string to its last fret.
 fn keyswitch_overlap(p: &WingfretParams, inst: &InstrumentDef) -> Option<String> {
+    let keyboard = p.input_mode.value() == InputModeParam::Keyboard;
     keyswitch_line(
-        p.keyswitches.value(),
-        p.input_mode.value() == InputModeParam::Guitar,
+        p.keyswitches.value() && p.input_mode.value() != InputModeParam::Guitar,
+        keyboard && p.strum_mode.value() != StrumModeParam::Off,
         p.keyswitch_base.value(),
         p.capo.value(),
         inst,
     )
 }
 
-/// [`keyswitch_overlap`] in the values it reads, for a test to give them directly.
+/// [`keyswitch_overlap`] in the values it reads, for a test to give them directly. The keys are
+/// the performer's: the articulation keyswitches from the base, and the stroke keys after them
+/// only when a keyboard is strummed, as its `stroke_key` has it. A capo raises the open notes
+/// and leaves the last fret where it is.
 fn keyswitch_line(
-    switches_on: bool,
-    guitar_input: bool,
+    keys_on: bool,
+    strumming: bool,
     base: i32,
     capo: i32,
     inst: &InstrumentDef,
 ) -> Option<String> {
-    if !switches_on || guitar_input {
+    if !keys_on {
         return None;
     }
     let base = base.clamp(0, MAX_KEYSWITCH_BASE as i32);
-    let top = base + KEYS_ABOVE_BASE - 1;
-    let capo = capo as f32;
+    let top = base + KEYS_ABOVE_BASE - 1 + if strumming { STROKE_KEYS } else { 0 };
+    let capo = capo.max(0) as f32;
     let frets = if inst.fret_count == 0 { 24.0 } else { inst.fret_count as f32 };
     let lowest = inst.strings.iter().map(|s| s.note + capo).fold(f32::MAX, f32::min).round() as i32;
-    let highest = inst.strings.iter().map(|s| s.note + capo).fold(f32::MIN, f32::max).round()
-        as i32
-        + frets as i32;
-    if lowest > top || highest < base {
+    let highest =
+        inst.strings.iter().map(|s| s.note).fold(f32::MIN, f32::max).round() as i32 + frets as i32;
+    let (from, to) = (lowest.max(base), highest.min(top));
+    if from > to {
         return None;
     }
+    let taken = if from == to {
+        format!("its note {from} switches")
+    } else {
+        format!("its notes {from} to {to} switch")
+    };
+    let keys = if strumming { "Keyswitches and stroke keys" } else { "Keyswitches" };
     Some(format!(
-        "Keyswitches and stroke keys take MIDI {base} to {top}, and this instrument sounds from \
-         {lowest} to {highest}. The notes in between switch instead of sounding. Set Keyswitch \
-         Base Key to 0, or switch Keyswitches off, on the MIDI & tuning tab."
+        "{keys} take MIDI {base} to {top}, and this instrument sounds from {lowest} to \
+         {highest}: {taken} instead of sounding. Set Keyswitch Base Key to 0, or switch \
+         Keyswitches off, on the MIDI & tuning tab."
     ))
 }
 
@@ -311,46 +328,121 @@ fn note_label(note: f32) -> String {
     format!("{}{}", note_name(note), note.div_euclid(12.0) as i32 - 1)
 }
 
-/// What one semitone control asks of the project's state in a frame.
+/// What the semitone controls remember from one frame to the next.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct SemitoneMemory {
+    /// The control being dragged and the value it last showed.
+    drag: Option<(usize, i8)>,
+    /// The control whose text edit had the focus in the last frame it was drawn.
+    editing: Option<usize>,
+    /// The control whose text edit Escape ended. The toolkit commits that text a frame later
+    /// all the same; that commit is expected here, and dropped.
+    cancelled: Option<usize>,
+}
+
+/// What the toolkit reports of a semitone control in one frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ControlFrame {
+    drag_started: bool,
+    dragged: bool,
+    gained_focus: bool,
+    has_focus: bool,
+    escape: bool,
+    changed: bool,
+}
+
+impl ControlFrame {
+    fn of(response: &egui::Response, ui: &egui::Ui) -> Self {
+        Self {
+            drag_started: response.drag_started(),
+            dragged: response.dragged(),
+            gained_focus: response.gained_focus(),
+            has_focus: response.has_focus(),
+            escape: ui.input(|i| i.key_pressed(egui::Key::Escape)),
+            changed: response.changed(),
+        }
+    }
+}
+
+/// What a semitone control asks of the project's state in a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SemitoneChange {
-    /// Nothing: the control was left alone, or its drag is still going.
+    /// Nothing.
     Nothing,
-    /// A drag is going on this control, and this is the value it shows.
-    Dragging(usize, i8),
+    /// A drag on the control is going on.
+    Dragging,
+    /// The control let go of a value equal to the one stored, or of a cancelled edit: nothing
+    /// is to be written, and nothing is remembered any more.
+    Released,
     /// Write this many semitones for this string.
     Write(usize, i8),
 }
 
-/// The rule of the semitone controls, for the frame of one of them. A drag is one change,
-/// written when it ends: every write builds the engine again, and a drag would do that at each
-/// step it passed through. A value typed, or stepped with the arrow keys, is written at once.
-/// `remembered` is the control being dragged and the value it last showed. On the frame a drag
-/// ends the control reports neither a start nor a drag and shows the value it began from, so
-/// what is written is the last value it showed.
-fn semitone_change(
-    remembered: Option<(usize, i8)>,
-    string: usize,
-    stored: Option<i8>,
-    shown: i8,
-    started: bool,
-    dragged: bool,
-    changed: bool,
-) -> SemitoneChange {
-    if started || dragged {
-        SemitoneChange::Dragging(string, shown)
-    } else if let Some((dragged_string, last)) = remembered
-        && dragged_string == string
-    {
-        // The drag has ended, here or wherever the pointer was let go.
-        if Some(last) == stored {
-            SemitoneChange::Nothing
-        } else {
-            SemitoneChange::Write(string, last)
+/// The rule of the semitone controls, in two steps a frame: the value each control is drawn
+/// with, and what it asks for once drawn. A drag is one change, written when it ends: every
+/// write builds the engine again, and a drag would do that at each step it passed through.
+/// Text is committed by the toolkit when its edit ends, by Enter or by losing focus.
+impl SemitoneMemory {
+    /// The value to hand the control of `string`: where a drag on it has got to, else what is
+    /// stored. On a frame where the pointer is still the toolkit writes nothing into the value
+    /// it is given, so a control drawn from the stored value would fall back to it on every
+    /// still frame, and the frame of the release is always still.
+    fn seed(&self, string: usize, stored: i8) -> i8 {
+        match self.drag {
+            Some((at, value)) if at == string => value,
+            _ => stored,
         }
-    } else if changed && Some(shown) != stored {
-        SemitoneChange::Write(string, shown)
-    } else {
+    }
+
+    /// The control of `string` has been drawn with [`seed`](Self::seed) and reports `frame`;
+    /// `shown` is what it left in the value it was given.
+    fn after(
+        &mut self,
+        string: usize,
+        stored: i8,
+        shown: i8,
+        frame: ControlFrame,
+    ) -> SemitoneChange {
+        if frame.drag_started || frame.dragged {
+            self.drag = Some((string, shown));
+            return SemitoneChange::Dragging;
+        }
+        if let Some((at, last)) = self.drag
+            && at == string
+        {
+            // The drag has ended, here or wherever the pointer was let go, whether or not the
+            // value moved.
+            self.drag = None;
+            return if last == stored {
+                SemitoneChange::Released
+            } else {
+                SemitoneChange::Write(string, last)
+            };
+        }
+        // Text. The toolkit commits it when the edit ends, by Enter or by losing focus. Escape
+        // ends the edit too, and has taken the focus by the time the control is drawn in that
+        // frame: the edit it ended is the one that had the focus last frame. The toolkit
+        // commits that text a frame later all the same, and that commit is dropped.
+        if frame.escape {
+            self.cancelled = self.editing;
+        }
+        if frame.has_focus {
+            self.editing = Some(string);
+        } else if self.editing == Some(string) {
+            self.editing = None;
+        }
+        if frame.gained_focus {
+            self.cancelled = None;
+        }
+        if frame.changed && !frame.has_focus {
+            if self.cancelled == Some(string) {
+                self.cancelled = None;
+                return SemitoneChange::Released;
+            }
+            if shown != stored {
+                return SemitoneChange::Write(string, shown);
+            }
+        }
         SemitoneChange::Nothing
     }
 }
@@ -378,7 +470,7 @@ impl Editor {
             warnings: loaded.warnings,
             tuning,
             refusal: None,
-            drag: None,
+            semitones: SemitoneMemory::default(),
             gui: None,
             ir_text,
             ir_sets,
@@ -411,7 +503,7 @@ impl NiceEguiApp for Editor {
     fn editor_closed(&mut self) {
         self.gui = None;
         self.logo = None;
-        self.drag = None;
+        self.semitones = SemitoneMemory::default();
         if let Some(seq) = self.audition_down.take() {
             self.shared.audition_release(seq);
         }
@@ -431,7 +523,7 @@ impl NiceEguiApp for Editor {
             self.warnings = loaded.warnings;
             self.tuning = tuning_view(p, self.instruments[index], self.instrument_files[index]);
             self.selection = selection;
-            self.drag = None;
+            self.semitones = SemitoneMemory::default();
         }
         let ir_sets = p.user_ir.sets();
         if ir_sets != self.ir_sets {
@@ -518,32 +610,27 @@ impl NiceEguiApp for Editor {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Semitones per string");
                 for (string, &note) in notes.iter().enumerate() {
-                    let mut semitones = offsets.get(string).copied().unwrap_or(0);
+                    let stored = offsets.get(string).copied().unwrap_or(0);
+                    let mut semitones = self.semitones.seed(string, stored);
                     let control = egui::DragValue::new(&mut semitones)
                         .range(-24..=24)
                         .speed(0.25)
-                        .prefix(format!("{} ", note_label(note)));
+                        .prefix(format!("{} ", note_label(note)))
+                        .update_while_editing(false);
                     let response = ui.add_sized([60.0, 20.0], control).on_hover_text(format!(
                         "Open at {}. Whole semitones on top of the tuning preset: drag, or click \
                          to type.",
                         note_label(note)
                     ));
-                    // The rule is `semitone_change`: a drag is one change, written when it ends.
-                    match semitone_change(
-                        self.drag,
+                    // The rule is `SemitoneMemory`: a drag is one change, written when it ends,
+                    // and so is a typed value.
+                    if let SemitoneChange::Write(at, semitones) = self.semitones.after(
                         string,
-                        offsets.get(string).copied(),
+                        stored,
                         semitones,
-                        response.drag_started(),
-                        response.dragged(),
-                        response.changed(),
+                        ControlFrame::of(&response, ui),
                     ) {
-                        SemitoneChange::Nothing => {}
-                        SemitoneChange::Dragging(at, shown) => self.drag = Some((at, shown)),
-                        SemitoneChange::Write(at, semitones) => {
-                            self.drag = None;
-                            edits.push((at, semitones));
-                        }
+                        edits.push((at, semitones));
                     }
                 }
                 if ui
@@ -1386,143 +1473,242 @@ mod tuning_tests {
         assert_eq!(def.strings[1..last], stored.strings[1..last]);
     }
 
-    #[test]
-    fn the_rule_makes_a_drag_one_change_and_a_typed_value_another() {
-        // Five frames of a drag on the sixth string from 0 down to -3, then the release: the
-        // control shows the value it began from again, and the drag's last value is written once.
-        let frames = [
-            (true, true, false, -1),
-            (false, true, false, -2),
-            (false, true, false, -3),
-            (false, false, true, 0),
-            (false, false, false, 0),
-        ];
-        let mut remembered = None;
-        let mut writes = Vec::new();
-        for &(started, dragged, _stopped, shown) in &frames {
-            match semitone_change(remembered, 5, Some(0), shown, started, dragged, dragged) {
-                SemitoneChange::Nothing => {}
-                SemitoneChange::Dragging(at, value) => remembered = Some((at, value)),
-                SemitoneChange::Write(at, value) => {
-                    remembered = None;
-                    writes.push((at, value));
-                }
-            }
+    /// Two real drag widgets in a headless window, drawn as the row draws them and driven a
+    /// frame at a time. The rule runs on the first, and what it writes is kept as the window
+    /// would keep it.
+    struct Driven {
+        ctx: egui::Context,
+        at: Option<[egui::Pos2; 2]>,
+        memory: SemitoneMemory,
+        stored: i8,
+        changes: Vec<SemitoneChange>,
+        frames: Vec<(ControlFrame, i8)>,
+    }
+
+    impl Driven {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(fonts());
+            let mut driven = Self {
+                ctx,
+                at: None,
+                memory: SemitoneMemory::default(),
+                stored: 0,
+                changes: Vec::new(),
+                frames: Vec::new(),
+            };
+            driven.run(Vec::new());
+            driven
         }
-        assert_eq!(writes, vec![(5, -3)]);
-        // A drag that ends where it began writes nothing.
-        assert_eq!(
-            semitone_change(Some((5, 0)), 5, Some(0), 0, false, false, false),
-            SemitoneChange::Nothing
-        );
-        // A value typed or stepped is written at once, when it differs from what is stored.
-        assert_eq!(
-            semitone_change(None, 2, Some(0), 2, false, false, true),
-            SemitoneChange::Write(2, 2)
-        );
-        assert_eq!(
-            semitone_change(None, 2, Some(2), 2, false, false, true),
-            SemitoneChange::Nothing
-        );
-        assert_eq!(
-            semitone_change(None, 2, Some(0), 0, false, false, false),
-            SemitoneChange::Nothing
-        );
+
+        fn run(&mut self, events: Vec<egui::Event>) {
+            let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(600.0, 200.0));
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let (memory, stored, changes, frames, at) = (
+                &mut self.memory,
+                &mut self.stored,
+                &mut self.changes,
+                &mut self.frames,
+                &mut self.at,
+            );
+            self.ctx
+                .run_ui(input, |ui| {
+                    ui.horizontal(|ui| {
+                        let mut value = memory.seed(0, *stored);
+                        let first = ui.add(
+                            egui::DragValue::new(&mut value)
+                                .range(-24..=24)
+                                .speed(0.25)
+                                .prefix("E4 ")
+                                .update_while_editing(false),
+                        );
+                        let frame = ControlFrame::of(&first, ui);
+                        let change = memory.after(0, *stored, value, frame);
+                        if let SemitoneChange::Write(_, semitones) = change {
+                            *stored = semitones;
+                        }
+                        changes.push(change);
+                        frames.push((frame, value));
+                        let mut other = 0;
+                        let second = ui.add(
+                            egui::DragValue::new(&mut other)
+                                .range(-24..=24)
+                                .speed(0.25)
+                                .prefix("B3 ")
+                                .update_while_editing(false),
+                        );
+                        if at.is_none() {
+                            *at = Some([first.rect.center(), second.rect.center()]);
+                        }
+                    });
+                })
+                .drop_without_applying_deltas();
+        }
+
+        fn at(&self) -> egui::Pos2 {
+            self.at.expect("drawn once")[0]
+        }
+
+        fn other(&self) -> egui::Pos2 {
+            self.at.expect("drawn once")[1]
+        }
+
+        fn button(&mut self, pos: egui::Pos2, pressed: bool) {
+            self.run(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+
+        fn click(&mut self, pos: egui::Pos2) {
+            self.run(vec![egui::Event::PointerMoved(pos)]);
+            self.button(pos, true);
+            self.button(pos, false);
+        }
+
+        fn typed(&mut self, text: &str) {
+            self.run(vec![egui::Event::Text(text.to_owned())]);
+        }
+
+        fn key(&mut self, key: egui::Key) {
+            self.run(vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+
+        fn move_to(&mut self, pos: egui::Pos2) {
+            self.run(vec![egui::Event::PointerMoved(pos)]);
+        }
+
+        fn writes(&self) -> Vec<(usize, i8)> {
+            self.changes
+                .iter()
+                .filter_map(|change| match change {
+                    SemitoneChange::Write(at, value) => Some((*at, *value)),
+                    _ => None,
+                })
+                .collect()
+        }
     }
 
     #[test]
-    fn the_toolkit_reports_a_drag_as_the_rule_expects() {
-        // The drag widget itself, in a headless window, driven by pointer events: pressed,
-        // moved three times, released. Each frame records what it reports and what it wrote
-        // into the value it was given, which starts each frame from what is stored, as in the
-        // window.
-        use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
-        fn control(value: &mut i8) -> egui::DragValue<'_> {
-            egui::DragValue::new(value).range(-24..=24).speed(0.25)
-        }
-        let ctx = egui::Context::default();
-        ctx.set_fonts(fonts());
-        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 200.0));
-        let input = |events: Vec<Event>| RawInput {
-            screen_rect: Some(screen),
-            events,
-            ..Default::default()
-        };
-        // Where the control lies, from a first frame without input: the pointer is led to it,
-        // not to a place guessed for it.
-        let mut at = Pos2::ZERO;
-        ctx.run_ui(input(vec![]), |ui| {
-            at = ui.add(control(&mut 0)).rect.center();
+    fn a_drag_is_one_change_wherever_the_pointer_pauses_or_returns() {
+        // Pressed, moved twice, still for two frames as a window draws between pointer
+        // movements, then released. On a still frame the toolkit reports a drag and writes
+        // nothing into the value it was given, so the control is drawn from where the drag has
+        // got to.
+        let mut d = Driven::new();
+        let at = d.at();
+        let still = egui::pos2(at.x - 80.0, at.y);
+        d.move_to(at);
+        d.button(at, true);
+        d.move_to(egui::pos2(at.x - 40.0, at.y));
+        d.move_to(still);
+        d.run(Vec::new());
+        let (frame, value) = d.frames[d.frames.len() - 1];
+        assert!(frame.dragged && !frame.changed, "still, and still a drag: {frame:?}");
+        assert_eq!((value, d.memory.drag), (-20, Some((0, -20))));
+        d.run(Vec::new());
+        d.button(still, false);
+        d.run(Vec::new());
+        assert_eq!(d.writes(), vec![(0, -20)]);
+        assert_eq!(
+            d.memory,
+            SemitoneMemory::default(),
+            "nothing is remembered once the drag has ended"
+        );
+
+        // Back where it began: a change that is no change. Nothing is written and nothing is
+        // kept, and the control hears the edit after it.
+        let mut d = Driven::new();
+        d.move_to(at);
+        d.button(at, true);
+        d.move_to(egui::pos2(at.x - 40.0, at.y));
+        d.move_to(at);
+        d.button(at, false);
+        d.run(Vec::new());
+        assert_eq!(d.writes(), Vec::new());
+        assert_eq!(d.changes.iter().filter(|c| **c == SemitoneChange::Released).count(), 1);
+        assert_eq!(d.memory, SemitoneMemory::default());
+        d.click(at);
+        d.typed("3");
+        d.key(egui::Key::Enter);
+        d.run(Vec::new());
+        assert_eq!(d.writes(), vec![(0, 3)]);
+    }
+
+    #[test]
+    fn typed_digits_are_one_change_when_the_edit_ends_and_escape_is_none() {
+        let mut d = Driven::new();
+        let (at, other) = (d.at(), d.other());
+        // Digits 1 and 9, then Enter: one commit, of 19. Not one at each digit.
+        d.click(at);
+        d.typed("1");
+        d.typed("9");
+        d.key(egui::Key::Enter);
+        d.run(Vec::new());
+        d.run(Vec::new());
+        assert_eq!(d.writes(), vec![(0, 19)]);
+        // 12 is one commit as well.
+        d.click(at);
+        d.typed("1");
+        d.typed("2");
+        d.key(egui::Key::Enter);
+        d.run(Vec::new());
+        assert_eq!(d.writes(), vec![(0, 19), (0, 12)]);
+        // 7, then Escape. The toolkit ends the edit, and commits the text two frames later all
+        // the same; the rule expects that commit and drops it.
+        d.click(at);
+        d.typed("7");
+        d.key(egui::Key::Escape);
+        d.run(Vec::new());
+        d.run(Vec::new());
+        d.run(Vec::new());
+        assert!(
+            d.frames.iter().any(|(frame, value)| !frame.has_focus && frame.changed && *value == 7),
+            "the toolkit commits what Escape ended"
+        );
+        assert_eq!(d.writes(), vec![(0, 19), (0, 12)]);
+        assert_eq!((d.stored, d.memory), (12, SemitoneMemory::default()));
+        // The edit after it is heard.
+        d.click(at);
+        d.typed("5");
+        d.key(egui::Key::Enter);
+        d.run(Vec::new());
+        assert_eq!(d.writes(), vec![(0, 19), (0, 12), (0, 5)]);
+        // Losing the focus to the next control commits too.
+        d.click(at);
+        d.typed("4");
+        d.click(other);
+        d.run(Vec::new());
+        assert_eq!(d.writes(), vec![(0, 19), (0, 12), (0, 5), (0, 4)]);
+    }
+
+    #[test]
+    fn an_edit_made_from_a_state_the_host_has_replaced_is_not_written() {
+        let params = WingfretParams::default();
+        *params.state.write().unwrap() = SavedState::new(WREN_TOML);
+        let sets = params.state.sets();
+        let why = tuning_edit(&params, "Wren", WREN_TOML, |state| {
+            // The host loads another project while the change is being made.
+            params.state.set_counted(SavedState::new(NOCTULE_TOML));
+            state.with_preset(WREN_TOML, "Drop D")
         })
-        .drop_without_applying_deltas();
-        assert!(screen.contains(at), "the control is at {at:?}");
-        let press = |pos, pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        let steps: Vec<Vec<Event>> = vec![
-            vec![Event::PointerMoved(at)],
-            vec![press(at, true)],
-            vec![Event::PointerMoved(pos2(at.x + 40.0, at.y))],
-            vec![Event::PointerMoved(pos2(at.x + 80.0, at.y))],
-            vec![Event::PointerMoved(pos2(at.x + 120.0, at.y))],
-            vec![press(pos2(at.x + 160.0, at.y), false)],
-            vec![Event::PointerMoved(pos2(at.x + 200.0, at.y))],
-        ];
-        let mut frames: Vec<(bool, bool, bool, bool, i8)> = Vec::new();
-        for events in &steps {
-            let mut value: i8 = 0;
-            ctx.run_ui(input(events.clone()), |ui| {
-                let response = ui.add(control(&mut value));
-                frames.push((
-                    response.drag_started(),
-                    response.dragged(),
-                    response.drag_stopped(),
-                    response.changed(),
-                    value,
-                ));
-            })
-            .drop_without_applying_deltas();
-        }
-        let report: Vec<(bool, bool, bool, i8)> =
-            frames.iter().map(|f| (f.0, f.1, f.2, f.4)).collect();
-        assert_eq!(
-            report,
-            vec![
-                (false, false, false, 0),
-                (false, false, false, 0),
-                (true, true, false, 10),
-                (false, true, false, 20),
-                (false, true, false, 24),
-                (false, false, true, 0),
-                (false, false, false, 0),
-            ],
-            "started and dragged together on the first move; on the release neither, and the \
-             value the drag began from",
-        );
-        // Changed is reported only while the value moves, not on the release.
-        let changed: Vec<bool> = frames.iter().map(|f| f.3).collect();
-        assert_eq!(changed, vec![false, false, true, true, true, false, false]);
-        // The rule over those frames: one write, the last value the drag showed.
-        let mut remembered = None;
-        let mut writes = Vec::new();
-        for &(started, dragged, _stopped, _changed, shown) in &frames {
-            match semitone_change(remembered, 5, Some(0), shown, started, dragged, false) {
-                SemitoneChange::Nothing => {}
-                SemitoneChange::Dragging(at, value) => remembered = Some((at, value)),
-                SemitoneChange::Write(at, value) => {
-                    remembered = None;
-                    writes.push((at, value));
-                }
-            }
-        }
-        assert_eq!(writes, vec![(5, 24)]);
+        .unwrap_err();
+        assert!(why.starts_with("The project changed"), "{why}");
+        assert_eq!(*params.state.read().unwrap(), SavedState::new(NOCTULE_TOML));
+        assert_eq!(params.state.sets(), sets + 1, "the host's set alone is counted");
+        assert_eq!(tuning_view(&params, "Noctule", NOCTULE_TOML).preset, "Standard");
     }
 
     #[test]
-    fn the_keyswitch_line_comes_when_the_switches_take_notes_the_instrument_sounds() {
+    fn the_keyswitch_line_names_the_notes_the_keys_take_and_comes_only_for_those() {
         let under = |preset: &str| {
             SavedState::new(WREN_TOML)
                 .with_preset(WREN_TOML, preset)
@@ -1530,31 +1716,83 @@ mod tuning_tests {
                 .resolved(WREN_TOML)
                 .def
         };
-        let drop_d = under("Drop D");
+        let standard = under("Standard");
         let c_standard = under("C standard");
-        // Base 0, the default: the keys run to 13, under anything an instrument may be tuned to.
-        assert_eq!(keyswitch_line(true, false, 0, 0, &c_standard), None);
-        // An older project keeps base 24. Its keys run to 37: clear of a Wren in Standard, and
-        // of the Drop D low string, which opens at 38.
-        assert_eq!(keyswitch_line(true, false, 24, 0, &under("Standard")), None);
-        assert_eq!(keyswitch_line(true, false, 24, 0, &drop_d), None);
-        // C standard takes that string to 36: its open note is among the keys.
-        let line = keyswitch_line(true, false, 24, 0, &c_standard).unwrap();
+        // Base 0, the default: under anything an instrument may be tuned to.
+        assert_eq!(keyswitch_line(true, true, 0, 0, &c_standard), None);
+        // An older project keeps base 24. Its articulation keys run to MIDI 33, and to 37 when a
+        // keyboard is strummed. A Wren in Standard opens at 40: clear of both.
+        assert_eq!(keyswitch_line(true, false, 24, 0, &standard), None);
+        assert_eq!(keyswitch_line(true, true, 24, 0, &standard), None);
+        // C standard opens at 36: clear of the articulations, among the stroke keys if there
+        // are any.
+        assert_eq!(keyswitch_line(true, false, 24, 0, &c_standard), None);
+        let line = keyswitch_line(true, true, 24, 0, &c_standard).unwrap();
         assert!(
             line.starts_with(
-                "Keyswitches and stroke keys take MIDI 24 to 37, and this instrument sounds from \
-                 36 to "
+                "Keyswitches and stroke keys take MIDI 24 to 37, and this instrument sounds \
+                 from 36 to 84: its notes 36 to 37 switch instead of sounding."
             ),
             "{line}"
         );
-        assert!(line.ends_with("on the MIDI & tuning tab."), "{line}");
-        // The instrument's own notes decide, both ends: a capo that lifts the low string clear,
-        // a base above the last fret, the switch off, or MIDI guitar input, where the
-        // keyswitches do not apply.
-        assert_eq!(keyswitch_line(true, false, 24, 2, &c_standard), None);
-        assert!(keyswitch_line(true, false, 24, 1, &c_standard).is_some());
-        assert_eq!(keyswitch_line(true, false, 100, 0, &c_standard), None);
-        assert_eq!(keyswitch_line(false, false, 24, 0, &c_standard), None);
-        assert_eq!(keyswitch_line(true, true, 24, 0, &c_standard), None);
+        // Drop D opens at 38, clear even of the strokes. The low string taken by hand to 33 is
+        // in by its open note when only the articulation keys are taken, and by five notes when
+        // a keyboard is strummed; at 34 it is clear of the articulation keys.
+        assert_eq!(keyswitch_line(true, true, 24, 0, &under("Drop D")), None);
+        let low = |semitones: i8| {
+            SavedState::new(WREN_TOML)
+                .with_string_offset(WREN_TOML, 5, semitones)
+                .unwrap()
+                .resolved(WREN_TOML)
+                .def
+        };
+        assert_eq!(keyswitch_line(true, false, 24, 0, &low(-6)), None);
+        let line = keyswitch_line(true, false, 24, 0, &low(-7)).unwrap();
+        assert!(line.contains("from 33 to 88: its note 33 switches"), "{line}");
+        let line = keyswitch_line(true, true, 24, 0, &low(-7)).unwrap();
+        assert!(line.contains("from 33 to 88: its notes 33 to 37 switch"), "{line}");
+        // A capo raises the open notes out of the keys, and does not raise the last fret: capo
+        // 2 clears C standard of the strokes, capo 1 leaves one note in, and capo 7 with base
+        // 90 is clear of a Wren that still ends at 88.
+        assert_eq!(keyswitch_line(true, true, 24, 2, &c_standard), None);
+        assert!(keyswitch_line(true, true, 24, 1, &c_standard).is_some());
+        assert_eq!(keyswitch_line(true, true, 90, 7, &standard), None);
+        // The keys off: nothing to say.
+        assert_eq!(keyswitch_line(false, true, 24, 0, &c_standard), None);
+    }
+
+    #[test]
+    fn the_keys_the_line_names_are_the_performer_s() {
+        // The highest key the performer itself takes, by input mode and strummer setting. The
+        // line's two counts come from the same rules.
+        use wingfret_perform::strum::{StrumMode, StrumSettings};
+        use wingfret_perform::{InputMode, Performer, PerformerSettings};
+        let inst = SavedState::new(WREN_TOML).resolved(WREN_TOML).def;
+        let top = |mode, strum_mode: StrumMode, keyswitches: bool, base: u8| {
+            let performer = Performer::new(
+                &inst,
+                PerformerSettings {
+                    mode,
+                    keyswitches,
+                    keyswitch_base: base,
+                    strum: StrumSettings { mode: strum_mode, ..Default::default() },
+                    ..Default::default()
+                },
+            );
+            (0..=127u8).rev().find(|key| performer.is_keyswitch(*key))
+        };
+        for base in [0u8, 24, 114] {
+            let strummed = base + KEYS_ABOVE_BASE as u8 - 1 + STROKE_KEYS as u8;
+            let plain = base + KEYS_ABOVE_BASE as u8 - 1;
+            assert_eq!(top(InputMode::Keyboard, StrumMode::Strum, true, base), Some(strummed));
+            assert_eq!(top(InputMode::Keyboard, StrumMode::Pattern, true, base), Some(strummed));
+            assert_eq!(top(InputMode::Keyboard, StrumMode::Off, true, base), Some(plain));
+            // Stroke keys are a keyboard's: under MPE there are articulation keyswitches only.
+            assert_eq!(top(InputMode::Mpe, StrumMode::Strum, true, base), Some(plain));
+            // A MIDI guitar has none, and neither has the switch off.
+            assert_eq!(top(InputMode::Guitar, StrumMode::Strum, true, base), None);
+            assert_eq!(top(InputMode::Keyboard, StrumMode::Strum, false, base), None);
+        }
+        assert_eq!((KEYS_ABOVE_BASE, STROKE_KEYS), (10, 4));
     }
 }
