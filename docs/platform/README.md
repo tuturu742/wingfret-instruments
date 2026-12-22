@@ -65,8 +65,10 @@ native hosts. Include a negative test using a Unix-only import.
 Run `python3 scripts/check-programme.py` to repeat the CI check for local inline
 file links in the platform and family documents. Each family from F00 to F14 needs
 one catalogue row and a distinct brief with the same ID in its heading. The check
-also exercises valid and deliberately broken fixtures. External URLs and heading
-anchors are outside its scope.
+also exercises valid and deliberately broken fixtures. It checks single-line inline
+links in Markdown files directly under `docs/platform` and `docs/families`. It skips
+fenced examples and single-line code spans. It does not validate reference-style
+links, external URLs, heading anchors or links in other documents.
 
 Start native ports after the Linux packaging and identity rules survive a second family.
 Treat availability of native test hosts and signing credentials as release dependencies.
