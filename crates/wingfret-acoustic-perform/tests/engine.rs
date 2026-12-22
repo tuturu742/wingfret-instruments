@@ -1,0 +1,1080 @@
+//! The engine through the fake bank: what the bank is asked to do, and when.
+
+use wingfret_acoustic_def::{
+    AcousticDef, AcousticEvent, Control, ControlChange, Controls, CourseDef, CourseIndex, Gesture,
+    Main, MemberDef, Note, NoteTarget, OutputBuses, RenderCounters, RenderHarness, Stroke, Timed,
+    Transport,
+};
+use wingfret_acoustic_perform::engine::Engine;
+use wingfret_acoustic_perform::fake::{BankCall, FakeBank, FakeTransducers};
+
+type Fake = Engine<FakeBank, FakeTransducers>;
+const PAIR: u64 = 96; // pair_ms default 2 ms at 48 kHz
+
+fn model(courses: &[&[u8]], primary: &[u8]) -> AcousticDef {
+    let mut members = Vec::new();
+    let mut defs = Vec::new();
+    for (c, pitches) in courses.iter().enumerate() {
+        let base = members.len() as u8;
+        members.extend(pitches.iter().map(|&open_midi| MemberDef {
+            open_midi,
+            scale_length_m: 0.648,
+            linear_density_kg_per_m: 0.001,
+            diameter_m: 0.0004,
+            wound: false,
+            detune_cents: 0.0,
+            t60_low_s: 4.0,
+            t60_high_s: 1.0,
+            loss_corner_hz: 1500.0,
+            inharmonicity: 0.0,
+            intonation_cents: 0.0,
+            pluck_offset_m: 0.0,
+        }));
+        defs.push(CourseDef {
+            members: [base, if pitches.len() == 2 { base + 1 } else { 0 }],
+            count: pitches.len() as u8,
+            primary_member: primary[c],
+            first_fret: 0,
+            last_fret: 20,
+        });
+    }
+    AcousticDef {
+        piezo_trim_db: 0.0,
+        tight_timing: false,
+        hf_radiation_gain: 0.0,
+        hf_radiation_corner_hz: 2000.0,
+        courses: defs,
+        members,
+        modes: Vec::new(),
+    }
+}
+
+fn steel6() -> AcousticDef {
+    model(&[&[40], &[45], &[50], &[55], &[59], &[64]], &[0; 6])
+}
+
+fn steel12() -> AcousticDef {
+    model(&[&[52, 40], &[57, 45], &[62, 50], &[67, 55], &[59, 59], &[64, 64]], &[1, 1, 1, 1, 0, 0])
+}
+
+fn engine(def: &AcousticDef, seed: u64) -> Fake {
+    // The fake transducers put the saddle force on main scaled by piezo_mix, which defaults to 0.
+    let mut controls = Controls::default();
+    controls.set(Control::PiezoMix, 1.0);
+    Engine::prepare(def, 48_000.0, 64, controls, seed).unwrap()
+}
+
+fn note(key: u8) -> Note {
+    Note { channel: 0, key, note_id: None }
+}
+
+fn on(key: u8, stroke: Stroke) -> AcousticEvent {
+    AcousticEvent::NoteOn {
+        note: note(key),
+        velocity: 0.8,
+        course: None,
+        stroke,
+        gesture: Gesture::Pick,
+    }
+}
+
+fn on_course(key: u8, course: u8) -> AcousticEvent {
+    AcousticEvent::NoteOn {
+        note: note(key),
+        velocity: 0.8,
+        course: Some(CourseIndex(course)),
+        stroke: Stroke::Down,
+        gesture: Gesture::Pick,
+    }
+}
+
+fn off(key: u8) -> AcousticEvent {
+    AcousticEvent::NoteOff { target: note(key).into(), velocity: 0.0 }
+}
+
+fn cc(cc: u8, value: u8) -> AcousticEvent {
+    AcousticEvent::Cc { channel: 0, cc, value }
+}
+
+/// Plays absolute-time events through host blocks of the given sizes, repeating the list.
+fn play(e: &mut Fake, events: &[(u64, AcousticEvent)], length: u64, sizes: &[usize]) -> Vec<f32> {
+    let mut audio = Vec::new();
+    for &n in sizes.iter().cycle() {
+        let start = e.clock();
+        if start >= length {
+            break;
+        }
+        let end = (start + n as u64).min(length);
+        let block: Vec<Timed<AcousticEvent>> = events
+            .iter()
+            .filter(|(t, _)| (start..end).contains(t))
+            .map(|&(t, event)| Timed { offset_samples: (t - start) as u32, event })
+            .collect();
+        let mut main = vec![f32::NAN; (end - start) as usize];
+        let out = OutputBuses { main: Main::Mono(&mut main), mic: None, piezo: None };
+        e.render(Transport::default(), &[], &block, out).unwrap();
+        audio.extend(main);
+    }
+    audio
+}
+
+fn excites(e: &Fake) -> Vec<(u64, u8)> {
+    e.bank()
+        .log
+        .iter()
+        .filter_map(|(t, call)| match call {
+            BankCall::Excite { member, .. } => Some((*t, *member)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn stops(e: &Fake) -> Vec<(u8, f32)> {
+    e.bank()
+        .log
+        .iter()
+        .filter_map(|(_, call)| match call {
+            BankCall::Stop { member, stop_frets, .. } => Some((*member, *stop_frets)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn dampings(e: &Fake) -> Vec<(u64, u8, f32)> {
+    e.bank()
+        .log
+        .iter()
+        .filter_map(|(t, call)| match call {
+            BankCall::Damping { member, amount } if *amount > 0.0 => Some((*t, *member, *amount)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Same chords and expected order as wingfret_chat.d/claude/a4-fixtures/steel12-Emajor-*.
+#[test]
+fn twelve_string_e_major_sounds_in_stroke_order_whatever_the_key_order() {
+    let keys = [40, 47, 52, 56, 59, 64];
+    let scrambled = [56, 52, 59, 64, 40, 47];
+    for order in [keys, scrambled] {
+        let mut e = engine(&steel12(), 1);
+        let events: Vec<_> = order.iter().map(|&k| (0, on(k, Stroke::Down))).collect();
+        play(&mut e, &events, 400, &[64]);
+        let first = [0, 2, 4, 6, 8, 10].map(|m| (0, m));
+        let partners = [1, 3, 5, 7, 9, 11].map(|m| (PAIR, m));
+        assert_eq!(excites(&e), [first, partners].concat(), "downstroke, keys {order:?}");
+
+        let mut e = engine(&steel12(), 1);
+        let events: Vec<_> = order.iter().map(|&k| (0, on(k, Stroke::Up))).collect();
+        play(&mut e, &events, 400, &[64]);
+        let first = [11, 9, 7, 5, 3, 1].map(|m| (0, m));
+        let partners = [10, 8, 6, 4, 2, 0].map(|m| (PAIR, m));
+        assert_eq!(excites(&e), [first, partners].concat(), "upstroke, keys {order:?}");
+        // Both members of a course share the stop: E major is 0 2 2 1 0 0.
+        let frets = [0.0, 2.0, 2.0, 1.0, 0.0, 0.0];
+        for (member, stop) in stops(&e) {
+            assert_eq!(stop, frets[usize::from(member / 2)], "member {member}");
+        }
+        assert_eq!(e.counters(), RenderCounters::default());
+    }
+}
+
+#[test]
+fn each_strike_follows_the_bank_call_order() {
+    let mut e = engine(&steel6(), 1);
+    play(&mut e, &[(10, on(47, Stroke::Down))], 64, &[64]);
+    let kinds: Vec<&str> = e
+        .bank()
+        .log
+        .iter()
+        .filter(|(t, _)| *t == 10)
+        .map(|(_, call)| match call {
+            BankCall::Retake { .. } => "retake",
+            BankCall::Stop { .. } => "stop",
+            BankCall::WaveSpeed { .. } => "wave speed",
+            BankCall::Damping { .. } => "damping",
+            BankCall::Excite { .. } => "excite",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["retake", "stop", "wave speed", "damping", "excite"]);
+    assert_eq!(stops(&e), [(1, 2.0)]);
+}
+
+/// Codex: a high D-major ordering that differs from the joint placement, replayed across block
+/// cuts. The fingering depends on sample times, never on the partition.
+#[test]
+fn spread_arrival_follows_the_hand_and_is_the_same_for_every_block_cut() {
+    // D-major shape up the neck, frets 10 9 7 7 7 10: keys 50 54 57 62 66 74.
+    let together: Vec<_> =
+        [50, 54, 57, 62, 66, 74].iter().map(|&k| (0, on(k, Stroke::Down))).collect();
+    let mut joint = engine(&steel6(), 1);
+    play(&mut joint, &together, 2000, &[64]);
+    let mut joint_stops = stops(&joint);
+    joint_stops.sort_by_key(|a| a.0);
+    assert_eq!(joint_stops, [(0, 10.0), (1, 9.0), (2, 7.0), (3, 7.0), (4, 7.0), (5, 10.0)]);
+
+    // The same keys 100 samples apart, top note first.
+    let spread: Vec<_> = [74, 66, 62, 57, 54, 50]
+        .iter()
+        .enumerate()
+        .map(|(i, &k)| (i as u64 * 100, on(k, Stroke::Down)))
+        .collect();
+    let run = |sizes: &[usize]| {
+        let mut e = engine(&steel6(), 1);
+        let audio = play(&mut e, &spread, 2000, sizes);
+        (audio, e.bank().log.clone(), e.counters())
+    };
+    let reference = run(&[1]);
+    let mut spread_stops: Vec<_> = reference
+        .1
+        .iter()
+        .filter_map(|(_, c)| match c {
+            BankCall::Stop { member, stop_frets, .. } => Some((*member, *stop_frets)),
+            _ => None,
+        })
+        .collect();
+    spread_stops.sort_by_key(|a| a.0);
+    assert_ne!(spread_stops, joint_stops, "one key at a time is a different fingering here");
+    assert_eq!(spread_stops.len(), 6, "every key still sounds");
+    for sizes in [&[64][..], &[512], &[7, 1, 300, 64, 65, 2, 129]] {
+        let other = run(sizes);
+        assert!(reference == other, "host blocks {sizes:?} changed the result");
+    }
+}
+
+/// Seeded mix of attacks, releases, pedal, chokes, knocks and a panic on a twelve-string.
+#[test]
+fn a_seeded_performance_is_identical_for_every_block_cut() {
+    let mut state = 67_u32;
+    let mut next = move |n: u32| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 8) % n
+    };
+    let mut events = Vec::new();
+    let mut t = 0u64;
+    while t < 12_000 {
+        let key = 40 + next(36) as u8;
+        let stroke = if next(2) == 0 { Stroke::Down } else { Stroke::Up };
+        let event = match next(12) {
+            0..=5 => on(key, stroke),
+            6 | 7 => off(key),
+            8 => cc(64, if next(2) == 0 { 127 } else { 0 }),
+            9 => AcousticEvent::Choke { target: note(key).into() },
+            10 => AcousticEvent::BodyKnock { strength: 0.5, brightness: 0.5 },
+            _ => {
+                if next(8) == 0 {
+                    AcousticEvent::Panic
+                } else {
+                    cc(123, 0)
+                }
+            }
+        };
+        events.push((t, event));
+        if next(3) != 0 {
+            t += 1 + u64::from(next(150));
+        }
+    }
+    let run = |sizes: &[usize]| {
+        let mut e = engine(&steel12(), 9);
+        let audio = play(&mut e, &events, 12_000, sizes);
+        assert!(!e.bank().log_overflowed);
+        (
+            audio,
+            e.bank().log.clone(),
+            e.transducers().knock_log.clone(),
+            e.counters(),
+            e.diagnostics(),
+        )
+    };
+    let reference = run(&[1]);
+    assert!(reference.1.len() > 500 && !reference.2.is_empty());
+    assert!(reference.0.iter().any(|x| *x != 0.0));
+    for sizes in [&[32][..], &[64], &[512], &[7, 1, 300, 64, 65, 2, 129], &[12_000]] {
+        let other = run(sizes);
+        assert_eq!(reference.3, other.3, "counters, host blocks {sizes:?}");
+        assert_eq!(reference.4, other.4, "diagnostics, host blocks {sizes:?}");
+        assert_eq!(reference.2, other.2, "knocks, host blocks {sizes:?}");
+        let first = reference.1.iter().zip(&other.1).position(|(x, y)| x != y);
+        if let Some(i) = first {
+            panic!("bank call {i} differs for {sizes:?}: {:?} vs {:?}", reference.1[i], other.1[i]);
+        }
+        assert_eq!(reference.1.len(), other.1.len(), "bank calls, host blocks {sizes:?}");
+        assert!(reference.0 == other.0, "audio, host blocks {sizes:?}");
+    }
+}
+
+/// Codex: pedal-held wildcard release. NoteOff ALL respects sustain; a choke does not.
+#[test]
+fn a_wildcard_release_waits_for_the_pedal_and_a_choke_does_not() {
+    let all_off = AcousticEvent::NoteOff { target: NoteTarget::ALL, velocity: 0.0 };
+    let chord = [(0, on(40, Stroke::Down)), (0, on(47, Stroke::Down)), (0, on(52, Stroke::Down))];
+    let mut events = chord.to_vec();
+    events.extend([(100, cc(64, 127)), (200, all_off), (900, cc(64, 0))]);
+    let mut e = engine(&steel6(), 1);
+    play(&mut e, &events, 1000, &[64]);
+    // Nothing is damped at 200; the three strings are damped at pedal-up with release_mute 0.5.
+    assert_eq!(dampings(&e), [(900, 0, 0.5), (900, 1, 0.5), (900, 2, 0.5)]);
+    assert!(e.ledger().is_empty(), "entries are freed at note-off, pedal or not");
+
+    let mut events = chord.to_vec();
+    events.extend([(100, cc(64, 127)), (200, AcousticEvent::Choke { target: NoteTarget::ALL })]);
+    let mut e = engine(&steel6(), 1);
+    play(&mut e, &events, 1000, &[64]);
+    assert_eq!(dampings(&e), [(200, 0, 1.0), (200, 1, 1.0), (200, 2, 1.0)]);
+
+    // Without the pedal a note-off damps at once; with release_mute 0 it never damps.
+    let mut e = engine(&steel6(), 1);
+    play(&mut e, &[(0, on(40, Stroke::Down)), (50, off(40))], 200, &[64]);
+    assert_eq!(dampings(&e), [(50, 0, 0.5)]);
+    let mut ringing = Controls::default();
+    ringing.set(Control::ReleaseMute, 0.0);
+    let mut e: Fake = Engine::prepare(&steel6(), 48_000.0, 64, ringing, 1).unwrap();
+    play(&mut e, &[(0, on(40, Stroke::Down)), (50, off(40))], 200, &[64]);
+    assert_eq!(dampings(&e), []);
+}
+
+/// Brief: default damping, 6 ms pair, release at 2 ms, without and with the pedal.
+#[test]
+fn a_short_note_on_a_pair_cancels_its_partner_unless_the_pedal_holds_it() {
+    let six_ms = [Timed {
+        offset_samples: 0,
+        event: ControlChange { control: Control::PairMs, target: 6.0, duration_samples: 0 },
+    }];
+    let run = |pedal: bool| {
+        let mut e = engine(&steel12(), 1);
+        let mut main = [0.0f32; 64];
+        let mut events = vec![Timed { offset_samples: 0, event: on(40, Stroke::Down) }];
+        if pedal {
+            events.insert(0, Timed { offset_samples: 0, event: cc(64, 127) });
+        }
+        let out = OutputBuses { main: Main::Mono(&mut main), mic: None, piezo: None };
+        e.render(Transport::default(), &six_ms, &events, out).unwrap();
+        play(&mut e, &[(96, off(40))], 1000, &[64]);
+        excites(&e)
+    };
+    assert_eq!(run(false), [(0, 0)]);
+    assert_eq!(run(true), [(0, 0), (288, 1)]);
+}
+
+/// Brief: late release after a same-key steal must not damp the new note.
+#[test]
+fn the_release_of_a_replaced_note_does_not_damp_its_successor() {
+    let mut e = engine(&steel6(), 1);
+    let events = [(0, on_course(64, 5)), (100, on_course(64, 5)), (200, off(64)), (300, off(64))];
+    play(&mut e, &events, 400, &[64]);
+    assert_eq!(excites(&e), [(0, 5), (100, 5)]);
+    assert_eq!(dampings(&e), [(300, 5, 0.5)]);
+    assert_eq!(e.pairs().counters().stale_releases, 1);
+}
+
+#[test]
+fn a_transport_jump_cancels_pending_partners_and_leaves_strings_ringing() {
+    let mut e = engine(&steel12(), 1);
+    play(&mut e, &[(0, on(40, Stroke::Down))], 64, &[64]);
+    let mut main = [0.0f32; 64];
+    let out = OutputBuses { main: Main::Mono(&mut main), mic: None, piezo: None };
+    e.render(Transport { jump: true, ..Transport::default() }, &[], &[], out).unwrap();
+    play(&mut e, &[], 1000, &[64]);
+    assert_eq!(excites(&e), [(0, 0)], "the partner due at 96 did not sound");
+    assert_eq!(dampings(&e), [], "the first string was left ringing");
+    assert!(main.iter().any(|x| *x != 0.0));
+}
+
+/// Codex: seed replay. Reset returns the random stream to the prepare seed.
+#[test]
+fn reset_replays_the_same_knocks_and_another_seed_does_not() {
+    let knock = AcousticEvent::BodyKnock { strength: 0.7, brightness: 0.4 };
+    let events = [(5, knock), (40, knock), (41, on(52, Stroke::Down)), (300, knock)];
+    let mut e = engine(&steel6(), 67);
+    let first = play(&mut e, &events, 600, &[64]);
+    let seeds: Vec<u32> = e.transducers().knock_log.iter().map(|(_, k)| k.seed).collect();
+    assert_eq!(seeds.len(), 3);
+    assert!(seeds[0] != seeds[1] && seeds[1] != seeds[2]);
+    e.reset();
+    assert_eq!((e.clock(), e.counters()), (0, RenderCounters::default()));
+    let second = play(&mut e, &events, 600, &[7, 300]);
+    let again: Vec<u32> = e.transducers().knock_log.iter().map(|(_, k)| k.seed).collect();
+    assert_eq!(again, seeds);
+    assert_eq!(first, second);
+    let mut other = engine(&steel6(), 68);
+    play(&mut other, &events, 600, &[64]);
+    assert_ne!(other.transducers().knock_log[0].1.seed, seeds[0]);
+}
+
+#[test]
+fn what_cannot_be_played_is_counted() {
+    let mut e = engine(&steel6(), 1);
+    let bad_velocity = AcousticEvent::NoteOn {
+        note: note(60),
+        velocity: 2.0,
+        course: None,
+        stroke: Stroke::Down,
+        gesture: Gesture::Pick,
+    };
+    let block = [
+        Timed { offset_samples: 0, event: on(20, Stroke::Down) }, // below every string
+        Timed { offset_samples: 0, event: bad_velocity },
+        Timed { offset_samples: 3, event: AcousticEvent::Strum { stroke: Stroke::Down } },
+        Timed { offset_samples: 64, event: on(60, Stroke::Down) }, // at the block length: carried
+        Timed { offset_samples: 900, event: on(62, Stroke::Down) },
+    ];
+    let mut main = [0.0f32; 64];
+    let out = OutputBuses { main: Main::Mono(&mut main), mic: None, piezo: None };
+    e.render(Transport::default(), &[], &block, out).unwrap();
+    let c = e.counters();
+    assert_eq!((c.unplaced, c.invalid, c.dropped), (1, 1, 1));
+    assert_eq!(e.diagnostics().unsupported, 1);
+    // The event at the block length waits for the next block and sounds on its first sample.
+    assert_eq!(excites(&e), []);
+    play(&mut e, &[], 128, &[64]);
+    assert_eq!(excites(&e), [(64, 4)]);
+    assert_eq!(e.counters().dropped, 1);
+    // Mismatched buses are an error, not a panic.
+    let (mut l, mut r) = ([0.0f32; 8], [0.0f32; 9]);
+    let out = OutputBuses { main: Main::Stereo(&mut l, &mut r), mic: None, piezo: None };
+    assert!(e.render(Transport::default(), &[], &[], out).is_err());
+}
+
+#[test]
+fn capo_and_reference_pitch_reach_the_bank() {
+    let change = |control, target| Timed {
+        offset_samples: 0,
+        event: ControlChange { control, target, duration_samples: 0 },
+    };
+    let mut e = engine(&steel6(), 1);
+    let mut main = [0.0f32; 64];
+    let out = OutputBuses { main: Main::Mono(&mut main), mic: None, piezo: None };
+    let changes = [change(Control::Capo, 2.0), change(Control::ReferenceHz, 432.0)];
+    let events = [Timed { offset_samples: 0, event: on(42, Stroke::Down) }];
+    e.render(Transport::default(), &changes, &events, out).unwrap();
+    // F sharp 2 on the low string behind a capo at fret 2: absolute stop 2.
+    assert_eq!(stops(&e), [(0, 2.0)]);
+    assert!(
+        e.bank().log.iter().any(|(_, c)| matches!(c, BankCall::ReferenceHz(hz) if *hz == 432.0))
+    );
+}
+
+/// An event at offset N of one block is the same event as offset 0 of the next: it meets that
+/// block's own offset-zero keys in one joint solve and is not struck before the due partner.
+#[test]
+fn an_event_on_the_block_boundary_equals_one_at_the_next_blocks_start() {
+    let run = |boundary: bool| {
+        let mut e = engine(&steel12(), 1);
+        let (mut a, mut b) = ([0.0f32; 96], [0.0f32; 64]);
+        // A pair whose partner is due at sample 96, the boundary.
+        let first = Timed { offset_samples: 0, event: on(40, Stroke::Down) };
+        let low =
+            Timed { offset_samples: if boundary { 96 } else { 0 }, event: on(74, Stroke::Down) };
+        let high = Timed { offset_samples: 0, event: on(66, Stroke::Down) };
+        let lift = Timed {
+            offset_samples: if boundary { 96 } else { 0 },
+            event: ControlChange { control: Control::Capo, target: 1.0, duration_samples: 0 },
+        };
+        let (one, two): (Vec<_>, Vec<_>) =
+            if boundary { (vec![first, low], vec![high]) } else { (vec![first], vec![low, high]) };
+        let (c1, c2): (Vec<_>, Vec<_>) =
+            if boundary { (vec![lift], vec![]) } else { (vec![], vec![lift]) };
+        let out = OutputBuses { main: Main::Mono(&mut a), mic: None, piezo: None };
+        e.render(Transport::default(), &c1, &one, out).unwrap();
+        let out = OutputBuses { main: Main::Mono(&mut b), mic: None, piezo: None };
+        e.render(Transport::default(), &c2, &two, out).unwrap();
+        assert_eq!(e.counters(), RenderCounters::default());
+        (e.bank().log.clone(), a, b)
+    };
+    let at_start = run(false);
+    assert!(
+        at_start.0.iter().any(|(t, c)| *t == 96 && matches!(c, BankCall::Excite { member: 1, .. }))
+    );
+    assert!(at_start == run(true));
+}
+
+/// GLM's review, change 1 at engine level: the hand position outlives the note for a while.
+#[test]
+fn the_hand_position_is_remembered_and_then_lapses() {
+    // E3 on the A string, fret 7, released at once. Then C4.
+    let line = |gap: u64| {
+        let mut e = engine(&steel6(), 1);
+        let events = [(0, on_course(52, 1)), (100, off(52)), (gap, on(60, Stroke::Down))];
+        play(&mut e, &events, gap + 64, &[64]);
+        stops(&e)[1]
+    };
+    // Half a second later the hand is still at the seventh fret: C4 on the D string, fret 10.
+    assert_eq!(line(24_000), (2, 10.0));
+    // Three seconds later it has lapsed: C4 in first position, B string fret 1.
+    assert_eq!(line(144_000), (4, 1.0));
+}
+
+/// GLM's review, change 2 at engine level: a note released under the pedal still rings, and
+/// striking its key again uses the same string. While the key is down a repeat takes another.
+#[test]
+fn a_repeated_key_retakes_its_ringing_string_under_the_pedal() {
+    let mut e = engine(&steel6(), 1);
+    let events =
+        [(0, cc(64, 127)), (0, on(64, Stroke::Down)), (500, off(64)), (1000, on(64, Stroke::Down))];
+    play(&mut e, &events, 1100, &[64]);
+    assert_eq!(excites(&e), [(0, 5), (1000, 5)]);
+
+    let mut e = engine(&steel6(), 1);
+    play(&mut e, &[(0, on(64, Stroke::Down)), (1000, on(64, Stroke::Down))], 1100, &[64]);
+    assert_eq!(excites(&e), [(0, 5), (1000, 4)]);
+    assert_eq!(stops(&e), [(5, 0.0), (4, 5.0)]);
+}
+
+/// Codex's probe at 520ff59, kept under its name: channel sound-off reaches a note that was
+/// released under the pedal, cancels its partner and damps the string.
+#[test]
+fn codex_sound_off_after_pedal_release() {
+    let mut e = engine(&steel12(), 1);
+    let events = [(0, cc(64, 127)), (0, on_course(40, 0)), (12, off(40)), (24, cc(120, 0))];
+    play(&mut e, &events, 128, &[64]);
+    assert_eq!(excites(&e), [(0, 0)]);
+    assert!(dampings(&e).contains(&(24, 0, 1.0)));
+    assert!(dampings(&e).contains(&(24, 1, 1.0)), "both members");
+}
+
+/// Codex's probe at 520ff59, kept under its name: an attack refused by a full ledger leaves
+/// the pending partner of an earlier attack where it was.
+#[test]
+fn codex_full_does_not_replace_pending_pair() {
+    let mut e = engine(&steel12(), 1);
+    let mut events: Vec<_> = (0..62).map(|t| (t, on_course(50, 2))).collect();
+    events.extend([(62, on_course(45, 1)), (63, on_course(40, 0)), (63, on_course(46, 1))]);
+    play(&mut e, &events, 180, &[64]);
+    assert_eq!(e.diagnostics().refused, 1);
+    assert!(
+        excites(&e).contains(&(158, 3)),
+        "{:?}",
+        excites(&e).iter().rev().take(6).collect::<Vec<_>>()
+    );
+}
+
+/// Sound-off on one channel leaves a string that rings for another channel alone.
+#[test]
+fn sound_off_on_one_channel_spares_another_channels_ringing_string() {
+    let mut e = engine(&steel6(), 1);
+    let other = Note { channel: 3, key: 45, note_id: None };
+    let on_3 = AcousticEvent::NoteOn {
+        note: other,
+        velocity: 0.8,
+        course: None,
+        stroke: Stroke::Down,
+        gesture: Gesture::Pick,
+    };
+    let pedal_3 = AcousticEvent::Cc { channel: 3, cc: 64, value: 127 };
+    let off_3 = AcousticEvent::NoteOff { target: other.into(), velocity: 0.0 };
+    let events = [
+        (0, cc(64, 127)),
+        (0, pedal_3),
+        (0, on(40, Stroke::Down)),
+        (0, on_3),
+        (10, off(40)),
+        (10, off_3),
+        (20, cc(120, 0)),
+    ];
+    play(&mut e, &events, 64, &[64]);
+    assert_eq!(dampings(&e), [(20, 0, 1.0)]);
+}
+
+/// Codex's regression at e67f97b, kept under its name: a hand position that has lapsed must
+/// not come back through the next fretted note.
+#[test]
+fn codex_expired_hand_cannot_return() {
+    let line = |prior: bool| {
+        let mut e = engine(&steel6(), 1);
+        let mut events = vec![];
+        if prior {
+            events.extend([(0, on_course(41, 0)), (100, off(41))]);
+        }
+        events.extend([
+            (144_000, on_course(52, 1)),
+            (144_100, off(52)),
+            (168_000, on(60, Stroke::Down)),
+        ]);
+        play(&mut e, &events, 168_064, &[64]);
+        *stops(&e).last().unwrap()
+    };
+    assert_eq!(line(true), line(false));
+    assert_eq!(line(false), (2, 10.0));
+}
+
+/// Codex: overlapping repeats of one key, one ringing after its release and one still held.
+/// A MIDI choke has one target; a key-wide selector reaches both strings.
+#[test]
+fn a_midi_choke_takes_one_string_and_a_key_selector_takes_all() {
+    // Pedal down. E4 struck and released (rings on course 5), forced onto the B string and
+    // held (course 4, fret 5), so both strings sound E4.
+    let setup =
+        [(0, cc(64, 127)), (0, on(64, Stroke::Down)), (100, off(64)), (200, on_course(64, 4))];
+    let run = |choke: AcousticEvent| {
+        let mut e = engine(&steel6(), 1);
+        let mut events = setup.to_vec();
+        events.push((300, choke));
+        play(&mut e, &events, 400, &[64]);
+        dampings(&e)
+    };
+    // One FIFO target: the held entry. The ringing string is left alone.
+    assert_eq!(run(AcousticEvent::Choke { target: note(64).into() }), [(300, 4, 1.0)]);
+    let key_wide = NoteTarget::Matching { channel: Some(0), key: Some(64), note_id: None };
+    assert_eq!(run(AcousticEvent::Choke { target: key_wide }), [(300, 4, 1.0), (300, 5, 1.0)]);
+    // With nothing held, a MIDI choke silences one ringing string of that key: the oldest.
+    let mut e = engine(&steel6(), 1);
+    let events = [
+        (0, cc(64, 127)),
+        (0, on(64, Stroke::Down)),
+        (100, off(64)),
+        (200, on_course(64, 4)),
+        (250, off(64)),
+        (300, AcousticEvent::Choke { target: note(64).into() }),
+    ];
+    play(&mut e, &events, 400, &[64]);
+    assert_eq!(dampings(&e), [(300, 5, 1.0)]);
+}
+
+// --- Triggered strum ---
+
+fn triggered(def: &AcousticDef) -> Fake {
+    let mut controls = Controls::default();
+    controls.set(Control::PiezoMix, 1.0);
+    controls.set(Control::StrumMode, 1.0);
+    Engine::prepare(def, 48_000.0, 64, controls, 1).unwrap()
+}
+
+fn strum(stroke: Stroke) -> AcousticEvent {
+    AcousticEvent::Strum { stroke }
+}
+
+const E_MAJOR: [u8; 6] = [40, 47, 52, 56, 59, 64];
+/// GLM's fixture header: 24 ms over six courses at 48 kHz, rounded to whole samples.
+const ONSETS: [u64; 6] = [0, 230, 461, 691, 922, 1152];
+
+fn held_chord() -> Vec<(u64, AcousticEvent)> {
+    E_MAJOR.iter().map(|&k| (0, on(k, Stroke::Down))).collect()
+}
+
+#[test]
+fn held_keys_are_silent_until_a_stroke_and_then_sweep_in_stroke_order() {
+    let mut e = triggered(&steel6());
+    play(&mut e, &held_chord(), 1000, &[64]);
+    assert_eq!(excites(&e), [], "a key only sets a target in triggered mode");
+    assert_eq!(e.ledger().len(), 6);
+
+    let mut events = held_chord();
+    events.push((2000, strum(Stroke::Down)));
+    let mut e = triggered(&steel6());
+    play(&mut e, &events, 4000, &[64]);
+    let down: Vec<_> = (0..6).map(|i| (2000 + ONSETS[i], i as u8)).collect();
+    assert_eq!(excites(&e), down);
+
+    let mut events = held_chord();
+    events.push((2000, strum(Stroke::Up)));
+    let mut e = triggered(&steel6());
+    play(&mut e, &events, 4000, &[64]);
+    let up: Vec<_> = (0..6).map(|i| (2000 + ONSETS[i], 5 - i as u8)).collect();
+    assert_eq!(excites(&e), up);
+    assert_eq!(e.counters(), RenderCounters::default());
+}
+
+#[test]
+fn a_twelve_string_stroke_sounds_each_pair_in_turn() {
+    let mut events = held_chord();
+    events.push((0, strum(Stroke::Down)));
+    let mut e = triggered(&steel12());
+    play(&mut e, &events, 2000, &[64]);
+    let mut want: Vec<(u64, u8)> = Vec::new();
+    for c in 0..6u8 {
+        want.push((ONSETS[usize::from(c)], 2 * c));
+        want.push((ONSETS[usize::from(c)] + PAIR, 2 * c + 1));
+    }
+    want.sort();
+    assert_eq!(excites(&e), want);
+    let frets = [0.0, 2.0, 2.0, 1.0, 0.0, 0.0];
+    for (member, stop) in stops(&e) {
+        assert_eq!(stop, frets[usize::from(member / 2)]);
+    }
+}
+
+/// Brief: triggered strokes complete all courses before normal release, including a 10 ms
+/// six-course stab.
+#[test]
+fn a_10_ms_stab_still_sounds_every_course_and_is_released_when_the_stroke_is_complete() {
+    let mut events = held_chord();
+    events.push((0, strum(Stroke::Down)));
+    events.extend(E_MAJOR.iter().map(|&k| (480, off(k))));
+    let mut e = triggered(&steel12());
+    play(&mut e, &events, 3000, &[64]);
+    assert_eq!(excites(&e).len(), 12, "all six pairs sounded");
+    let damped = dampings(&e);
+    assert_eq!(damped.len(), 12);
+    // The stroke is complete one pair spacing after its last course: 1152 + 96.
+    assert!(damped.iter().all(|&(t, _, amount)| t == 1248 && amount == 0.5), "{damped:?}");
+    assert!(e.ledger().is_empty());
+}
+
+#[test]
+fn a_choke_a_jump_and_a_new_stroke_interrupt_the_sweep() {
+    // Choke of the top key at 300: courses 0 and 1 have sounded, course 5 never does.
+    let mut events = held_chord();
+    events.extend([
+        (0, strum(Stroke::Down)),
+        (300, AcousticEvent::Choke { target: note(64).into() }),
+    ]);
+    let mut e = triggered(&steel6());
+    play(&mut e, &events, 3000, &[64]);
+    assert_eq!(excites(&e).iter().map(|x| x.1).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+
+    // A new stroke at 500 replaces what is left of the first: 0 1 2 from the first, then all six.
+    let mut events = held_chord();
+    events.extend([(0, strum(Stroke::Down)), (500, strum(Stroke::Up))]);
+    let mut e = triggered(&steel6());
+    play(&mut e, &events, 3000, &[64]);
+    let members: Vec<u8> = excites(&e).iter().map(|x| x.1).collect();
+    assert_eq!(members, [0, 1, 2, 5, 4, 3, 2, 1, 0]);
+
+    // A transport jump at sample 256 cancels the rest and leaves what sounded ringing.
+    let mut e = triggered(&steel6());
+    let mut events = held_chord();
+    events.push((0, strum(Stroke::Down)));
+    play(&mut e, &events, 256, &[64]);
+    let mut main = [0.0f32; 64];
+    let out = OutputBuses { main: Main::Mono(&mut main), mic: None, piezo: None };
+    e.render(Transport { jump: true, ..Transport::default() }, &[], &[], out).unwrap();
+    play(&mut e, &[], 3000, &[64]);
+    assert_eq!(excites(&e).iter().map(|x| x.1).collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(dampings(&e), []);
+}
+
+#[test]
+fn repeated_strokes_keep_their_fingering_and_are_identical_for_every_block_cut() {
+    let mut events = vec![(0, cc(64, 127))];
+    events.extend(held_chord());
+    for i in 0..8u64 {
+        events.push((i * 3000, strum(if i % 2 == 0 { Stroke::Down } else { Stroke::Up })));
+    }
+    events.extend(E_MAJOR.iter().map(|&k| (26_000, off(k))));
+    events.push((28_000, cc(64, 0)));
+    let run = |sizes: &[usize]| {
+        let mut e = triggered(&steel12());
+        let audio = play(&mut e, &events, 30_000, sizes);
+        assert!(!e.bank().log_overflowed);
+        assert_eq!(e.pairs().counters().partners_late, 0);
+        (audio, e.bank().log.clone(), e.counters(), e.diagnostics())
+    };
+    let reference = run(&[1]);
+    let stopped: Vec<(u8, f32)> = reference
+        .1
+        .iter()
+        .filter_map(|(_, c)| match c {
+            BankCall::Stop { member, stop_frets, .. } => Some((*member, *stop_frets)),
+            _ => None,
+        })
+        .collect();
+    let frets = [0.0, 2.0, 2.0, 1.0, 0.0, 0.0];
+    assert_eq!(stopped.len(), 8 * 12);
+    assert!(
+        stopped.iter().all(|&(m, f)| f == frets[usize::from(m / 2)]),
+        "the fingering never moves"
+    );
+    for sizes in [&[64][..], &[512], &[7, 1, 300, 64, 65, 2, 129]] {
+        assert!(reference == run(sizes), "host blocks {sizes:?} changed the result");
+    }
+}
+
+/// GLM's A4b additions: 60 s of strokes every 250 ms with the pedal held, as in the sustain
+/// fixture, and at most one retake per member per stroke.
+#[test]
+fn sixty_seconds_of_pedalled_strokes_stay_bounded() {
+    let mut events = vec![(0, cc(64, 127))];
+    events.extend(held_chord());
+    events.extend((0..240u64).map(|i| (i * 12_000, strum(Stroke::Down))));
+    events.extend(E_MAJOR.iter().map(|&k| (2_880_000, off(k))));
+    let mut e = triggered(&steel12());
+    play(&mut e, &events, 2_880_064, &[512]);
+    let (mut retakes, mut strikes) = ([0u32; 12], [0u32; 12]);
+    // The fake bank's log is bounded; its overflow is expected here, so count from the engine.
+    let pairs = e.pairs().counters();
+    assert_eq!(pairs.partners_sounded, 240 * 6);
+    assert_eq!((pairs.partners_cancelled, pairs.partners_late, pairs.stale_releases), (0, 0, 0));
+    // Count whole strokes only: the bounded log stops somewhere inside one.
+    let whole = e
+        .bank()
+        .log
+        .iter()
+        .rposition(|(_, call)| matches!(call, BankCall::Excite { member: 11, .. }))
+        .expect("at least one whole stroke is logged");
+    assert!(whole > 4000, "the logged part covers many strokes");
+    for (_, call) in &e.bank().log[..=whole] {
+        match call {
+            BankCall::Retake { member, .. } => retakes[usize::from(*member)] += 1,
+            BankCall::Excite { member, .. } => strikes[usize::from(*member)] += 1,
+            _ => {}
+        }
+    }
+    assert!(strikes.iter().all(|&n| n > 0));
+    assert_eq!(retakes, strikes, "one retake per member per stroke, never more");
+    assert!(e.ledger().is_empty(), "six entries held for 60 s, then freed");
+    assert_eq!(e.counters(), RenderCounters::default());
+    assert_eq!(e.diagnostics().refused, 0);
+}
+
+// Codex's three probes at 7459be8, kept under their names.
+
+#[test]
+fn codex_triggered_explicit_course() {
+    let mut e = triggered(&steel6());
+    play(&mut e, &[(0, on_course(64, 4)), (1, strum(Stroke::Down))], 128, &[64]);
+    assert_eq!(stops(&e), [(4, 5.0)]);
+}
+
+#[test]
+fn codex_triggered_repeat_owners() {
+    let mut e = triggered(&steel6());
+    let events = [(0, on(64, Stroke::Down)), (1, on(64, Stroke::Down)), (2, strum(Stroke::Down))];
+    play(&mut e, &events, 1500, &[64]);
+    assert_eq!(excites(&e).len(), 2);
+    assert_eq!(e.ledger().held().iter().flatten().count(), 2);
+}
+
+#[test]
+fn codex_triggered_sound_off_beats_sweep() {
+    let mut e = triggered(&steel6());
+    let events = [
+        (0, on_course(40, 0)),
+        (0, on_course(64, 5)),
+        (1, strum(Stroke::Down)),
+        (30, off(64)),
+        (60, cc(120, 0)),
+    ];
+    play(&mut e, &events, 1500, &[64]);
+    assert_eq!(excites(&e), [(1, 0)]);
+    // The deferred release of the cancelled course is dropped with it.
+    assert_eq!(dampings(&e), [(60, 0, 1.0)]);
+}
+
+/// Each of two held repeats is released on its own, and a MIDI choke during the stroke stops
+/// one pending step, not both.
+#[test]
+fn repeated_held_keys_are_separate_owners_through_release_and_choke() {
+    let mut e = triggered(&steel6());
+    let events = [
+        (0, on(64, Stroke::Down)),
+        (0, on(64, Stroke::Down)),
+        (0, strum(Stroke::Down)),
+        (3000, off(64)),
+        (4000, off(64)),
+    ];
+    play(&mut e, &events, 5000, &[64]);
+    // Stroke order: B string at fret 5, then the open E string.
+    assert_eq!(excites(&e), [(0, 4), (1152, 5)]);
+    assert_eq!(dampings(&e).len(), 2);
+    assert_ne!(dampings(&e)[0].1, dampings(&e)[1].1, "each release damps its own string");
+    assert!(e.ledger().is_empty());
+
+    let mut e = triggered(&steel6());
+    let events = [
+        (0, on(59, Stroke::Down)),
+        (0, on(59, Stroke::Down)),
+        (0, on(40, Stroke::Down)),
+        (0, strum(Stroke::Down)),
+        (100, AcousticEvent::Choke { target: note(59).into() }),
+    ];
+    play(&mut e, &events, 3000, &[64]);
+    assert_eq!(excites(&e).len(), 2, "low E and one of the two B3s");
+}
+
+/// Codex: no automatic attack on a mode switch; release and re-entry are clean.
+#[test]
+fn switching_strum_mode_with_keys_held_sounds_nothing() {
+    let mode = |value| Timed {
+        offset_samples: 0,
+        event: ControlChange { control: Control::StrumMode, target: value, duration_samples: 0 },
+    };
+    let block =
+        |e: &mut Fake, changes: &[Timed<ControlChange>], events: &[Timed<AcousticEvent>]| {
+            let mut main = [0.0f32; 64];
+            let out = OutputBuses { main: Main::Mono(&mut main), mic: None, piezo: None };
+            e.render(Transport::default(), changes, events, out).unwrap();
+        };
+    let at_0 = |event| Timed { offset_samples: 0, event };
+    let mut e = triggered(&steel6());
+    block(&mut e, &[], &[at_0(on(40, Stroke::Down)), at_0(on(47, Stroke::Down))]);
+    block(&mut e, &[mode(0.0)], &[]);
+    assert_eq!(excites(&e), [], "held targets do not sound when direct mode begins");
+    // A direct note still plays, on its own course, while the silent targets are held.
+    block(&mut e, &[], &[at_0(on(52, Stroke::Down))]);
+    assert_eq!(excites(&e), [(128, 2)]);
+    block(&mut e, &[], &[at_0(off(40)), at_0(off(47)), at_0(off(52))]);
+    assert!(e.ledger().is_empty());
+    assert_eq!(dampings(&e), [(192, 2, 0.5)], "silent targets release without touching a string");
+    // Back in triggered mode with nothing held, a stroke sounds nothing.
+    block(&mut e, &[mode(1.0)], &[at_0(strum(Stroke::Down))]);
+    assert_eq!(excites(&e).len(), 1);
+    assert_eq!(e.counters(), RenderCounters::default());
+}
+
+/// Codex's probe at f0971aa, kept under its name: a second MIDI choke moves on to the next
+/// ringing string of that key.
+#[test]
+fn codex_two_chokes_advance() {
+    let mut e = engine(&steel6(), 1);
+    let choke = AcousticEvent::Choke { target: note(64).into() };
+    let events = [
+        (0, cc(64, 127)),
+        (0, on_course(64, 5)),
+        (100, off(64)),
+        (200, on_course(64, 4)),
+        (250, off(64)),
+        (300, choke),
+        (350, choke),
+        (380, choke),
+    ];
+    play(&mut e, &events, 400, &[64]);
+    assert_eq!(dampings(&e), [(300, 5, 1.0), (350, 4, 1.0)], "a third choke finds nothing left");
+}
+
+/// Codex's probe at 95c9771, kept under its name: a string that has died away cannot use up
+/// a MIDI choke while another string of that key still sounds.
+#[test]
+fn codex_silent_string_cannot_consume_choke() {
+    use wingfret_acoustic_def::AcousticVoiceBank;
+    let mut e = engine(&steel6(), 1);
+    let events = [
+        (0, cc(64, 127)),
+        (0, on_course(64, 5)),
+        (100, off(64)),
+        (16000, on_course(64, 4)),
+        (16100, off(64)),
+        (16200, AcousticEvent::Choke { target: note(64).into() }),
+    ];
+    play(&mut e, &events, 16200, &[64]);
+    assert_eq!(e.bank().member_level(5), 0.);
+    assert!(e.bank().member_level(4) > 0.1);
+    play(&mut e, &events, 16201, &[64]);
+    assert_eq!(dampings(&e), [(16200, 4, 1.0)]);
+}
+
+/// A twelve-string course whose first member has not sounded its partner yet is still a
+/// target: the choke cancels the partner.
+#[test]
+fn a_choke_reaches_a_course_whose_partner_is_still_pending() {
+    let mut e = engine(&steel12(), 1);
+    let events = [
+        (0, cc(64, 127)),
+        (0, on_course(40, 0)),
+        (10, off(40)),
+        (20, AcousticEvent::Choke { target: note(40).into() }),
+    ];
+    play(&mut e, &events, 300, &[64]);
+    assert_eq!(excites(&e), [(0, 0)], "the partner due at 96 never sounds");
+    assert_eq!(e.pairs().counters().partners_cancelled, 1);
+}
+
+// Codex's two probes at 2dabd9b, kept under their names: a render call with no frames.
+
+#[test]
+fn codex_zero_frame_keeps_retake_ahead_of_partner() {
+    let run = |zero: bool| {
+        let mut e = engine(&steel12(), 1);
+        play(&mut e, &[(0, on_course(40, 0))], 96, &[96]);
+        if zero {
+            let out = OutputBuses { main: Main::Mono(&mut []), mic: None, piezo: None };
+            e.render(Transport::default(), &[], &[], out).unwrap();
+        }
+        play(&mut e, &[(96, on_course(41, 0))], 200, &[64]);
+        excites(&e)
+    };
+    assert_eq!(run(false), [(0, 0), (96, 0), (192, 1)]);
+    assert_eq!(run(true), run(false));
+}
+
+#[test]
+fn codex_zero_frame_queues_notes() {
+    let mut e = engine(&steel6(), 1);
+    let out = OutputBuses { main: Main::Mono(&mut []), mic: None, piezo: None };
+    let events = [Timed { offset_samples: 0, event: on_course(40, 0) }];
+    e.render(Transport::default(), &[], &events, out).unwrap();
+    assert!(excites(&e).is_empty());
+    assert!(!e.is_silent());
+    play(&mut e, &[], 1, &[1]);
+    assert_eq!(excites(&e), [(0, 0)]);
+}
+
+/// A call with no frames still applies its control changes at once.
+#[test]
+fn a_zero_frame_call_applies_control_changes() {
+    let mut e = engine(&steel6(), 1);
+    let out = OutputBuses { main: Main::Mono(&mut []), mic: None, piezo: None };
+    let change = Timed {
+        offset_samples: 0,
+        event: ControlChange { control: Control::ReferenceHz, target: 432.0, duration_samples: 0 },
+    };
+    e.render(Transport::default(), &[change], &[], out).unwrap();
+    assert!(
+        e.bank().log.iter().any(|(_, c)| matches!(c, BankCall::ReferenceHz(hz) if *hz == 432.0))
+    );
+}
+
+/// Codex's probe at c2adf20, kept under its name: an attack the previous timeline left on the
+/// block boundary does not sound after a transport jump.
+#[test]
+fn codex_seek_cancels_carried_attack() {
+    let mut e = engine(&steel6(), 1);
+    let mut buf = [0.0; 64];
+    let out = OutputBuses { main: Main::Mono(&mut buf), mic: None, piezo: None };
+    let carried = [Timed { offset_samples: 64, event: on_course(40, 0) }];
+    e.render(Transport::default(), &[], &carried, out).unwrap();
+    let out = OutputBuses { main: Main::Mono(&mut buf), mic: None, piezo: None };
+    e.render(Transport { jump: true, ..Transport::default() }, &[], &[], out).unwrap();
+    assert_eq!(excites(&e), []);
+}
+
+/// The same for attacks queued by a call with no frames, and for a strum and a knock. The
+/// jump block's own first note still plays, and a carried release still ends its note.
+#[test]
+fn a_jump_drops_queued_attacks_and_keeps_releases_and_the_new_note() {
+    let jump = Transport { jump: true, ..Transport::default() };
+    let at = |offset_samples, event| Timed { offset_samples, event };
+
+    let mut e = engine(&steel6(), 1);
+    let out = OutputBuses { main: Main::Mono(&mut []), mic: None, piezo: None };
+    let queued = [
+        at(0, on_course(40, 0)),
+        at(0, AcousticEvent::Strum { stroke: Stroke::Down }),
+        at(0, AcousticEvent::BodyKnock { strength: 0.5, brightness: 0.5 }),
+    ];
+    e.render(Transport::default(), &[], &queued, out).unwrap();
+    assert!(!e.is_silent());
+    let mut buf = [0.0; 64];
+    let out = OutputBuses { main: Main::Mono(&mut buf), mic: None, piezo: None };
+    e.render(jump, &[], &[at(0, on_course(45, 1))], out).unwrap();
+    assert_eq!(excites(&e), [(0, 1)], "only the note of the new timeline");
+    assert!(e.transducers().knock_log.is_empty());
+    assert_eq!(e.ledger().len(), 1);
+
+    // A note held across the jump whose release was carried: the release still applies.
+    let mut e = engine(&steel6(), 1);
+    let out = OutputBuses { main: Main::Mono(&mut buf), mic: None, piezo: None };
+    e.render(Transport::default(), &[], &[at(0, on_course(40, 0)), at(64, off(40))], out).unwrap();
+    assert_eq!(e.ledger().len(), 1);
+    let out = OutputBuses { main: Main::Mono(&mut buf), mic: None, piezo: None };
+    e.render(jump, &[], &[], out).unwrap();
+    assert!(e.ledger().is_empty());
+    assert_eq!(dampings(&e), [(64, 0, 0.5)]);
+}
+
+/// Codex's probe at 6cb83ac, kept under its name: a release kept across a jump stays ahead of
+/// an attack queued after it, so the stale release cannot end the new note.
+#[test]
+fn codex_empty_seek_preserves_fifo() {
+    let mut e = engine(&steel6(), 1);
+    let at_zero = |event| Timed { offset_samples: 0, event };
+    let out = OutputBuses { main: Main::Mono(&mut []), mic: None, piezo: None };
+    let old = [at_zero(on_course(40, 0)), at_zero(off(40))];
+    e.render(Transport::default(), &[], &old, out).unwrap();
+    let out = OutputBuses { main: Main::Mono(&mut []), mic: None, piezo: None };
+    let jump = Transport { jump: true, ..Transport::default() };
+    e.render(jump, &[], &[at_zero(on_course(40, 0))], out).unwrap();
+    play(&mut e, &[], 1, &[1]);
+    assert!(!e.ledger().is_empty(), "old release killed the new attack");
+    assert_eq!(excites(&e), [(0, 0)]);
+}
