@@ -14,6 +14,8 @@ use wingfret_measure::{Spectrum, cents};
 const FS: f64 = 48_000.0;
 const BLOCK: usize = 128;
 const FRAMES: usize = 48_000;
+/// For the measurement after the finger has lifted: 0.2 to 2.2 s.
+const LONG_FRAMES: usize = 105_600;
 
 fn models() -> Vec<(&'static str, AcousticDef)> {
     vec![
@@ -29,6 +31,16 @@ fn models() -> Vec<(&'static str, AcousticDef)> {
 
 /// One second of one note on one course, on the main bus with the piezo alone.
 fn render(def: &AcousticDef, key: u8, course: u8, gesture: Gesture) -> (Vec<f32>, u64) {
+    render_frames(def, key, course, gesture, FRAMES)
+}
+
+fn render_frames(
+    def: &AcousticDef,
+    key: u8,
+    course: u8,
+    gesture: Gesture,
+    frames: usize,
+) -> (Vec<f32>, u64) {
     let mut controls = Controls::default();
     controls.set(Control::PiezoMix, 1.0);
     let mut e: Engine<AcousticBank, AcousticTransducers> =
@@ -40,7 +52,7 @@ fn render(def: &AcousticDef, key: u8, course: u8, gesture: Gesture) -> (Vec<f32>
         stroke: Stroke::Down,
         gesture,
     };
-    let mut audio = vec![0.0f32; FRAMES];
+    let mut audio = vec![0.0f32; frames];
     for (i, block) in audio.chunks_mut(BLOCK).enumerate() {
         let events = [Timed { offset_samples: 0, event: on }];
         let out = OutputBuses { main: Main::Mono(block), mic: None, piezo: None };
@@ -216,4 +228,46 @@ fn an_octave_pair_sounds_the_harmonic_and_its_octave() {
             }
         }
     }
+}
+
+/// From GLM's review: the limits above are read from a window in which the finger is still
+/// down part of the time, so look again after it has lifted, over 0.2 to 2.2 s. Two figures,
+/// because the harmonic dies away faster than what is left of the fundamental and their ratio
+/// drifts with time: the fundamental against the harmonic, and the fundamental against that
+/// of the same string played open, which says how much the touch removed and does not drift.
+#[test]
+fn the_fundamental_stays_away_after_the_finger_lifts() {
+    let (mut worst_removed, mut worst_ratio) = (f64::MIN, f64::MIN);
+    for (name, def) in strings() {
+        for course in 0..def.courses.len() {
+            let open_key = def.members[usize::from(def.courses[course].members[0])].open_midi;
+            let f1 = 440.0 * 2f64.powf((f64::from(open_key) - 69.0) / 12.0);
+            let level = |audio: &[f32], k: f64| {
+                let s = Spectrum::new(audio, FS, 9600, 96_000, 2);
+                s.peak(k * f1 * 0.985, k * f1 * 1.015).map_or(0.0, |p| p.1)
+            };
+            let (open, _) = render_frames(&def, open_key, course as u8, Gesture::Pick, LONG_FRAMES);
+            let open_fundamental = level(&open, 1.0);
+            for (semitones, partial) in HARMONIC_KEYS {
+                let (audio, _) = render_frames(
+                    &def,
+                    open_key + semitones,
+                    course as u8,
+                    Gesture::Harmonic,
+                    LONG_FRAMES,
+                );
+                let what = format!("{name}, course {course}, partial {partial}");
+                let removed_db = db(level(&audio, 1.0) / open_fundamental);
+                let ratio_db = db(level(&audio, 1.0) / level(&audio, f64::from(partial)));
+                assert!(removed_db <= -40.0, "{what}: {removed_db:.1} dB of the open note's");
+                assert!(ratio_db <= -20.0, "{what}: {ratio_db:.1} dB under the harmonic");
+                worst_removed = worst_removed.max(removed_db);
+                worst_ratio = worst_ratio.max(ratio_db);
+            }
+        }
+    }
+    println!(
+        "after the finger lifts the fundamental is at most {worst_removed:.1} dB of the open \
+         note's and at most {worst_ratio:.1} dB under the harmonic"
+    );
 }
