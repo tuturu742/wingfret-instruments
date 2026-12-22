@@ -1,12 +1,13 @@
 //! The engine through the fake bank: what the bank is asked to do, and when.
 
 use wingfret_acoustic_def::{
-    AcousticDef, AcousticEvent, AcousticVoiceBank, Control, ControlChange, Controls, CourseDef,
-    CourseIndex, Gesture, Main, MemberDef, Note, NoteTarget, OutputBuses, RenderCounters,
-    RenderHarness, Stroke, Timed, Transport,
+    AcousticDef, AcousticEvent, AcousticExcitationKind, AcousticVoiceBank, Control, ControlChange,
+    Controls, CourseDef, CourseIndex, Gesture, Main, MemberDef, Note, NoteTarget, OutputBuses,
+    RenderCounters, RenderHarness, Stroke, Timed, Transport,
 };
 use wingfret_acoustic_perform::engine::{
-    Engine, HARMONIC_HOLD_MS, HARMONIC_TOUCH, PALM_POSITION_M,
+    BRIGHTNESS_ANCHOR_VELOCITY, CONTACT_MS, Engine, HARMONIC_HOLD_MS, HARMONIC_TOUCH,
+    PALM_POSITION_M,
 };
 use wingfret_acoustic_perform::fake::{BankCall, FakeBank, FakeTransducers};
 
@@ -1945,4 +1946,198 @@ fn a_harmonic_is_struck_no_further_out_than_its_first_antinode() {
         c,
         BankCall::Excite { excitation, .. } if excitation.position_m == pluck_m
     )));
+}
+
+fn with_brightness(mut def: AcousticDef, hardness: f32, octaves: f32) -> AcousticDef {
+    def.velocity_hardness = hardness;
+    def.velocity_contact_octaves = octaves;
+    def
+}
+
+fn struck(key: u8, course: u8, velocity: f32, gesture: Gesture) -> AcousticEvent {
+    AcousticEvent::NoteOn {
+        note: note(key),
+        velocity,
+        course: Some(CourseIndex(course)),
+        stroke: Stroke::Down,
+        gesture,
+    }
+}
+
+/// Stiffness (picks only) and contact time of every strike, in order.
+fn strikes(e: &Fake) -> Vec<(Option<f32>, f32)> {
+    e.bank()
+        .log
+        .iter()
+        .filter_map(|(_, c)| match c {
+            BankCall::Excite { excitation, .. } => Some((
+                match excitation.kind {
+                    AcousticExcitationKind::Pick { stiffness } => Some(stiffness),
+                    _ => None,
+                },
+                excitation.contact_ms,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn one_strike(
+    def: &AcousticDef,
+    velocity: f32,
+    gesture: Gesture,
+    hardness: f32,
+) -> (Option<f32>, f32) {
+    let mut controls = Controls::default();
+    controls.set(Control::Hardness, hardness);
+    let mut e: Fake = Engine::prepare(def, 48_000.0, 64, controls, 1).unwrap();
+    // Key 52 is the octave harmonic of the sixth string and a fretted note on it otherwise.
+    play(&mut e, &[(0, struck(52, 0, velocity, gesture))], 64, &[64]);
+    let all = strikes(&e);
+    assert_eq!(all.len(), 1, "{gesture:?}");
+    all[0]
+}
+
+#[test]
+fn brightness_follows_the_documented_formulas_on_raw_velocity() {
+    assert_eq!(BRIGHTNESS_ANCHOR_VELOCITY, 0.60);
+    assert_eq!(CONTACT_MS, 1.0);
+    // The figures in the contract's README, at the steepest slope.
+    // A velocity of zero strikes nothing, so the quietest strike is 1 of 127: 9.56 ms, under
+    // the 9.85 ms the formula gives at zero.
+    let steepest = with_brightness(steel6(), 1.0, 5.5);
+    for (velocity, want_ms) in
+        [(1.0f32 / 127.0, 9.56f32), (40.0 / 127.0, 2.96), (110.0 / 127.0, 0.36), (1.0, 0.218)]
+    {
+        let (_, contact_ms) = one_strike(&steepest, velocity, Gesture::Pick, 0.45);
+        assert!((contact_ms / want_ms - 1.0).abs() < 0.01, "{velocity}: {contact_ms} ms");
+        assert!((0.1..=10.0).contains(&contact_ms));
+    }
+    // The model's strength curve does not enter: any exponent gives the same brightness.
+    for exponent in [0.5f32, 1.0, 1.62, 3.0] {
+        let def = with_exponent(with_brightness(steel6(), 0.3, 3.0), exponent);
+        for velocity in [0.2f32, 0.6, 0.9] {
+            let d = velocity - 0.60;
+            let (stiffness, contact_ms) = one_strike(&def, velocity, Gesture::Pick, 0.45);
+            assert!((stiffness.unwrap() - (0.45 + d * 0.3)).abs() < 1e-6, "{exponent} {velocity}");
+            assert!((contact_ms - (-d * 3.0).exp2()).abs() < 1e-6, "{exponent} {velocity}");
+        }
+    }
+}
+
+#[test]
+fn at_the_anchor_velocity_or_with_zero_slopes_the_strike_is_unchanged() {
+    for gesture in
+        [Gesture::Pick, Gesture::Finger, Gesture::Thumb, Gesture::Nail, Gesture::Harmonic]
+    {
+        let plain = one_strike(&steel6(), 0.6, gesture, 0.45);
+        assert_eq!(plain.1, 1.0);
+        // Zero slopes: every velocity strikes as before.
+        for velocity in [1.0f32 / 127.0, 0.3, 1.0] {
+            assert_eq!(one_strike(&steel6(), velocity, gesture, 0.45), plain, "{gesture:?}");
+        }
+        // Any slopes: the anchor velocity strikes as before, exactly.
+        assert_eq!(one_strike(&with_brightness(steel6(), 1.0, 5.5), 0.6, gesture, 0.45), plain);
+    }
+}
+
+#[test]
+fn brightness_rises_with_velocity_and_stays_in_range_at_both_ends() {
+    let def = with_brightness(steel6(), 1.0, 5.5);
+    for hardness in [0.0f32, 0.45, 1.0] {
+        let mut last: Option<(f32, f32)> = None;
+        for step in 1..=127u8 {
+            let velocity = f32::from(step) / 127.0;
+            let (stiffness, contact_ms) = one_strike(&def, velocity, Gesture::Pick, hardness);
+            let stiffness = stiffness.unwrap();
+            assert!((0.0..=1.0).contains(&stiffness), "{hardness} {velocity}: {stiffness}");
+            assert!((0.1..=10.0).contains(&contact_ms), "{hardness} {velocity}: {contact_ms}");
+            if let Some((s, c)) = last {
+                assert!(stiffness >= s && contact_ms < c, "{hardness} {velocity}");
+            }
+            last = Some((stiffness, contact_ms));
+        }
+    }
+    // The hardness control still moves the pick at every velocity where there is room.
+    let soft = one_strike(&def, 0.6, Gesture::Pick, 0.2).0.unwrap();
+    let hard = one_strike(&def, 0.6, Gesture::Pick, 0.8).0.unwrap();
+    assert!((hard - soft - 0.6).abs() < 1e-6);
+}
+
+#[test]
+fn each_gesture_takes_only_the_slopes_that_mean_something_for_it() {
+    let def = with_brightness(steel6(), 0.5, 4.0);
+    let (loud, anchor) = (1.0f32, 0.6f32);
+    let shorter = (-(loud - anchor) * 4.0).exp2();
+    // Picks and picked harmonics: both slopes.
+    for gesture in [Gesture::Pick, Gesture::Harmonic] {
+        let (stiffness, contact_ms) = one_strike(&def, loud, gesture, 0.45);
+        assert!((stiffness.unwrap() - 0.65).abs() < 1e-6, "{gesture:?}");
+        assert!((contact_ms - shorter).abs() < 1e-6, "{gesture:?}");
+    }
+    // Flesh and nail: contact only; they have no stiffness.
+    for gesture in [Gesture::Finger, Gesture::Thumb, Gesture::Nail] {
+        let (stiffness, contact_ms) = one_strike(&def, loud, gesture, 0.45);
+        assert_eq!(stiffness, None, "{gesture:?}");
+        assert!((contact_ms - shorter).abs() < 1e-6, "{gesture:?}");
+    }
+    // Taps, hammers and dead notes keep their strike.
+    for gesture in [Gesture::StringTap, Gesture::Hammer, Gesture::Dead] {
+        for velocity in [0.1f32, 1.0] {
+            assert_eq!(one_strike(&def, velocity, gesture, 0.45), (None, 1.0), "{gesture:?}");
+        }
+    }
+}
+
+#[test]
+fn a_bright_harmonic_keeps_its_touch_and_its_strike_position() {
+    let position = |def: &AcousticDef, key: u8, velocity: f32| {
+        let mut e = engine(def, 1);
+        play(&mut e, &[(0, struck(key, 0, velocity, Gesture::Harmonic))], 64, &[64]);
+        let length_m = AcousticVoiceBank::vibrating_length_m(e.bank(), 0);
+        let touch = e.bank().log.iter().find_map(|(_, c)| match c {
+            BankCall::Harmonic { node_frac, .. } => Some(*node_frac),
+            _ => None,
+        });
+        let struck_m = e.bank().log.iter().find_map(|(_, c)| match c {
+            BankCall::Excite { excitation, .. } => Some(excitation.position_m),
+            _ => None,
+        });
+        (touch.unwrap(), struck_m.unwrap(), length_m)
+    };
+    let bright = with_brightness(steel6(), 1.0, 5.5);
+    for velocity in [0.1f32, 1.0] {
+        // Partial 5 of the sixth string: touched at a fifth, struck at a tenth.
+        let (touch, struck_m, length_m) = position(&bright, 68, velocity);
+        assert_eq!(touch, 0.2);
+        assert_eq!(struck_m, length_m / 10.0);
+        assert_eq!(position(&steel6(), 68, velocity), (touch, struck_m, length_m));
+    }
+}
+
+/// From GLM's review: in a triggered stroke a held note keeps its course, so a harmonic whose
+/// only course is taken is silent and counted. It is not moved to an ordinary note and does
+/// not push the held note off its string.
+#[test]
+fn a_harmonic_does_not_take_the_course_of_a_held_note_in_a_stroke() {
+    let mut e = triggered(&steel6());
+    // The open sixth string is held and strummed. E3 as a harmonic can only be made on it.
+    let events = [
+        (0, on(40, Stroke::Down)),
+        (10, strum(Stroke::Down)),
+        (2000, harmonic(52, None)),
+        (2010, strum(Stroke::Down)),
+    ];
+    play(&mut e, &events, 4000, &[64]);
+    assert_eq!(e.counters().unplaced, 1);
+    let log = &e.bank().log;
+    assert!(!log.iter().any(|(_, c)| matches!(c, BankCall::Harmonic { .. })));
+    let strikes: Vec<u8> = log
+        .iter()
+        .filter_map(|(_, c)| match c {
+            BankCall::Excite { member, .. } => Some(*member),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(strikes, [0, 0], "the held note is struck in both strokes, on its string");
 }

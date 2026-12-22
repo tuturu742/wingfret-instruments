@@ -330,9 +330,17 @@ The three guitars start at 1.44, 1.38 and 1.62, each its reference's rise in lou
 to ff over the linear rise. The four ukulele configurations use 1.0, a linear response, until
 velocity is mapped to brightness.
 Definitions also validate independent slopes for pick hardness and contact duration.
-All models start with zero slopes. Next, wire both to raw velocity in the engine and
-fit them alongside the exponent using training notes. Check dynamics
-independently on held-out notes after freezing the model.
+All models start with zero slopes, so nothing sounds different yet. The engine applies both
+to the velocity as played: the hardness slope to picked notes and picked harmonics, the
+contact slope to those and to finger, thumb and nail; taps, hammers and dead notes keep their
+strike. Between MIDI velocities 40 and 110, measured through the bank relative to the
+fundamental, the steepest contact slope lifts a picked note by about 6 dB at 1.5 to 4.5 kHz
+and 10 dB at 4.5 to 9 kHz on the guitars and 4 to 5 and 9 dB on the ukuleles; a finger gets
+about 5 and 8 dB on the guitars and 4 and 6.5 dB on the ukuleles, a thumb about half of that.
+A hardness slope of 0.3 adds about 1.5 and 2 dB to a pick. The ukulele training figures (8.5
+and 12 to 15 dB) are therefore reached by a pick only near the top of both ranges and not by
+a finger at all: that gap is open for the fit. Next, fit both slopes alongside the exponent
+using training notes. Check dynamics independently on held-out notes after freezing the model.
 
 The engine sends the palm mute amount to every string during ramps and after a reset.
 The bank adjusts loop loss and applies a light point damper.
@@ -356,8 +364,8 @@ Stiffness sharpens every partial further, by up to
 are right is for the fit to say. On an octave pair both strings are touched, so the course
 sounds the harmonic and its octave. Fretted harmonics are not supported.
 
-Still to do in the engine: velocity to brightness, seeded variation between strikes, and
-checks of taps and knocks against a pluck.
+Still to do in the engine: seeded variation between strikes, and checks of taps and knocks
+against a pluck.
 
 In local six-mode body trials, isolated open G3 exceeded the ±1 cent target on
 both steel models. Test phase correction or reduced coupling near resonance
