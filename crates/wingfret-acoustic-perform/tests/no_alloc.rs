@@ -200,7 +200,8 @@ fn engine_render_neither_allocates_nor_frees() {
         });
     }
     let def = AcousticDef {
-        velocity_exponent: 1.0,
+        // Not neutral, so the power path is inside the allocation check.
+        velocity_exponent: 1.62,
         piezo_trim_db: 0.0,
         tight_timing: false,
         hf_radiation_gain: 0.0,

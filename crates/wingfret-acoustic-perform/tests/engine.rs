@@ -1517,3 +1517,151 @@ fn codex_ramp_reset_keeps_current_value() {
     run_ramps(&mut e, &[], 64, &[64], Control::GainDb);
     assert_eq!(e.controls().get(Control::GainDb), -10., "the ramp does not resume");
 }
+
+// --- Velocity to strike strength ---
+
+/// `(member, strength)` of every strike.
+fn strengths(e: &Fake) -> Vec<(u8, f32)> {
+    e.bank()
+        .log
+        .iter()
+        .filter_map(|(_, call)| match call {
+            BankCall::Excite { member, excitation } => Some((*member, excitation.strength)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn on_at(key: u8, course: u8, velocity: f32) -> AcousticEvent {
+    AcousticEvent::NoteOn {
+        note: note(key),
+        velocity,
+        course: Some(CourseIndex(course)),
+        stroke: Stroke::Down,
+        gesture: Gesture::Pick,
+    }
+}
+
+fn with_exponent(mut def: AcousticDef, exponent: f32) -> AcousticDef {
+    def.velocity_exponent = exponent;
+    def
+}
+
+#[test]
+fn strike_strength_is_velocity_to_the_models_exponent() {
+    // Velocities 55 and 90 of 127, the held-out dynamics, and full velocity.
+    let (mp, f) = (55.0 / 127.0, 90.0 / 127.0);
+    for exponent in [0.5f32, 1.0, 1.35, 1.67, 3.0] {
+        let mut e = engine(&with_exponent(steel6(), exponent), 1);
+        let events = [(0, on_at(40, 0, mp)), (0, on_at(45, 1, f)), (0, on_at(50, 2, 1.0))];
+        play(&mut e, &events, 64, &[64]);
+        let got = strengths(&e);
+        assert_eq!(got.len(), 3);
+        for ((_, strength), velocity) in got.iter().zip([mp, f, 1.0f32]) {
+            let want = velocity.powf(exponent);
+            assert!((strength - want).abs() <= 1e-6, "{exponent}: {strength} against {want}");
+        }
+        // The rise from mp to f in dB is the exponent times the linear rise, on a linear bank.
+        let rise_db = 20.0 * (got[1].1 / got[0].1).log10();
+        let linear_db = 20.0 * (f / mp).log10();
+        assert!((rise_db - exponent * linear_db).abs() < 1e-3, "{exponent}: {rise_db} dB");
+        assert_eq!(got[2].1, 1.0, "full velocity is full strength");
+    }
+}
+
+#[test]
+fn the_neutral_exponent_leaves_every_bank_call_and_sample_as_it_was() {
+    let mut events = vec![(0, cc(64, 127))];
+    events.extend(
+        E_MAJOR
+            .iter()
+            .enumerate()
+            .map(|(i, &k)| (i as u64 * 7, on_at(k, i as u8, 0.31 + 0.1 * i as f32))),
+    );
+    let run = |def: AcousticDef| {
+        let mut e = engine(&def, 1);
+        let audio = play(&mut e, &events, 600, &[64]);
+        (audio, e.bank().log.clone())
+    };
+    let neutral = run(with_exponent(steel12(), 1.0));
+    let velocities: Vec<f32> = (0..6).map(|i| 0.31 + 0.1 * i as f32).collect();
+    let struck: Vec<f32> = neutral
+        .1
+        .iter()
+        .filter_map(|(_, c)| match c {
+            BankCall::Excite { excitation, .. } => Some(excitation.strength),
+            _ => None,
+        })
+        .collect();
+    // Both members of each pair take the played velocity, bit for bit.
+    assert_eq!(struck.len(), 12);
+    for strength in &struck {
+        assert!(velocities.contains(strength), "{strength}");
+    }
+    // A curved model differs only in strength: the same calls at the same samples.
+    let curved = run(with_exponent(steel12(), 1.4));
+    assert_eq!(neutral.1.len(), curved.1.len());
+    for ((ta, a), (tb, b)) in neutral.1.iter().zip(&curved.1) {
+        assert_eq!(ta, tb);
+        match (a, b) {
+            (
+                BankCall::Excite { member: ma, excitation: xa },
+                BankCall::Excite { member: mb, excitation: xb },
+            ) => {
+                assert_eq!(ma, mb);
+                assert!(xb.strength < xa.strength);
+                assert_eq!(
+                    (xa.position_m, xa.kind, xa.upstroke),
+                    (xb.position_m, xb.kind, xb.upstroke)
+                );
+            }
+            _ => assert_eq!(a, b),
+        }
+    }
+}
+
+#[test]
+fn a_triggered_stroke_and_every_block_cut_use_the_same_curve() {
+    let def = with_exponent(steel6(), 1.5);
+    let mut controls = Controls::default();
+    controls.set(Control::PiezoMix, 1.0);
+    controls.set(Control::StrumMode, 1.0);
+    let events: Vec<(u64, AcousticEvent)> = E_MAJOR
+        .iter()
+        .map(|&k| {
+            (
+                0u64,
+                AcousticEvent::NoteOn {
+                    note: note(k),
+                    velocity: 0.5,
+                    course: None,
+                    stroke: Stroke::Down,
+                    gesture: Gesture::Pick,
+                },
+            )
+        })
+        .chain([(10, AcousticEvent::Strum { stroke: Stroke::Down })])
+        .collect();
+    let run = |sizes: &[usize]| {
+        let mut e: Fake = Engine::prepare(&def, 48_000.0, 64, controls, 1).unwrap();
+        let audio = play(&mut e, &events, 3000, sizes);
+        (audio, e.bank().log.clone())
+    };
+    let reference = run(&[1]);
+    let struck: Vec<f32> = reference
+        .1
+        .iter()
+        .filter_map(|(_, c)| match c {
+            BankCall::Excite { excitation, .. } => Some(excitation.strength),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(struck.len(), 6);
+    // The ledger keeps velocity in sixteen bits, so the swept strength is the curve of that.
+    for strength in struck {
+        assert!((strength - 0.5f32.powf(1.5)).abs() < 1e-4, "{strength}");
+    }
+    for sizes in [&[64][..], &[7, 1, 300, 64, 65, 2, 129]] {
+        assert!(reference == run(sizes), "host blocks {sizes:?} changed the result");
+    }
+}
