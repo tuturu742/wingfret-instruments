@@ -396,18 +396,25 @@ with one position for both strings of a pair, is a listening question. The amoun
 and the shipped default amount is a preset decision.
 
 String taps and body knocks are checked through the bank. A tap or a hammer-on sounds the
-fretted pitch within a cent; against a pick at the same velocity a tap is 11 to 15 dB
-quieter, 2.2 to 2.8 times as bright by centroid and slower to arrive. A knock strikes no
-string. On the launch definitions, which have no body modes yet, it is its noise burst alone,
-gone in 70 ms and absent from the piezo; the same test takes a definition through the body
-checks by itself once the fit gives it modes. On a steel six-string with a six-mode test body
-a knock at full strength peaks at 0.13 on the mic path, 18 dB under full scale. With the
-strings damped it falls 40 dB in 285 ms; with them free they ring on in sympathy, 36 dB under
-a picked string. Brightness raises the centroid by magnitude (1871, 2711, 2824 Hz at 0, 0.5
-and 1) but not by power (620, 775, 434 Hz): the burst gets shorter as it gets brighter while
-the thump stays, so whether full brightness sounds brighter is for listening. The knock's
-impulse is scaled by the strings' total impedance, which is a level convention and not
-physics.
+fretted pitch within a cent, on single strings and on both strings of a pair. Against a pick
+at the same velocity a tap on a steel six-string is 11 to 15 dB quieter, 2.2 to 2.8 times as
+bright by power centroid and slower to arrive. On the twelve-string's octave pairs a tap is
+13 dB under a pick, and the octave string stands about 7 dB higher against the low string
+than with a pick; whether that balance is wanted is for listening.
+
+A knock strikes no string. On the launch definitions, which have no body modes yet, it is its
+noise burst alone and absent from the piezo: at full strength and brightness the burst is
+40 dB down in 70 ms, and at strength 0.8 and brightness 0.5 in 105 ms. The same test takes a
+definition through the body checks by itself once the fit gives it modes. On a steel
+six-string with a six-mode test body a knock at full strength peaks at 0.13 on the mic path,
+18 dB under full scale. With the strings damped it falls 40 dB in 285 ms; with them free they
+ring on in sympathy, 36 dB under a string picked at the same strength, which matches the
+strength of the two and not their physics. Brightness raises the magnitude centroid (1871,
+2711, 2824 Hz at 0, 0.5 and 1) but not the power centroid (620, 775, 434 Hz): the burst gets
+shorter as it gets brighter while the thump stays, so whether full brightness sounds brighter
+is for listening. The knock's impulse is scaled by the strings' total impedance, which is a
+level convention and not physics. The test body is a guitar's; a light body is covered by
+the bank's own knock test.
 
 The acoustic command-line tool renders audio as well as bank calls:
 `wingfret-acoustic --render <performance.jsonl> --out <file.wav> [--model NAME]` plays a
