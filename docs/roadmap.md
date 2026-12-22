@@ -337,7 +337,13 @@ the contact model.
 
 The `wingfret-acoustic-def` crate defines the headless rendering interfaces, event
 timing, controls and validation for the separate acoustic instruments. Course
-stops must fall within absolute frets 0–36. The plugin and sound model are pending.
+stops must fall within absolute frets 0–36.
+
+The acoustic adapter library pins stereo Main with stereo Mic and mono Piezo,
+then stereo alone and mono alone. It binds host channels without copying and
+tests a steel six-string render. Framework exports, the editor, host recall and
+packaging the acoustic bundle remain open.
+
 `wingfret-acoustic-models` holds the four launch models as data, with no body yet: steel
 six-string, steel twelve-string, nylon six-string and ukulele. The steel loss carries the
 starting values of a fit made on a provisional body; nylon and ukulele loss and stiffness are

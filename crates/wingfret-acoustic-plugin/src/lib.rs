@@ -1,0 +1,55 @@
+//! Host-facing acoustic routing. No plugin symbols are exported until the playable
+//! adapter is ready. Keep the electric plugin out of this dependency graph.
+
+use wingfret_acoustic_def::{Main, OutputBuses};
+pub use wingfret_registry::ACOUSTIC as IDENTITY;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    StereoWithStems,
+    Stereo,
+    Mono,
+}
+
+/// Host enumeration order. The first entry is the default.
+pub const LAYOUTS: [Layout; 3] = [Layout::StereoWithStems, Layout::Stereo, Layout::Mono];
+
+impl Layout {
+    /// Output bus names and channel counts in host order. There are no audio inputs.
+    pub const fn outputs(self) -> &'static [(&'static str, usize)] {
+        match self {
+            Self::StereoWithStems => &[("Main", 2), ("Mic", 2), ("Piezo", 1)],
+            Self::Stereo => &[("Main", 2)],
+            Self::Mono => &[("Main", 1)],
+        }
+    }
+
+    /// Borrow planar host channels for one callback. A disconnected stem is an empty
+    /// channel list. Never reinterpret a missing Mic as Piezo or vice versa.
+    /// Reject mismatched buffers before the engine advances or writes any samples.
+    pub fn bind<'a>(
+        self,
+        main: &'a mut [&mut [f32]],
+        mic: &'a mut [&mut [f32]],
+        piezo: &'a mut [&mut [f32]],
+    ) -> Option<OutputBuses<'a>> {
+        let main = match (self, main) {
+            (Self::Mono, [m]) => Main::Mono(m),
+            (Self::Stereo | Self::StereoWithStems, [l, r]) => Main::Stereo(l, r),
+            _ => return None,
+        };
+        let mic = match mic {
+            [] => None,
+            [l, r] if self == Self::StereoWithStems => Some((&mut **l, &mut **r)),
+            _ => return None,
+        };
+        let piezo = match piezo {
+            [] => None,
+            [p] if self == Self::StereoWithStems => Some(&mut **p),
+            _ => return None,
+        };
+        let buses = OutputBuses { main, mic, piezo };
+        buses.checked_len()?;
+        Some(buses)
+    }
+}
