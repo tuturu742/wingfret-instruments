@@ -36,23 +36,29 @@ pub const SIX: &[Tuning] = &[
     Tuning { name: "Open A", offsets: &[0, 0, 2, 2, 2, 0] },
 ];
 
-/// The seven-string presets: the six-string ones on the upper six strings with the low B left
-/// alone, so each row is a six-string row with a zero in front of it, and Drop A, which takes
-/// the low B down two semitones.
+/// The label of a seven-string row that moves the upper six strings and leaves the low B where
+/// it is. It is part of the name, because the name is what a session saves.
+pub const LOW_B_KEPT: &str = " (low B kept)";
+
+/// The seven-string presets, B1 E2 A2 D3 G3 B3 E4. Rows that re-tune the guitar as a whole move
+/// all seven strings: the half and the whole step down, G standard, which is the six-string's C
+/// standard with the low B four semitones down as well, and Drop G, its Drop C. Rows that change
+/// one relationship of the six keep the low B and say so in their names. Drop A takes the low B
+/// down two semitones alone.
 pub const SEVEN: &[Tuning] = &[
     Tuning { name: "Standard", offsets: &[0, 0, 0, 0, 0, 0, 0] },
     Tuning { name: "Drop A", offsets: &[-2, 0, 0, 0, 0, 0, 0] },
-    Tuning { name: "Drop D", offsets: &[0, -2, 0, 0, 0, 0, 0] },
-    Tuning { name: "Double drop D", offsets: &[0, -2, 0, 0, 0, 0, -2] },
-    Tuning { name: "Drop C", offsets: &[0, -4, -2, -2, -2, -2, -2] },
-    Tuning { name: "C standard", offsets: &[0, -4, -4, -4, -4, -4, -4] },
-    Tuning { name: "Half step down", offsets: &[0, -1, -1, -1, -1, -1, -1] },
-    Tuning { name: "Whole step down", offsets: &[0, -2, -2, -2, -2, -2, -2] },
-    Tuning { name: "DADGAD", offsets: &[0, -2, 0, 0, 0, -2, -2] },
-    Tuning { name: "Open D", offsets: &[0, -2, 0, 0, -1, -2, -2] },
-    Tuning { name: "Open G", offsets: &[0, -2, -2, 0, 0, 0, -2] },
-    Tuning { name: "Open E", offsets: &[0, 0, 2, 2, 1, 0, 0] },
-    Tuning { name: "Open A", offsets: &[0, 0, 0, 2, 2, 2, 0] },
+    Tuning { name: "Drop D (low B kept)", offsets: &[0, -2, 0, 0, 0, 0, 0] },
+    Tuning { name: "Double drop D (low B kept)", offsets: &[0, -2, 0, 0, 0, 0, -2] },
+    Tuning { name: "Drop G", offsets: &[-4, -2, -2, -2, -2, -2, -2] },
+    Tuning { name: "G standard", offsets: &[-4, -4, -4, -4, -4, -4, -4] },
+    Tuning { name: "Half step down", offsets: &[-1, -1, -1, -1, -1, -1, -1] },
+    Tuning { name: "Whole step down", offsets: &[-2, -2, -2, -2, -2, -2, -2] },
+    Tuning { name: "DADGAD (low B kept)", offsets: &[0, -2, 0, 0, 0, -2, -2] },
+    Tuning { name: "Open D (low B kept)", offsets: &[0, -2, 0, 0, -1, -2, -2] },
+    Tuning { name: "Open G (low B kept)", offsets: &[0, -2, -2, 0, 0, 0, -2] },
+    Tuning { name: "Open E (low B kept)", offsets: &[0, 0, 2, 2, 1, 0, 0] },
+    Tuning { name: "Open A (low B kept)", offsets: &[0, 0, 0, 2, 2, 2, 0] },
 ];
 
 /// The four-string bass presets, E1 A1 D2 G2.
@@ -62,13 +68,14 @@ pub const FOUR: &[Tuning] = &[
 ];
 
 /// The five-string bass presets, B0 E1 A1 D2 G2. There is no Drop A: its low string would be
-/// A0 at 27.5 Hz, under [`MIN_OPEN_HZ`], the lowest pitch an instrument may be tuned to, so
+/// A0 at 27.5 Hz, under [`crate::MIN_OPEN_HZ`], the lowest pitch an instrument may be tuned to, so
 /// [`retune`] would always refuse it. The same offsets given by hand are refused the same way,
 /// and the note is never raised to the floor to make them fit.
 pub const FIVE: &[Tuning] = &[Tuning { name: "Standard", offsets: &[0, 0, 0, 0, 0] }];
 
 /// The presets that fit an instrument with `strings` strings, or None when there are none, in
-/// which case the instrument keeps its own tuning and the per-string offsets alone apply.
+/// which case the instrument keeps its own tuning and the per-string offsets alone apply. The
+/// names are what a session saves, so they are part of the instrument's saved state.
 pub fn presets(strings: usize) -> Option<&'static [Tuning]> {
     match strings {
         4 => Some(FOUR),
@@ -95,6 +102,8 @@ impl Tuning {
 /// file, as the engine numbers strings, and from the bass, as a player counts them.
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 pub enum TuningError {
+    #[error("the instrument has no strings")]
+    NoStrings,
     #[error("{given} offsets for an instrument with {strings} strings")]
     StringCount { given: usize, strings: usize },
     #[error(
@@ -139,6 +148,9 @@ pub struct Retuned {
 /// lowest or over the highest an instrument may be tuned to, or a tension outside the file's
 /// range. A preset of another string count is refused too.
 pub fn retune(def: &InstrumentDef, offsets: &[i8]) -> Result<Retuned, TuningError> {
+    if def.strings.is_empty() {
+        return Err(TuningError::NoStrings);
+    }
     if offsets.len() != def.strings.len() {
         return Err(TuningError::StringCount { given: offsets.len(), strings: def.strings.len() });
     }
@@ -174,12 +186,14 @@ pub fn retune(def: &InstrumentDef, offsets: &[i8]) -> Result<Retuned, TuningErro
         }
         s.inharmonicity /= ratio * ratio;
     }
-    let lowest_note = out.strings.iter().map(|s| s.note).fold(f32::MAX, f32::min);
-    let highest_note =
-        out.strings.iter().map(|s| s.note).fold(f32::MIN, f32::max) + out.fret_count as f32;
-    // Validation refuses only an instrument with no strings, and this one has as many as before.
+    // Validation refuses only an instrument with no strings, and this one has as many as
+    // before. Both extrema come from the validated definition, so they follow its fret count
+    // after any clamping.
     let loaded =
         crate::validate(out).expect("an instrument with strings is never refused by validation");
+    let lowest_note = loaded.def.strings.iter().map(|s| s.note).fold(f32::MAX, f32::min);
+    let highest_note = loaded.def.strings.iter().map(|s| s.note).fold(f32::MIN, f32::max)
+        + loaded.def.fret_count as f32;
     Ok(Retuned { def: loaded.def, warnings: loaded.warnings, lowest_note, highest_note })
 }
 
@@ -240,27 +254,86 @@ mod tests {
         assert_eq!(drop_d.highest_note, 64.0 + drop_d.def.fret_count as f32);
     }
 
+    /// The open notes of a retuned instrument in file order, from the highest string down.
+    fn notes(retuned: &Retuned) -> Vec<f32> {
+        retuned.def.strings.iter().map(|s| s.note).collect()
+    }
+
     #[test]
-    fn the_seven_string_rows_are_the_six_string_rows_with_the_low_b_alone() {
+    fn the_seven_string_rows_that_keep_the_low_b_are_the_six_string_rows() {
         assert_eq!(SIX.len() + 1, SEVEN.len());
-        for (six, seven) in SIX.iter().zip(&SEVEN[1..]) {
-            if seven.name == "Drop A" {
-                assert_eq!(seven.offsets, &[-2, 0, 0, 0, 0, 0, 0]);
-                continue;
-            }
-            assert_eq!(seven.name, six.name);
-            assert_eq!(seven.offsets.to_vec(), [&[0][..], six.offsets].concat(), "{}", six.name);
+        for seven in SEVEN {
+            let Some(base) = seven.name.strip_suffix(LOW_B_KEPT) else { continue };
+            let six = preset(base, 6).unwrap();
+            assert_eq!(seven.offsets.to_vec(), [&[0][..], six.offsets].concat(), "{}", seven.name);
+            assert_ne!(six.name, "Standard");
         }
-        // On the seven-string, whose lowest string is the low B, Drop D moves the low E and
-        // Drop A the low B, and nothing else.
+        // The six-string rows that re-tune the whole guitar keep their names and gain the
+        // low B; its C standard and Drop C are named for what the low B becomes.
+        for both in ["Half step down", "Whole step down"] {
+            let (six, seven) = (preset(both, 6).unwrap(), preset(both, 7).unwrap());
+            assert!(
+                six.offsets.iter().all(|&s| s == six.offsets[0]),
+                "{both} moves every string alike"
+            );
+            assert_eq!(seven.offsets.to_vec(), vec![six.offsets[0]; 7], "{both}");
+        }
+        assert!(preset("C standard", 7).is_none() && preset("Drop C", 7).is_none());
+        assert!(
+            preset("G standard", 6).is_none()
+                && preset("Drop G", 6).is_none()
+                && preset("Drop A", 6).is_none()
+        );
+        // Every row that leaves the low B alone while moving another string says so.
+        for seven in SEVEN.iter().skip(1) {
+            let keeps = seven.offsets[0] == 0;
+            assert_eq!(seven.name.ends_with(LOW_B_KEPT), keeps, "{}", seven.name);
+        }
+    }
+
+    #[test]
+    fn the_seven_string_rows_sound_as_named_on_the_kestrel() {
         let kestrel = loaded("kestrel");
-        assert_eq!((kestrel.strings[5].note, kestrel.strings[6].note), (40.0, 35.0));
-        let drop_d = retune(&kestrel, &preset("Drop D", 7).unwrap().by_string()).unwrap();
-        let notes: Vec<f32> = drop_d.def.strings.iter().map(|s| s.note).collect();
-        assert_eq!(notes, [64.0, 59.0, 55.0, 50.0, 45.0, 38.0, 35.0]);
-        let drop_a = retune(&kestrel, &preset("Drop A", 7).unwrap().by_string()).unwrap();
-        let notes: Vec<f32> = drop_a.def.strings.iter().map(|s| s.note).collect();
-        assert_eq!(notes, [64.0, 59.0, 55.0, 50.0, 45.0, 40.0, 33.0]);
+        assert_eq!(
+            notes(&retune(&kestrel, &[0; 7]).unwrap()),
+            [64.0, 59.0, 55.0, 50.0, 45.0, 40.0, 35.0]
+        );
+        // From the highest string down, by the note names of each row.
+        for (name, expected) in [
+            ("Drop A", [64.0, 59.0, 55.0, 50.0, 45.0, 40.0, 33.0]), // E4 B3 G3 D3 A2 E2 A1
+            ("Drop D (low B kept)", [64.0, 59.0, 55.0, 50.0, 45.0, 38.0, 35.0]), // E4 B3 G3 D3 A2 D2 B1
+            ("Double drop D (low B kept)", [62.0, 59.0, 55.0, 50.0, 45.0, 38.0, 35.0]), // D4 B3 G3 D3 A2 D2 B1
+            ("Drop G", [62.0, 57.0, 53.0, 48.0, 43.0, 38.0, 31.0]), // D4 A3 F3 C3 G2 D2 G1
+            ("G standard", [60.0, 55.0, 51.0, 46.0, 41.0, 36.0, 31.0]), // C4 G3 Eb3 Bb2 F2 C2 G1
+            ("Half step down", [63.0, 58.0, 54.0, 49.0, 44.0, 39.0, 34.0]), // Eb4 Bb3 F#3 Db3 Ab2 Eb2 Bb1
+            ("Whole step down", [62.0, 57.0, 53.0, 48.0, 43.0, 38.0, 33.0]), // D4 A3 F3 C3 G2 D2 A1
+            ("DADGAD (low B kept)", [62.0, 57.0, 55.0, 50.0, 45.0, 38.0, 35.0]), // D4 A3 G3 D3 A2 D2 B1
+            ("Open D (low B kept)", [62.0, 57.0, 54.0, 50.0, 45.0, 38.0, 35.0]), // D4 A3 F#3 D3 A2 D2 B1
+            ("Open G (low B kept)", [62.0, 59.0, 55.0, 50.0, 43.0, 38.0, 35.0]), // D4 B3 G3 D3 G2 D2 B1
+            ("Open E (low B kept)", [64.0, 59.0, 56.0, 52.0, 47.0, 40.0, 35.0]), // E4 B3 G#3 E3 B2 E2 B1
+            ("Open A (low B kept)", [64.0, 61.0, 57.0, 52.0, 45.0, 40.0, 35.0]), // E4 C#4 A3 E3 A2 E2 B1
+        ] {
+            let got = notes(&retune(&kestrel, &preset(name, 7).unwrap().by_string()).unwrap());
+            assert_eq!(got, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn no_two_lowest_strings_of_any_preset_come_closer_than_a_minor_third() {
+        for (name, strings) in SHIPPED {
+            let def = loaded(name);
+            let Some(list) = presets(strings) else { continue };
+            for t in list {
+                let retuned = retune(&def, &t.by_string()).unwrap();
+                let gap =
+                    retuned.def.strings[strings - 2].note - retuned.def.strings[strings - 1].note;
+                assert!(
+                    gap >= 3.0,
+                    "{name} {}: {gap} semitones between the two lowest strings",
+                    t.name
+                );
+            }
+        }
     }
 
     #[test]
@@ -341,6 +414,20 @@ mod tests {
             Err(TuningError::TooLow { note: 22.0, .. })
         ));
         assert_eq!(vesper, loaded("vesper"));
+    }
+
+    #[test]
+    fn an_instrument_without_strings_is_refused_and_the_extrema_follow_validation() {
+        // Codex's two probes of 16:21Z.
+        let mut none = loaded("wren");
+        none.strings.clear();
+        assert_eq!(retune(&none, &[]).err(), Some(TuningError::NoStrings));
+        let mut long_neck = loaded("wren");
+        long_neck.fret_count = 50;
+        let retuned = retune(&long_neck, &[0; 6]).unwrap();
+        assert_eq!(retuned.def.fret_count, 36);
+        assert_eq!(retuned.highest_note, 64.0 + 36.0);
+        assert_eq!(retuned.lowest_note, 40.0);
     }
 
     #[test]

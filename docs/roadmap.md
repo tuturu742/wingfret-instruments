@@ -282,6 +282,17 @@ could report success while leaving the default instrument selected.
    fret counts showed a warning and loading a missing IR after a valid one showed an error.
    Check the audible switch to bypass with a running audio device.
 
+**Tuning presets and per-string semitones**, approved by the owner on 2026-12-22. The data
+layer is in `wingfret-instrument`: a preset table for six, seven, four-string and five-string
+instruments, and a transform that moves each string's open pitch by its semitones, its tension
+following the square of the ratio and its inharmonicity going against it, so the fingering, the
+strings' pitch and the display agree by construction. Through the real engine every open string
+of every preset is within 0.214 cents of its intended note. What falls outside an instrument's
+bounds is refused and named, never clamped. On a seven-string the rows that keep the low B say
+so in their names. Pending: the saved state, which gains the preset's name and one offset per
+string at version 2 with a migration from version 1, and the editor's selector and offsets.
+Nothing calls the transform from the plugin yet.
+
 ## 5. Demos and listening material
 
 1. **Re-render the eight genre demos** with the build after #55 and re-balance them; the delivered
