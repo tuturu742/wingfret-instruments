@@ -343,6 +343,10 @@ fn mismatch(fixture: &AcousticDef, real: &AcousticDef) -> Option<String> {
 /// its courses are not the model's, since its events were written for other strings. The
 /// model's own string data, velocity curve and body are used; of the header only the timing
 /// mode, the controls, the seed, the rate and the length apply.
+///
+/// The audio is one frame longer than the later of `duration_samples` and the last event's
+/// time, as the call log is, so that an event on the last sample is taken: 48 001 frames for
+/// a duration of 48 000. A measurement over `[0, duration_samples)` leaves that frame out.
 pub fn render(
     fixture: &Fixture,
     name: Option<&str>,

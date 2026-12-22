@@ -5,7 +5,7 @@ use wingfret_acoustic_cli::{MODELS, check_output, model, read_fixture, render, w
 use wingfret_measure::{Spectrum, cents, peak};
 
 const STEEL6: &str = r#"{"model": "steel6", "courses_open_midi": [[40], [45], [50], [55], [59], [64]], "primary_member": [0, 0, 0, 0, 0, 0], "duration_samples": 48000, "controls_initial": {"piezo_mix": 1.0}}"#;
-const STEEL12: &str = r#"{"model": "steel12", "courses_open_midi": [[52, 40], [57, 45], [62, 50], [67, 55], [59, 59], [64, 64]], "primary_member": [1, 1, 1, 1, 0, 0], "duration_samples": 24000}"#;
+const STEEL12: &str = r#"{"model": "steel12", "courses_open_midi": [[52, 40], [57, 45], [62, 50], [67, 55], [59, 59], [64, 64]], "primary_member": [1, 1, 1, 1, 0, 0], "duration_samples": 24000, "controls_initial": {"piezo_mix": 0.5}}"#;
 
 fn note_on(t: u64, key: u8) -> String {
     format!(
@@ -89,6 +89,8 @@ fn the_render_is_the_same_for_every_block_size() {
     }
     let fixture = read_fixture(&text).unwrap();
     let reference = render(&fixture, None, Some(128)).unwrap();
+    // Codex: audible, so that the comparison is of sound and not of silence.
+    assert!(peak(&reference.left) > 0.01 && peak(&reference.right) > 0.01);
     for block in [1, 31, 64, 512, 8192] {
         let other = render(&fixture, None, Some(block)).unwrap();
         assert!(other == reference, "block {block}");
@@ -194,5 +196,46 @@ fn an_output_that_is_the_input_is_refused_under_every_name() {
     std::fs::write(&other, b"old").unwrap();
     assert!(check_output(&input, &other).is_ok());
     assert_eq!(std::fs::read_to_string(&input).unwrap(), STEEL6, "the input is untouched");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Codex: through the tool itself. The render fails before the output is created, with the
+/// performance's bytes unchanged, when `--out` is the performance or a link to it.
+#[test]
+fn the_tool_leaves_the_performance_alone_when_out_points_at_it() {
+    let dir = std::env::temp_dir().join(format!("wingfret-acoustic-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("performance.jsonl");
+    let text = format!("{STEEL6}{}", note_on(0, 57));
+    std::fs::write(&input, &text).unwrap();
+    let tool = |out: &std::path::Path| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_wingfret-acoustic"))
+            .arg("--render")
+            .arg(&input)
+            .arg("--out")
+            .arg(out)
+            .output()
+            .unwrap()
+    };
+    let mut outs = vec![input.clone(), dir.join(".").join("performance.jsonl")];
+    #[cfg(unix)]
+    {
+        outs.push(dir.join("link.wav"));
+        std::os::unix::fs::symlink(&input, &outs[2]).unwrap();
+        outs.push(dir.join("hard.wav"));
+        std::fs::hard_link(&input, &outs[3]).unwrap();
+    }
+    for out in &outs {
+        let run = tool(out);
+        assert!(!run.status.success(), "{}", out.display());
+        assert!(String::from_utf8_lossy(&run.stderr).contains("is the performance itself"));
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), text, "{}", out.display());
+    }
+    // And a proper output is written.
+    let wav = dir.join("out.wav");
+    let run = tool(&wav);
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert_eq!(hound::WavReader::open(&wav).unwrap().duration(), 48_001);
+    assert_eq!(std::fs::read_to_string(&input).unwrap(), text);
     std::fs::remove_dir_all(&dir).unwrap();
 }

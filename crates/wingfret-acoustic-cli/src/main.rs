@@ -7,7 +7,8 @@
 //!
 //! Renders the performance with the real string bank and transducers on a launch model, the
 //! header's `model` unless one is named, and writes a stereo 32-bit float WAV file. Refuses a
-//! performance whose courses are not the model's.
+//! performance whose courses are not the model's, and an `--out` that is the performance
+//! itself. The file is one frame longer than the header's `duration_samples`.
 
 use std::path::Path;
 use std::process::ExitCode;
