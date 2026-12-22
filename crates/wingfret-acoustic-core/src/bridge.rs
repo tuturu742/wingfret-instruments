@@ -25,8 +25,14 @@ use wingfret_acoustic_def::{BodyKnock, BodyMode, BridgePortOutput, MAX_BODY_MODE
 /// Up to `MAX_MEMBERS` primary strings plus `MAX_MEMBERS` active coupled retake tails.
 pub const MAX_PORT_CHANNELS: usize = MAX_MEMBERS * 2;
 
-/// Maximum knock impulse delivered to the bridge (N·s) at `strength = 1.0`.
-const KNOCK_IMPULSE_NS: f64 = 0.04;
+/// Equivalent knock displacement impulse per unit total string wave impedance (m) at
+/// `strength = 1.0`: `J_knock = KNOCK_IMPULSE_SCALE_M * z_total * strength` (N·s). Scaling by
+/// total bridge string impedance keeps knock loudness matched across guitars and lighter ukuleles
+/// (whose modal radiation gains scale inversely with string impedance) without clipping.
+const KNOCK_IMPULSE_SCALE_M: f64 = 0.00035;
+/// Fallback total string impedance (kg/s) when `inject_knock` is called directly without string
+/// impedances (representative steel six-string total open impedance).
+const DEFAULT_KNOCK_Z_TOTAL_KG_PER_S: f64 = 3.74;
 /// Minimum spacing between successive `body_knock` impulses (ms) so a per-sample knock flood
 /// cannot act as a DC push on the strings.
 const KNOCK_COOLDOWN_MS: f64 = 2.0;
@@ -34,7 +40,7 @@ const KNOCK_COOLDOWN_MS: f64 = 2.0;
 /// Runaway modal velocity ceiling (m/s) for safety reset.
 const MODAL_VELOCITY_LIMIT_MPS: f64 = 100.0;
 /// Maximum modal velocity magnitude (m/s) reachable via repeated `body_knock` injections.
-const KNOCK_VELOCITY_CAP_MPS: f64 = 1.5;
+const KNOCK_VELOCITY_CAP_MPS: f64 = 0.20;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct ModeState {
@@ -163,8 +169,16 @@ impl PassiveBridge {
         self.last_dissipation_j
     }
 
-    /// Inject a bounded percussive impulse directly into the body modes (zero direct string drive).
+    /// Inject a bounded percussive impulse directly into the body modes (zero direct string drive),
+    /// using the default reference total string impedance.
     pub fn inject_knock(&mut self, knock: &BodyKnock) {
+        self.inject_knock_scaled(knock, DEFAULT_KNOCK_Z_TOTAL_KG_PER_S);
+    }
+
+    /// Inject a bounded percussive impulse directly into the body modes (zero direct string drive),
+    /// scaled by the bank's total open string wave impedance `z_total_kg_per_s` (kg/s) so knock
+    /// headroom matches plucked levels across guitars and ukuleles.
+    pub fn inject_knock_scaled(&mut self, knock: &BodyKnock, z_total_kg_per_s: f64) {
         if self.mode_count == 0 || self.knock_cooldown_left > 0 {
             return;
         }
@@ -172,16 +186,22 @@ impl PassiveBridge {
         if strength <= 0.0 {
             return;
         }
+        let z_ref = if z_total_kg_per_s.is_finite() && z_total_kg_per_s > 0.0 {
+            z_total_kg_per_s.clamp(0.1, 20.0)
+        } else {
+            DEFAULT_KNOCK_Z_TOTAL_KG_PER_S
+        };
         self.knock_cooldown_left = self.knock_cooldown_samples;
         let brightness = knock.brightness.clamp(0.0, 1.0) as f64;
-        let base_j = KNOCK_IMPULSE_NS * strength;
+        let max_j = KNOCK_IMPULSE_SCALE_M * z_ref;
+        let base_j = max_j * strength;
         for k in 0..self.mode_count {
             let m = &mut self.modes[k];
             // Shape higher modes smoothly by brightness without exceeding base impulse.
             let rank =
                 if self.mode_count > 1 { k as f64 / (self.mode_count - 1) as f64 } else { 0.0 };
             let weight = (1.0 - rank) + brightness * rank;
-            let single_v = (KNOCK_IMPULSE_NS * weight / m.mass_kg).min(KNOCK_VELOCITY_CAP_MPS);
+            let single_v = (max_j * weight / m.mass_kg).min(KNOCK_VELOCITY_CAP_MPS);
             let max_e = 4.0 * 0.5 * m.mass_kg * single_v * single_v;
             let cur_e = m.energy_j();
             let headroom = (1.0 - (cur_e / max_e.max(1e-18)).sqrt()).clamp(0.0, 1.0);

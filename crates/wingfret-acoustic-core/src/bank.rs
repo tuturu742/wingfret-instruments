@@ -911,7 +911,8 @@ impl AcousticVoiceBank for AcousticBank {
         if !knock.strength.is_finite() || knock.strength <= 0.0 {
             return;
         }
-        self.bridge.inject_knock(knock);
+        let z_total: f64 = self.voices.iter().map(|v| v.z_open_kg_per_s).sum();
+        self.bridge.inject_knock_scaled(knock, z_total);
         self.silent = false;
         self.pending = true;
     }
