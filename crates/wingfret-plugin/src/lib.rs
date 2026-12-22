@@ -289,10 +289,10 @@ fn resolve_instrument<E: Entry>(params: &WingfretParams, index: usize) -> Instru
         E::DEFAULTS.instruments[index],
         E::INSTRUMENTS[0],
     );
-    if state != loaded
-        && let Ok(mut s) = params.state.write()
-    {
-        *s = state;
+    // Written back only when nothing was written since it was read: the host may have loaded
+    // another project in between, or the editor may have changed the tuning.
+    if state != loaded {
+        params.state.set_if_unchanged(&loaded, state);
     }
     def
 }

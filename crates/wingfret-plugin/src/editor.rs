@@ -7,17 +7,20 @@
 //! and the nut. The left-handed view mirrors the whole drawing.
 
 use crate::art::{self, Outline};
-use crate::params::{CabParam, WingfretParams};
+use crate::params::{CabParam, InputModeParam, WingfretParams};
 use crate::presets::Preset;
 use crate::shared::{Shared, Snapshot};
+use crate::state::{STANDARD, SavedState};
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 use nice_plug::context::gui::{GuiContext, ParamSetter};
 use nice_plug::prelude::Param;
 use nice_plug_egui::{NiceEguiApp, widgets};
 use std::sync::Arc;
+use wingfret_instrument::tuning;
 use wingfret_instrument::{InstrumentDef, MAX_STRINGS, PickupKind};
 use wingfret_perform::Articulation;
+use wingfret_perform::performer::MAX_KEYSWITCH_BASE;
 
 /// Window sizes: the bass entry is wider for the longer neck.
 pub const WINDOW_W: f32 = 1100.0;
@@ -50,6 +53,12 @@ pub struct Editor {
     // The selector and host state can change while audio processing is suspended.
     selection: (usize, u32),
     warnings: Vec<String>,
+    /// What the tuning controls show, read again with `inst` whenever the selection does.
+    tuning: TuningView,
+    /// Why the last change of tuning was refused, shown until the next change is made.
+    refusal: Option<String>,
+    /// The semitone control being dragged and the value it last showed, while the drag lasts.
+    drag: Option<(usize, i8)>,
     gui: Option<GuiContext>,
     /// User IR path being typed, and the watched-state counter when it was last synced.
     ir_text: String,
@@ -193,6 +202,159 @@ fn selected_instrument(
     wingfret_instrument::parse(file).expect("built-in instrument is valid")
 }
 
+/// What the tuning controls show for the instrument in the selector.
+struct TuningView {
+    /// The preset's name as the project saves it.
+    preset: String,
+    /// What the selector shows: the preset's name, with "+ per string" after it once a per-string
+    /// semitone differs from zero.
+    shown: String,
+    /// Whether a per-string semitone differs from zero, so there is something to return from.
+    per_string: bool,
+    /// The presets the selector lists: those for the instrument's string count, Standard alone
+    /// when it has none.
+    presets: Vec<&'static str>,
+    /// The per-string semitones, one a string, in the file's string order.
+    offsets: Vec<i8>,
+}
+
+/// The only row a selector has for a string count without presets.
+const STANDARD_ALONE: &[tuning::Tuning] = &[tuning::Tuning { name: STANDARD, offsets: &[] }];
+
+/// The tuning controls' view of the project's state for instrument `name` (`file` is its
+/// built-in file): the project's copy, brought up to date; a new state when the selector has
+/// just left another instrument. Read-only.
+fn tuning_view(params: &WingfretParams, name: &str, file: &str) -> TuningView {
+    let saved = params.state.read().map(|s| s.clone()).unwrap_or_default();
+    let state = crate::state::resolve(saved, file, name, file).0;
+    let offsets = state.offsets_shown(file);
+    let presets: Vec<&'static str> =
+        tuning::presets(offsets.len()).unwrap_or(STANDARD_ALONE).iter().map(|t| t.name).collect();
+    TuningView {
+        preset: state.tuning.clone(),
+        shown: state.tuning_shown(),
+        per_string: offsets.iter().any(|&semitone| semitone != 0),
+        presets,
+        offsets,
+    }
+}
+
+/// Change the tuning of instrument `name` (`file` is its built-in file). `edit` gives the state
+/// wanted, from the project's state for that instrument, or the reason there is none. A wanted
+/// state is written as a host writes a loaded project, counted: the builder thread builds the
+/// engine again from it, and the fretboard is read again from it. A refused one changes nothing,
+/// the counter included; one equal to the present state is not written. For the editor's thread,
+/// never the audio thread's.
+fn tuning_edit(
+    params: &WingfretParams,
+    name: &str,
+    file: &str,
+    edit: impl FnOnce(&SavedState) -> Result<SavedState, String>,
+) -> Result<(), String> {
+    let saved = params.state.read().map(|s| s.clone()).unwrap_or_default();
+    let current = crate::state::resolve(saved, file, name, file).0;
+    let next = edit(&current)?;
+    if next != current {
+        params.state.set_counted(next);
+    }
+    Ok(())
+}
+
+/// Keys the keyswitches take above their base: the articulations, then the four stroke keys.
+const KEYS_ABOVE_BASE: i32 = Articulation::KEYSWITCHES.len() as i32 + 4;
+
+/// A line for the window when the keyswitches would take notes this instrument sounds, as when
+/// a tuning drops the low string down among them. Nothing is moved: the player is told, and
+/// where the base is set. None when the keyswitches are off, do not apply to the input mode, or
+/// sit clear of the instrument's notes from its lowest open string to its highest fret.
+fn keyswitch_overlap(p: &WingfretParams, inst: &InstrumentDef) -> Option<String> {
+    keyswitch_line(
+        p.keyswitches.value(),
+        p.input_mode.value() == InputModeParam::Guitar,
+        p.keyswitch_base.value(),
+        p.capo.value(),
+        inst,
+    )
+}
+
+/// [`keyswitch_overlap`] in the values it reads, for a test to give them directly.
+fn keyswitch_line(
+    switches_on: bool,
+    guitar_input: bool,
+    base: i32,
+    capo: i32,
+    inst: &InstrumentDef,
+) -> Option<String> {
+    if !switches_on || guitar_input {
+        return None;
+    }
+    let base = base.clamp(0, MAX_KEYSWITCH_BASE as i32);
+    let top = base + KEYS_ABOVE_BASE - 1;
+    let capo = capo as f32;
+    let frets = if inst.fret_count == 0 { 24.0 } else { inst.fret_count as f32 };
+    let lowest = inst.strings.iter().map(|s| s.note + capo).fold(f32::MAX, f32::min).round() as i32;
+    let highest = inst.strings.iter().map(|s| s.note + capo).fold(f32::MIN, f32::max).round()
+        as i32
+        + frets as i32;
+    if lowest > top || highest < base {
+        return None;
+    }
+    Some(format!(
+        "Keyswitches and stroke keys take MIDI {base} to {top}, and this instrument sounds from \
+         {lowest} to {highest}. The notes in between switch instead of sounding. Set Keyswitch \
+         Base Key to 0, or switch Keyswitches off, on the MIDI & tuning tab."
+    ))
+}
+
+/// A note as the tuning controls name a string by it, with its octave: E2.
+fn note_label(note: f32) -> String {
+    format!("{}{}", note_name(note), note.div_euclid(12.0) as i32 - 1)
+}
+
+/// What one semitone control asks of the project's state in a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SemitoneChange {
+    /// Nothing: the control was left alone, or its drag is still going.
+    Nothing,
+    /// A drag is going on this control, and this is the value it shows.
+    Dragging(usize, i8),
+    /// Write this many semitones for this string.
+    Write(usize, i8),
+}
+
+/// The rule of the semitone controls, for the frame of one of them. A drag is one change,
+/// written when it ends: every write builds the engine again, and a drag would do that at each
+/// step it passed through. A value typed, or stepped with the arrow keys, is written at once.
+/// `remembered` is the control being dragged and the value it last showed. On the frame a drag
+/// ends the control reports neither a start nor a drag and shows the value it began from, so
+/// what is written is the last value it showed.
+fn semitone_change(
+    remembered: Option<(usize, i8)>,
+    string: usize,
+    stored: Option<i8>,
+    shown: i8,
+    started: bool,
+    dragged: bool,
+    changed: bool,
+) -> SemitoneChange {
+    if started || dragged {
+        SemitoneChange::Dragging(string, shown)
+    } else if let Some((dragged_string, last)) = remembered
+        && dragged_string == string
+    {
+        // The drag has ended, here or wherever the pointer was let go.
+        if Some(last) == stored {
+            SemitoneChange::Nothing
+        } else {
+            SemitoneChange::Write(string, last)
+        }
+    } else if changed && Some(shown) != stored {
+        SemitoneChange::Write(string, shown)
+    } else {
+        SemitoneChange::Nothing
+    }
+}
+
 impl Editor {
     pub fn new(
         params: Arc<WingfretParams>,
@@ -206,6 +368,7 @@ impl Editor {
         let index = params.instrument.value().clamp(0, instruments.len() as i32 - 1) as usize;
         let selection = (index, params.state.sets());
         let loaded = selected_instrument(&params, instruments[index], instrument_files[index]);
+        let tuning = tuning_view(&params, instruments[index], instrument_files[index]);
         Self {
             params,
             shared,
@@ -213,6 +376,9 @@ impl Editor {
             instrument_files,
             selection,
             warnings: loaded.warnings,
+            tuning,
+            refusal: None,
+            drag: None,
             gui: None,
             ir_text,
             ir_sets,
@@ -245,6 +411,7 @@ impl NiceEguiApp for Editor {
     fn editor_closed(&mut self) {
         self.gui = None;
         self.logo = None;
+        self.drag = None;
         if let Some(seq) = self.audition_down.take() {
             self.shared.audition_release(seq);
         }
@@ -262,7 +429,9 @@ impl NiceEguiApp for Editor {
                 selected_instrument(p, self.instruments[index], self.instrument_files[index]);
             self.inst = loaded.def;
             self.warnings = loaded.warnings;
+            self.tuning = tuning_view(p, self.instruments[index], self.instrument_files[index]);
             self.selection = selection;
+            self.drag = None;
         }
         let ir_sets = p.user_ir.sets();
         if ir_sets != self.ir_sets {
@@ -280,6 +449,27 @@ impl NiceEguiApp for Editor {
                 }
                 ui.label(egui::RichText::new("WINGFRET").color(col::ACCENT).strong().size(16.0));
                 choice_box(ui, &setter, "Instrument", &p.instrument, 110.0);
+                // The tuning: kept in the project's state, not a parameter, so no preset carries
+                // it. A change is a counted write of the state, as a loaded project is.
+                ui.label("Tuning");
+                let mut chosen_tuning: Option<&'static str> = None;
+                egui::ComboBox::from_id_salt("tuning")
+                    .selected_text(&self.tuning.shown)
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        for name in &self.tuning.presets {
+                            if ui.selectable_label(self.tuning.preset == *name, *name).clicked() {
+                                chosen_tuning = Some(*name);
+                            }
+                        }
+                    });
+                if let Some(name) = chosen_tuning {
+                    let file = self.instrument_files[index];
+                    self.refusal = tuning_edit(p, self.instruments[index], file, move |state| {
+                        state.with_preset(file, name)
+                    })
+                    .err();
+                }
                 let shown = self
                     .preset
                     .and_then(|i| self.presets.get(i))
@@ -317,6 +507,75 @@ impl NiceEguiApp for Editor {
                     );
                 }
             });
+            // Whole semitones on top of the preset, one control a string, in the order the
+            // fretboard draws the strings, the first of the file highest.
+            ui.add_space(6.0);
+            let n = self.inst.strings.len().min(MAX_STRINGS);
+            let notes: Vec<f32> = self.inst.strings.iter().take(n).map(|d| d.note).collect();
+            let offsets = self.tuning.offsets.clone();
+            let mut edits: Vec<(usize, i8)> = Vec::new();
+            let mut back_to_preset = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Semitones per string");
+                for (string, &note) in notes.iter().enumerate() {
+                    let mut semitones = offsets.get(string).copied().unwrap_or(0);
+                    let control = egui::DragValue::new(&mut semitones)
+                        .range(-24..=24)
+                        .speed(0.25)
+                        .prefix(format!("{} ", note_label(note)));
+                    let response = ui.add_sized([60.0, 20.0], control).on_hover_text(format!(
+                        "Open at {}. Whole semitones on top of the tuning preset: drag, or click \
+                         to type.",
+                        note_label(note)
+                    ));
+                    // The rule is `semitone_change`: a drag is one change, written when it ends.
+                    match semitone_change(
+                        self.drag,
+                        string,
+                        offsets.get(string).copied(),
+                        semitones,
+                        response.drag_started(),
+                        response.dragged(),
+                        response.changed(),
+                    ) {
+                        SemitoneChange::Nothing => {}
+                        SemitoneChange::Dragging(at, shown) => self.drag = Some((at, shown)),
+                        SemitoneChange::Write(at, semitones) => {
+                            self.drag = None;
+                            edits.push((at, semitones));
+                        }
+                    }
+                }
+                if ui
+                    .add_enabled(self.tuning.per_string, egui::Button::new("Return to preset"))
+                    .on_hover_text(format!(
+                        "Clear the per-string semitones and keep the {} preset.",
+                        self.tuning.preset
+                    ))
+                    .clicked()
+                {
+                    back_to_preset = true;
+                }
+                if let Some(why) = &self.refusal {
+                    ui.label(egui::RichText::new(format!("Not changed: {why}")).color(col::ACCENT));
+                }
+            });
+            let file = self.instrument_files[index];
+            for (string, semitones) in edits {
+                self.refusal = tuning_edit(p, self.instruments[index], file, move |state| {
+                    state.with_string_offset(file, string, semitones)
+                })
+                .err();
+            }
+            if back_to_preset {
+                self.refusal = tuning_edit(p, self.instruments[index], file, |state| {
+                    state.with_preset_alone(file)
+                })
+                .err();
+            }
+            if let Some(line) = keyswitch_overlap(p, &self.inst) {
+                ui.label(egui::RichText::new(line).color(col::ACCENT));
+            }
             ui.add_space(8.0);
 
             match draw_fretboard(ui, &self.inst, p, &snap, p.left_handed.value()) {
@@ -1000,5 +1259,302 @@ mod instrument_tests {
         // Another instrument in the selector is the built-in one, whatever the project saved.
         let shown = selected_instrument(&params, "Noctule", NOCTULE_TOML);
         assert_eq!(shown.def.strings.len(), 9);
+    }
+}
+
+#[cfg(test)]
+mod tuning_tests {
+    use super::*;
+    use crate::{Entry, Guitars, NOCTULE_TOML, WREN_TOML, state::SavedState};
+
+    fn index_of(name: &str) -> usize {
+        <Guitars as Entry>::DEFAULTS
+            .instruments
+            .iter()
+            .position(|n| *n == name)
+            .expect("a built-in instrument")
+    }
+
+    #[test]
+    fn a_tuning_edit_on_the_same_instrument_is_counted_and_the_engine_and_fretboard_follow() {
+        let params = WingfretParams::default();
+        let played = crate::resolve_instrument::<Guitars>(&params, 0);
+        assert_eq!(played.strings[5].note, 40.0);
+        let sets = params.state.sets();
+        tuning_edit(&params, "Wren", WREN_TOML, |s| s.with_preset(WREN_TOML, "Drop D")).unwrap();
+        // The counter the audio thread compares has moved by one, so the builder thread is
+        // asked for the instrument again.
+        assert_eq!(params.state.sets(), sets + 1);
+        // What the builder thread reads when it builds, and what the fretboard shows: one
+        // instrument, and not the one before.
+        let rebuilt = crate::resolve_instrument::<Guitars>(&params, 0);
+        assert_eq!(rebuilt, selected_instrument(&params, "Wren", WREN_TOML).def);
+        assert_eq!(rebuilt.strings[5].note, 38.0);
+        assert_ne!(rebuilt, played);
+        // A semitone on the high E, then another preset under it: each counted once, the
+        // semitone kept, and the selector saying so.
+        tuning_edit(&params, "Wren", WREN_TOML, |s| s.with_string_offset(WREN_TOML, 0, -1))
+            .unwrap();
+        tuning_edit(&params, "Wren", WREN_TOML, |s| s.with_preset(WREN_TOML, "Double drop D"))
+            .unwrap();
+        assert_eq!(params.state.sets(), sets + 3);
+        let view = tuning_view(&params, "Wren", WREN_TOML);
+        assert_eq!(view.shown, "Double drop D + per string");
+        assert_eq!(view.preset, "Double drop D");
+        assert!(view.per_string);
+        assert_eq!(view.offsets, vec![-1, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            view.presets,
+            tuning::presets(6).unwrap().iter().map(|t| t.name).collect::<Vec<_>>()
+        );
+        let def = crate::resolve_instrument::<Guitars>(&params, 0);
+        assert_eq!((def.strings[0].note, def.strings[5].note), (61.0, 38.0));
+        assert_eq!(selected_instrument(&params, "Wren", WREN_TOML).def, def);
+    }
+
+    #[test]
+    fn a_refused_tuning_edit_changes_nothing_not_even_the_counter() {
+        let params = WingfretParams::default();
+        let saved =
+            SavedState { string_offsets: vec![0, 0, 0, 0, 0, -14], ..SavedState::new(WREN_TOML) };
+        *params.state.write().unwrap() = saved.clone();
+        let sets = params.state.sets();
+        // C standard under the kept semitone would take the low string to MIDI 22; and the
+        // semitone alone could not go that far in Standard either.
+        let why =
+            tuning_edit(&params, "Wren", WREN_TOML, |s| s.with_preset(WREN_TOML, "C standard"))
+                .unwrap_err();
+        assert!(why.contains("string 5, the 1 from the bass"), "{why}");
+        let why =
+            tuning_edit(&params, "Wren", WREN_TOML, |s| s.with_string_offset(WREN_TOML, 5, -18))
+                .unwrap_err();
+        assert!(why.contains("below the lowest an instrument may be tuned"), "{why}");
+        assert_eq!(*params.state.read().unwrap(), saved, "neither field changes");
+        assert_eq!(params.state.sets(), sets, "and the engine is not asked for anything");
+        // The preset already chosen is no change, and is not counted.
+        tuning_edit(&params, "Wren", WREN_TOML, |s| s.with_preset(WREN_TOML, "Standard")).unwrap();
+        assert_eq!(params.state.sets(), sets);
+    }
+
+    #[test]
+    fn a_chain_of_selector_changes_ends_in_standard_and_a_reloaded_project_in_its_tuning() {
+        // Through the plugin's own path, the one the builder thread and activation take.
+        let params = WingfretParams::default();
+        let project = SavedState { tuning: "Drop D".into(), ..SavedState::new(WREN_TOML) };
+        params.state.set_counted(project.clone());
+        let wren = index_of("Wren");
+        let noctule = index_of("Noctule");
+        assert_eq!(crate::resolve_instrument::<Guitars>(&params, noctule).strings.len(), 9);
+        // Back to the Wren: the built-in one in Standard, as a player finds who walks the
+        // selector and comes back.
+        assert_eq!(crate::resolve_instrument::<Guitars>(&params, wren).strings[5].note, 40.0);
+        assert_eq!(*params.state.read().unwrap(), SavedState::new(WREN_TOML));
+        // The project loaded again: the host sets what it saved, and Drop D is back.
+        params.state.set_counted(project);
+        assert_eq!(crate::resolve_instrument::<Guitars>(&params, wren).strings[5].note, 38.0);
+    }
+
+    #[test]
+    fn a_tuning_edit_right_after_the_selector_moves_is_for_the_new_instrument() {
+        // The selector is on the Noctule and the state still holds the Wren: the edit is made
+        // to the Noctule's own state, which the builder thread then finds ready for it.
+        let params = WingfretParams::default();
+        *params.state.write().unwrap() = SavedState::new(WREN_TOML);
+        let sets = params.state.sets();
+        let noctule = index_of("Noctule");
+        // Nine strings have no presets: the selector lists Standard alone, a preset of another
+        // string count is refused, and the semitones work. The Noctule runs from E4 down to
+        // C#1: its lowest string is moved, and the others stay where the file has them.
+        assert_eq!(tuning_view(&params, "Noctule", NOCTULE_TOML).presets, vec!["Standard"]);
+        assert!(
+            tuning_edit(&params, "Noctule", NOCTULE_TOML, |s| {
+                s.with_preset(NOCTULE_TOML, "Drop A")
+            })
+            .is_err()
+        );
+        assert_eq!(params.state.sets(), sets);
+        let stored = wingfret_instrument::parse(NOCTULE_TOML).unwrap().def;
+        let last = stored.strings.len() - 1;
+        tuning_edit(&params, "Noctule", NOCTULE_TOML, |s| {
+            s.with_string_offset(NOCTULE_TOML, last, -2)
+        })
+        .unwrap();
+        assert_eq!(params.state.sets(), sets + 1);
+        let def = crate::resolve_instrument::<Guitars>(&params, noctule);
+        assert_eq!(def.strings[last].note, stored.strings[last].note - 2.0);
+        assert_eq!(def.strings[0], stored.strings[0]);
+        assert_eq!(def.strings[1..last], stored.strings[1..last]);
+    }
+
+    #[test]
+    fn the_rule_makes_a_drag_one_change_and_a_typed_value_another() {
+        // Five frames of a drag on the sixth string from 0 down to -3, then the release: the
+        // control shows the value it began from again, and the drag's last value is written once.
+        let frames = [
+            (true, true, false, -1),
+            (false, true, false, -2),
+            (false, true, false, -3),
+            (false, false, true, 0),
+            (false, false, false, 0),
+        ];
+        let mut remembered = None;
+        let mut writes = Vec::new();
+        for &(started, dragged, _stopped, shown) in &frames {
+            match semitone_change(remembered, 5, Some(0), shown, started, dragged, dragged) {
+                SemitoneChange::Nothing => {}
+                SemitoneChange::Dragging(at, value) => remembered = Some((at, value)),
+                SemitoneChange::Write(at, value) => {
+                    remembered = None;
+                    writes.push((at, value));
+                }
+            }
+        }
+        assert_eq!(writes, vec![(5, -3)]);
+        // A drag that ends where it began writes nothing.
+        assert_eq!(
+            semitone_change(Some((5, 0)), 5, Some(0), 0, false, false, false),
+            SemitoneChange::Nothing
+        );
+        // A value typed or stepped is written at once, when it differs from what is stored.
+        assert_eq!(
+            semitone_change(None, 2, Some(0), 2, false, false, true),
+            SemitoneChange::Write(2, 2)
+        );
+        assert_eq!(
+            semitone_change(None, 2, Some(2), 2, false, false, true),
+            SemitoneChange::Nothing
+        );
+        assert_eq!(
+            semitone_change(None, 2, Some(0), 0, false, false, false),
+            SemitoneChange::Nothing
+        );
+    }
+
+    #[test]
+    fn the_toolkit_reports_a_drag_as_the_rule_expects() {
+        // The drag widget itself, in a headless window, driven by pointer events: pressed,
+        // moved three times, released. Each frame records what it reports and what it wrote
+        // into the value it was given, which starts each frame from what is stored, as in the
+        // window.
+        use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+        fn control(value: &mut i8) -> egui::DragValue<'_> {
+            egui::DragValue::new(value).range(-24..=24).speed(0.25)
+        }
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts());
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 200.0));
+        let input = |events: Vec<Event>| RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        // Where the control lies, from a first frame without input: the pointer is led to it,
+        // not to a place guessed for it.
+        let mut at = Pos2::ZERO;
+        ctx.run_ui(input(vec![]), |ui| {
+            at = ui.add(control(&mut 0)).rect.center();
+        })
+        .drop_without_applying_deltas();
+        assert!(screen.contains(at), "the control is at {at:?}");
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let steps: Vec<Vec<Event>> = vec![
+            vec![Event::PointerMoved(at)],
+            vec![press(at, true)],
+            vec![Event::PointerMoved(pos2(at.x + 40.0, at.y))],
+            vec![Event::PointerMoved(pos2(at.x + 80.0, at.y))],
+            vec![Event::PointerMoved(pos2(at.x + 120.0, at.y))],
+            vec![press(pos2(at.x + 160.0, at.y), false)],
+            vec![Event::PointerMoved(pos2(at.x + 200.0, at.y))],
+        ];
+        let mut frames: Vec<(bool, bool, bool, bool, i8)> = Vec::new();
+        for events in &steps {
+            let mut value: i8 = 0;
+            ctx.run_ui(input(events.clone()), |ui| {
+                let response = ui.add(control(&mut value));
+                frames.push((
+                    response.drag_started(),
+                    response.dragged(),
+                    response.drag_stopped(),
+                    response.changed(),
+                    value,
+                ));
+            })
+            .drop_without_applying_deltas();
+        }
+        let report: Vec<(bool, bool, bool, i8)> =
+            frames.iter().map(|f| (f.0, f.1, f.2, f.4)).collect();
+        assert_eq!(
+            report,
+            vec![
+                (false, false, false, 0),
+                (false, false, false, 0),
+                (true, true, false, 10),
+                (false, true, false, 20),
+                (false, true, false, 24),
+                (false, false, true, 0),
+                (false, false, false, 0),
+            ],
+            "started and dragged together on the first move; on the release neither, and the \
+             value the drag began from",
+        );
+        // Changed is reported only while the value moves, not on the release.
+        let changed: Vec<bool> = frames.iter().map(|f| f.3).collect();
+        assert_eq!(changed, vec![false, false, true, true, true, false, false]);
+        // The rule over those frames: one write, the last value the drag showed.
+        let mut remembered = None;
+        let mut writes = Vec::new();
+        for &(started, dragged, _stopped, _changed, shown) in &frames {
+            match semitone_change(remembered, 5, Some(0), shown, started, dragged, false) {
+                SemitoneChange::Nothing => {}
+                SemitoneChange::Dragging(at, value) => remembered = Some((at, value)),
+                SemitoneChange::Write(at, value) => {
+                    remembered = None;
+                    writes.push((at, value));
+                }
+            }
+        }
+        assert_eq!(writes, vec![(5, 24)]);
+    }
+
+    #[test]
+    fn the_keyswitch_line_comes_when_the_switches_take_notes_the_instrument_sounds() {
+        let under = |preset: &str| {
+            SavedState::new(WREN_TOML)
+                .with_preset(WREN_TOML, preset)
+                .unwrap()
+                .resolved(WREN_TOML)
+                .def
+        };
+        let drop_d = under("Drop D");
+        let c_standard = under("C standard");
+        // Base 0, the default: the keys run to 13, under anything an instrument may be tuned to.
+        assert_eq!(keyswitch_line(true, false, 0, 0, &c_standard), None);
+        // An older project keeps base 24. Its keys run to 37: clear of a Wren in Standard, and
+        // of the Drop D low string, which opens at 38.
+        assert_eq!(keyswitch_line(true, false, 24, 0, &under("Standard")), None);
+        assert_eq!(keyswitch_line(true, false, 24, 0, &drop_d), None);
+        // C standard takes that string to 36: its open note is among the keys.
+        let line = keyswitch_line(true, false, 24, 0, &c_standard).unwrap();
+        assert!(
+            line.starts_with(
+                "Keyswitches and stroke keys take MIDI 24 to 37, and this instrument sounds from \
+                 36 to "
+            ),
+            "{line}"
+        );
+        assert!(line.ends_with("on the MIDI & tuning tab."), "{line}");
+        // The instrument's own notes decide, both ends: a capo that lifts the low string clear,
+        // a base above the last fret, the switch off, or MIDI guitar input, where the
+        // keyswitches do not apply.
+        assert_eq!(keyswitch_line(true, false, 24, 2, &c_standard), None);
+        assert!(keyswitch_line(true, false, 24, 1, &c_standard).is_some());
+        assert_eq!(keyswitch_line(true, false, 100, 0, &c_standard), None);
+        assert_eq!(keyswitch_line(false, false, 24, 0, &c_standard), None);
+        assert_eq!(keyswitch_line(true, true, 24, 0, &c_standard), None);
     }
 }

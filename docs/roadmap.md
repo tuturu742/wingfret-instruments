@@ -262,8 +262,7 @@ CPU at 48 kHz for a six-string strum on the Wren: Waveguide about 3 % of one cor
 7. **Remaining `architecture.md` playing features:** Whammy control, tremolo picking, MIDI learn,
    MPE/CLAP per-note pressure & CC74/brightness, oldest-ringing string stealing (`StringState.age`
    is tracked but unused), and keyboard pre-bends / `WheelMode::LastNote` bend cleanup.
-   The plugin also lacks tuning presets (§9.3), editable patterns (§9.6) and a distinct tapped
-   harmonic (§6).
+   The plugin also lacks editable patterns (§9.6) and a distinct tapped harmonic (§6).
 
 ## 4. Plugin and presets
 
@@ -295,9 +294,14 @@ string beside it, the instrument is stored as loaded, and the one played is buil
 the tuning. A version-1 session recalls as Standard with no offsets; the registry's state version
 for the guitars and the bass is 2. The engine and the editor take the instrument to play from
 one read-only resolution of the saved state, so under a recalled tuning the fretboard shown is
-the one played, with the file's and the tuning's warnings beside it. Pending: the editor's
-selector and per-string offsets, which will apply a tuning as an instrument load off the audio
-thread. No control sets a tuning yet.
+the one played, with the file's and the tuning's warnings beside it.
+The editor has a Tuning menu beside Instrument and a semitone control for each string. A change
+is a counted write of the saved state, the write a host makes on a project load, so the builder
+thread builds the engine again and the fretboard follows; nothing new runs on the audio thread.
+A preset that the kept per-string semitones would make unplayable is refused whole, the counter
+unmoved. Walking the selector away and back ends in Standard; loading the project again restores
+its tuning. A line under the controls names a tuning that drops a string among the keyswitches,
+when the base is above 0; nothing is remapped.
 
 ## 5. Demos and listening material
 

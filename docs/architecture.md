@@ -351,6 +351,7 @@ Open source under GPLv3. CLAP and VST3 both ship from M1. Keep dependencies GPLv
 ### 9.3 Parameters (fixed layout)
 Plugin parameters cannot change with string count, so the layout is fixed:
 - Global: instrument preset (not automatable, since swapping instruments takes time; the list depends on the plugin entry: Wingfret Guitars or Wingfret Bass, two entries from one library), tuning preset, reference pitch, capo, pickup selector and levels, pick position, pickup positions, damping, strummer, humaniser, noise levels, output trim, DI shaping, built-in amp (bypass, voicing, gain, tone, level) and cabinet (bypass, IR choice, mix).
+  The tuning preset is not a parameter: like the instrument, it lives in the saved state (see 9.5), so no factory preset carries it and changing it is a change of instrument, made off the audio thread. The per-string semitones beside it live there too; the per-string detune below is the fine tuning in cents.
 - **Per-string: 12 fixed slots** (unused slots hidden in the GUI, ignored by the engine). Only musically useful per-string parameters are automatable (level, damping, detune); physical string data (gauge, material) comes from the instrument file and is not automatable.
 - Changing instrument or string count is never done on the audio thread (see 9.5).
 
@@ -360,6 +361,7 @@ Plugin parameters cannot change with string count, so the layout is fixed:
 
 ### 9.5 State and presets
 - State = `state_version` + instrument file reference (and an embedded copy, so projects survive missing files) + parameter state. Since version 2 it also names a tuning preset and carries whole semitones per string beside it; the instrument is stored as loaded and the one played is built from it under the tuning, never stored in its place. A version-1 session loads as Standard with no offsets.
+- The editor's tuning controls change the state by a counted write, the write a host makes when it loads a project. The audio thread compares that counter with one atomic load per block and asks the builder thread for the instrument again; the engine is built from the saved state off the audio thread and swapped in by the handover, and the fretboard is read again from the same counter. A change the instrument cannot take is refused as a whole, with the reason, and neither the state nor the counter moves. Moving the instrument selector to another instrument and back starts from the built-in file in Standard; a project loaded again brings back the tuning it saved.
 - Versioned state and instrument schema with migration, so old projects keep loading.
 - Instrument files load off the audio thread into preallocated capacity and are swapped via lock-free handoff; old data is dropped off-thread.
 

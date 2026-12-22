@@ -106,48 +106,136 @@ impl SavedState {
     /// changes the state. The engine and the editor both take the instrument from here, so
     /// the fretboard shown is the one played.
     pub fn resolved(&self, default_toml: &str) -> Resolved {
-        let stored = self.load_instrument(default_toml);
+        let (def, warnings, _) = Self::under_tuning(
+            self.load_instrument(default_toml),
+            &self.tuning,
+            &self.string_offsets,
+        );
+        Resolved { def, warnings }
+    }
+
+    /// What the tuning selector shows: the preset's name, or that name with "+ per string" after
+    /// it once a per-string semitone differs from zero, so the preset "Return to preset" goes
+    /// back to stays in view.
+    pub fn tuning_shown(&self) -> String {
+        if self.string_offsets.iter().any(|&semitone| semitone != 0) {
+            format!("{} + per string", self.tuning)
+        } else {
+            self.tuning.clone()
+        }
+    }
+
+    /// The per-string semitones as the controls show them: one for each of the instrument's
+    /// strings, zero where none is stored or where the stored ones do not number the strings,
+    /// in which case they are not applied.
+    pub fn offsets_shown(&self, default_toml: &str) -> Vec<i8> {
+        let strings = self.load_instrument(default_toml).def.strings.len();
+        if self.string_offsets.len() == strings {
+            self.string_offsets.clone()
+        } else {
+            vec![0; strings]
+        }
+    }
+
+    /// This state under preset `name`, the per-string semitones kept as they are: the two
+    /// together must be playable, or the reason they are not, and then neither is changed.
+    pub fn with_preset(&self, default_toml: &str, name: &str) -> Result<SavedState, String> {
+        let next = SavedState { tuning: name.to_string(), ..self.clone() };
+        next.tuned_or_refused(default_toml)
+    }
+
+    /// This state with string `string` (in the file's order) moved `semitones` on top of the
+    /// preset, the other strings as they are. The semitones are stored for every string or for
+    /// none: all zero, they are not stored.
+    pub fn with_string_offset(
+        &self,
+        default_toml: &str,
+        string: usize,
+        semitones: i8,
+    ) -> Result<SavedState, String> {
+        let mut offsets = self.offsets_shown(default_toml);
+        if string >= offsets.len() {
+            return Err(format!("The instrument has no string {}.", string + 1));
+        }
+        offsets[string] = semitones;
+        if offsets.iter().all(|&semitone| semitone == 0) {
+            offsets.clear();
+        }
+        let next = SavedState { string_offsets: offsets, ..self.clone() };
+        next.tuned_or_refused(default_toml)
+    }
+
+    /// This state with its per-string semitones cleared and the preset as it was.
+    pub fn with_preset_alone(&self, default_toml: &str) -> Result<SavedState, String> {
+        let next = SavedState { string_offsets: Vec::new(), ..self.clone() };
+        next.tuned_or_refused(default_toml)
+    }
+
+    /// This state when its tuning can be played, else the cause as the reason it cannot: what
+    /// stands between a string and its pitch, without the sentence a loaded project adds to it.
+    /// The instrument's own warnings are not a refusal.
+    fn tuned_or_refused(&self, default_toml: &str) -> Result<SavedState, String> {
+        match Self::under_tuning(
+            self.load_instrument(default_toml),
+            &self.tuning,
+            &self.string_offsets,
+        ) {
+            (_, _, None) => Ok(self.clone()),
+            (_, _, Some(cause)) => Err(cause),
+        }
+    }
+
+    /// A stored instrument under a tuning: the instrument to play, the warnings in the order
+    /// [`resolved`](Self::resolved) gives them, and when the tuning could not be put on, its
+    /// cause. Then the instrument plays as it was stored: nothing a project saves may keep it
+    /// from sounding.
+    fn under_tuning(
+        stored: wingfret_instrument::Loaded,
+        name: &str,
+        offsets: &[i8],
+    ) -> (InstrumentDef, Vec<String>, Option<String>) {
         let mut warnings = stored.warnings;
         let strings = stored.def.strings.len();
-        let mut semitones = match tuning::preset(&self.tuning, strings) {
+        let mut semitones = match tuning::preset(name, strings) {
             Some(preset) => preset.by_string(),
-            None if self.tuning == STANDARD => vec![0; strings],
+            None if name == STANDARD => vec![0; strings],
             None => {
-                warnings.push(format!(
-                    "The tuning \"{}\" is not one for an instrument with {strings} strings. \
-                     The instrument plays in its own tuning.",
-                    self.tuning
-                ));
-                return Resolved { def: stored.def, warnings };
+                let cause = format!(
+                    "The tuning \"{}\" is not one for an instrument with {strings} strings.",
+                    name
+                );
+                warnings.push(format!("{cause} The instrument plays in its own tuning."));
+                return (stored.def, warnings, Some(cause));
             }
         };
-        if !self.string_offsets.is_empty() {
-            if self.string_offsets.len() == strings {
-                for (semitone, user) in semitones.iter_mut().zip(&self.string_offsets) {
-                    *semitone = semitone.saturating_add(*user);
-                }
-            } else {
-                warnings.push(format!(
-                    "The per-string semitones number {} strings and the instrument has \
-                     {strings}. They were not applied.",
-                    self.string_offsets.len()
-                ));
+        if !offsets.is_empty() && offsets.len() != strings {
+            // The preset alone: the per-string semitones are the player's addition, and are
+            // dropped when they do not fit, said and all.
+            warnings.push(format!(
+                "The per-string semitones number {} strings and the instrument has \
+                 {strings}. They were not applied.",
+                offsets.len()
+            ));
+        } else {
+            for (semitone, user) in semitones.iter_mut().zip(offsets) {
+                *semitone = semitone.saturating_add(*user);
             }
         }
         if semitones.iter().all(|&semitone| semitone == 0) {
-            return Resolved { def: stored.def, warnings };
+            return (stored.def, warnings, None);
         }
         match tuning::retune(&stored.def, &semitones) {
             Ok(retuned) => {
                 warnings.extend(retuned.warnings);
-                Resolved { def: retuned.def, warnings }
+                (retuned.def, warnings, None)
             }
             Err(why) => {
+                let cause = why.to_string();
                 warnings.push(format!(
                     "The tuning could not be put on the instrument, which plays in its own \
                      tuning: {why}"
                 ));
-                Resolved { def: stored.def, warnings }
+                (stored.def, warnings, Some(cause))
             }
         }
     }
@@ -166,7 +254,9 @@ impl SavedState {
 
 /// A field saved with the project that counts how often the host sets it (a project or preset
 /// loaded, undo, A/B), so the audio thread can notice with one atomic load. The plugin's own
-/// writes (`write`) are not counted. Saved exactly like `Arc<RwLock<T>>`.
+/// writes (`write`) are not counted; its editor's changes go through [`Watched::set_counted`],
+/// which counts, because the engine must be built again from them. Saved exactly like
+/// `Arc<RwLock<T>>`.
 pub struct Watched<T>(std::sync::Arc<WatchedInner<T>>);
 
 pub struct WatchedInner<T> {
@@ -194,6 +284,32 @@ impl<T> Watched<T> {
     pub fn sets(&self) -> u32 {
         self.0.sets.load(std::sync::atomic::Ordering::Acquire)
     }
+
+    /// Set the value and count it, as a host does when it loads a project: the engine is built
+    /// again from it by the builder thread, and the fretboard follows. For the editor's own
+    /// changes to the state, never for the audio thread, which only compares [`sets`](Self::sets).
+    pub fn set_counted(&self, new_value: T) {
+        if let Ok(mut v) = self.0.value.write() {
+            *v = new_value;
+        }
+        self.0.sets.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// Set the value to `new` only if it is still `was`, as the builder thread brings an older
+    /// state up to date: a project the host has loaded since, or a change made in the editor,
+    /// must not be put back behind what it replaced. Not counted, like `write`. True when set.
+    pub fn set_if_unchanged(&self, was: &T, new: T) -> bool
+    where
+        T: PartialEq,
+    {
+        if let Ok(mut v) = self.0.value.write()
+            && *v == *was
+        {
+            *v = new;
+            return true;
+        }
+        false
+    }
 }
 
 impl<T> Clone for Watched<T> {
@@ -207,10 +323,7 @@ where
     T: Serialize + Deserialize<'a> + Send + Sync,
 {
     fn set(&self, new_value: T) {
-        if let Ok(mut v) = self.0.value.write() {
-            *v = new_value;
-        }
-        self.0.sets.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.set_counted(new_value);
     }
 
     fn map<F, R>(&self, f: F) -> R
@@ -448,6 +561,102 @@ mod tests {
         broken.instrument_toml = "not toml [".into();
         let said = broken.resolved(WREN);
         assert!(said.warnings[0].contains("saved file could not be read"), "{:?}", said.warnings);
+    }
+
+    #[test]
+    fn choosing_a_preset_keeps_the_per_string_semitones_and_the_selector_says_so() {
+        // The low string 14 semitones down in Standard, at MIDI 26.
+        let saved =
+            SavedState { string_offsets: vec![0, 0, 0, 0, 0, -14], ..SavedState::new(WREN) };
+        assert_eq!(saved.resolved(WREN).def.strings[5].note, 26.0);
+        assert_eq!(saved.tuning_shown(), "Standard + per string");
+        assert_eq!(saved.offsets_shown(WREN), vec![0, 0, 0, 0, 0, -14]);
+        // The semitones come on top of the new preset.
+        let drop_d = saved.with_preset(WREN, "Drop D").unwrap();
+        assert_eq!(
+            (drop_d.tuning.as_str(), drop_d.string_offsets.clone()),
+            ("Drop D", vec![0, 0, 0, 0, 0, -14])
+        );
+        assert_eq!(drop_d.resolved(WREN).def.strings[5].note, 24.0);
+        assert_eq!(drop_d.tuning_shown(), "Drop D + per string");
+        // The last semitone taken back: none is stored, and the selector shows the preset alone.
+        let alone = drop_d.with_string_offset(WREN, 5, 0).unwrap();
+        assert!(alone.string_offsets.is_empty());
+        assert_eq!(alone.tuning_shown(), "Drop D");
+        assert_eq!(alone.resolved(WREN).def.strings[5].note, 38.0);
+        assert_eq!(drop_d.with_preset_alone(WREN).unwrap(), alone);
+        // Where nothing is stored, or the stored semitones do not number the strings and are
+        // not applied, the controls show zeros; an edit from there stores every string's.
+        assert_eq!(SavedState::new(WREN).offsets_shown(WREN), vec![0; 6]);
+        let odd = SavedState { string_offsets: vec![1, 2], ..SavedState::new(WREN) };
+        assert_eq!(odd.offsets_shown(WREN), vec![0; 6]);
+        let moved = odd.with_string_offset(WREN, 0, 2).unwrap();
+        assert_eq!(moved.string_offsets, vec![2, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_preset_the_kept_semitones_would_make_unplayable_is_refused_whole() {
+        // Standard with the low string at 26 plays, and so does C standard by itself. Together
+        // they would take the string to MIDI 22, under the lowest an instrument may be tuned to.
+        let saved =
+            SavedState { string_offsets: vec![0, 0, 0, 0, 0, -14], ..SavedState::new(WREN) };
+        assert!(SavedState::new(WREN).with_preset(WREN, "C standard").is_ok());
+        let why = saved.with_preset(WREN, "C standard").unwrap_err();
+        assert!(why.contains("string 5, the 1 from the bass"), "{why}");
+        assert!(why.contains("below the lowest an instrument may be tuned"), "{why}");
+        assert!(
+            !why.contains("plays in its own tuning"),
+            "a refusal is not a loaded project: {why}"
+        );
+        // A semitone too far for the string as it is tuned, a preset the string count does not
+        // have, and a string the instrument does not have.
+        let why = saved.with_string_offset(WREN, 5, -18).unwrap_err();
+        assert!(why.contains("string 5, the 1 from the bass"), "{why}");
+        let why = saved.with_preset(WREN, "Drop A").unwrap_err();
+        assert!(why.contains("not one for an instrument with 6 strings"), "{why}");
+        assert_eq!(
+            saved.with_string_offset(WREN, 6, 1).unwrap_err(),
+            "The instrument has no string 7."
+        );
+    }
+
+    #[test]
+    fn a_chain_of_selector_changes_ends_in_standard_and_a_reloaded_project_in_its_tuning() {
+        let project = SavedState {
+            tuning: "Drop D".into(),
+            string_offsets: vec![-1, 0, 0, 0, 0, 0],
+            ..SavedState::new(WREN)
+        };
+        let stored = serde_json::to_string(&project).unwrap();
+        // Wren to Noctule to Wren, each step from the state the plugin last wrote: the built-in
+        // Wren in Standard, with no per-string semitones and no embedded copy.
+        let (noctule, def) = resolve(project.clone(), NOCTULE, "Noctule", WREN);
+        assert_eq!(def.strings.len(), 9);
+        let (back, def) = resolve(noctule, WREN, "Wren", WREN);
+        assert_eq!(back, SavedState::new(WREN));
+        assert_eq!((def.strings[5].note, def.strings[0].note), (40.0, 64.0));
+        // The same project loaded again: the host sets what it saved, and the Wren is in Drop D
+        // with the high E down, as it was left.
+        let (again, def) = resolve(serde_json::from_str(&stored).unwrap(), WREN, "Wren", WREN);
+        assert_eq!(again, project);
+        assert_eq!((def.strings[5].note, def.strings[0].note), (38.0, 63.0));
+    }
+
+    #[test]
+    fn a_state_is_brought_up_to_date_only_when_nothing_was_written_since_it_was_read() {
+        let watched = Watched::new(SavedState::new(WREN));
+        let read = watched.read().unwrap().clone();
+        // Someone writes first: a project the host loads, or a change made in the editor. The
+        // older state, brought up to date, must not replace it.
+        watched.set_counted(SavedState::new(NOCTULE));
+        assert!(!watched.set_if_unchanged(&read, SavedState::default()));
+        assert_eq!(*watched.read().unwrap(), SavedState::new(NOCTULE));
+        assert_eq!(watched.sets(), 1, "bringing a state up to date is not counted");
+        // Nothing written since it was read: it is brought up to date.
+        let read = watched.read().unwrap().clone();
+        assert!(watched.set_if_unchanged(&read, SavedState::default()));
+        assert_eq!(*watched.read().unwrap(), SavedState::default());
+        assert_eq!(watched.sets(), 1);
     }
 
     #[test]
