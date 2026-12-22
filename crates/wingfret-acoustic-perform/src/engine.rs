@@ -122,6 +122,8 @@ pub struct Engine<B, T> {
     seed: u64,
     random: u64,
     samples_per_ms: f32,
+    /// The model's strike response: strength is velocity to this power.
+    velocity_exponent: f32,
     counters: RenderCounters,
     diagnostics: Diagnostics,
 }
@@ -434,7 +436,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
             member,
             &AcousticExcitation {
                 position_m: self.controls.get(Control::PluckPosM),
-                strength: state.velocity,
+                strength: self.strength(state.velocity),
                 kind,
                 contact_ms: CONTACT_MS,
                 upstroke: state.stroke == Stroke::Up,
@@ -520,6 +522,17 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
                 self.course[c].pressure = amount.clamp(0.0, 1.0);
                 self.damp(c, self.course[c].pressure);
             }
+        }
+    }
+
+    /// Strike strength for a note velocity: the model's power curve, applied once here. Full
+    /// velocity is full strength for every exponent, and the bank stays linear in strength.
+    /// Placement and the ledger keep the velocity as it was played.
+    fn strength(&self, velocity: f32) -> f32 {
+        if self.velocity_exponent == 1.0 {
+            velocity
+        } else {
+            velocity.clamp(0.0, 1.0).powf(self.velocity_exponent)
         }
     }
 
@@ -945,6 +958,13 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
             seed,
             random: seed,
             samples_per_ms: rate_hz * 0.001,
+            // Validated definitions hold 0.5 to 3; clamped again so a stray value cannot
+            // reach the audio path.
+            velocity_exponent: if def.velocity_exponent.is_finite() {
+                def.velocity_exponent.clamp(0.5, 3.0)
+            } else {
+                1.0
+            },
             counters: RenderCounters::default(),
             diagnostics: Diagnostics::default(),
         };
