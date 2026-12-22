@@ -15,8 +15,9 @@
 
 use serde_json::{Value, json};
 use wingfret_acoustic_def::{
-    AcousticDef, AcousticEvent, Control, Controls, CourseDef, CourseIndex, Gesture, Main,
-    MemberDef, Note, OutputBuses, RenderCounters, RenderHarness, Stroke, Timed, Transport,
+    AcousticDef, AcousticEvent, BodyMode, Control, Controls, CourseDef, CourseIndex, Gesture,
+    MAX_BODY_MODES, Main, MemberDef, Note, OutputBuses, RenderCounters, RenderHarness, Stroke,
+    Timed, Transport,
 };
 use wingfret_acoustic_perform::engine::{Diagnostics, Engine};
 use wingfret_acoustic_perform::fake::{BankCall, FakeBank, FakeTransducers, LOG_CAPACITY};
@@ -352,6 +353,119 @@ pub fn render(
     name: Option<&str>,
     block_frames: Option<usize>,
 ) -> Result<Rendered, String> {
+    render_with_body(fixture, name, block_frames, None)
+}
+
+/// Limits of a body file. Inside them every mode is a passive resonator: positive mass and
+/// positive damping. A file outside them is refused, not clamped, so that a render is never
+/// of a body other than the one in the file.
+pub const BODY_FREQUENCY_HZ: (f64, f64) = (20.0, 20_000.0);
+pub const BODY_Q: (f64, f64) = (1.0, 500.0);
+pub const BODY_MASS_KG: (f64, f64) = (1.0e-3, 100.0);
+pub const BODY_RADIATION: f64 = 16.0;
+pub const BODY_AXIS_DEG: f64 = 360.0;
+pub const BODY_HF_GAIN: f64 = 4.0;
+pub const BODY_HF_CORNER_HZ: (f64, f64) = (1000.0, 4000.0);
+pub const BODY_PIEZO_TRIM_DB: f64 = 24.0;
+
+/// A body read from a file. The three values beside the modes replace the model's when the
+/// file gives them and leave the model's alone when it does not.
+#[derive(Clone, Debug)]
+pub struct Body {
+    pub modes: Vec<BodyMode>,
+    pub hf_radiation_gain: Option<f32>,
+    pub hf_radiation_corner_hz: Option<f32>,
+    pub piezo_trim_db: Option<f32>,
+}
+
+const BODY_KEYS: [&str; 6] = [
+    "frequency_hz",
+    "q",
+    "effective_mass_kg",
+    "radiation_monopole",
+    "radiation_dipole",
+    "radiation_axis_deg",
+];
+
+/// Reads a body file:
+///
+/// ```json
+/// {"modes": [{"frequency_hz": 100.0, "q": 30.0, "effective_mass_kg": 0.1,
+///             "radiation_monopole": 0.7, "radiation_dipole": 0.3, "radiation_axis_deg": 90.0}],
+///  "hf_radiation_gain": 0.25, "hf_radiation_corner_hz": 2000.0, "piezo_trim_db": 0.0}
+/// ```
+///
+/// One to `MAX_BODY_MODES` modes, every field of a mode required. The three values beside
+/// `modes` are optional. Nothing else is allowed, so a misspelt key is an error and not a
+/// default, and every value must be a finite number inside the limits above.
+pub fn read_body(text: &str) -> Result<Body, String> {
+    fn number(
+        object: &serde_json::Map<String, Value>,
+        key: &str,
+        (lo, hi): (f64, f64),
+        whose: &str,
+    ) -> Result<Option<f64>, String> {
+        let Some(v) = object.get(key) else { return Ok(None) };
+        let x = v.as_f64().ok_or_else(|| format!("{whose}: `{key}` is not a number"))?;
+        // A range check alone lets NaN through on neither side; say finite first.
+        if !x.is_finite() || !(lo..=hi).contains(&x) {
+            return Err(format!("{whose}: `{key}` is {x}, outside {lo} to {hi}"));
+        }
+        Ok(Some(x))
+    }
+    let v: Value = serde_json::from_str(text).map_err(|e| format!("body file: {e}"))?;
+    let top = v.as_object().ok_or("body file: not an object")?;
+    const TOP_KEYS: [&str; 4] =
+        ["modes", "hf_radiation_gain", "hf_radiation_corner_hz", "piezo_trim_db"];
+    if let Some(key) = top.keys().find(|k| !TOP_KEYS.contains(&k.as_str())) {
+        return Err(format!("body file: unknown key `{key}`"));
+    }
+    let list = top.get("modes").and_then(Value::as_array).ok_or("body file: no `modes` list")?;
+    if !(1..=MAX_BODY_MODES).contains(&list.len()) {
+        return Err(format!("body file: {} modes; 1 to {MAX_BODY_MODES} allowed", list.len()));
+    }
+    let mut modes = Vec::with_capacity(list.len());
+    for (i, entry) in list.iter().enumerate() {
+        let whose = format!("body mode {i}");
+        let entry = entry.as_object().ok_or_else(|| format!("{whose}: not an object"))?;
+        if let Some(key) = entry.keys().find(|k| !BODY_KEYS.contains(&k.as_str())) {
+            return Err(format!("{whose}: unknown key `{key}`"));
+        }
+        let field = |key: &str, range: (f64, f64)| -> Result<f64, String> {
+            number(entry, key, range, &whose)?.ok_or_else(|| format!("{whose}: no `{key}`"))
+        };
+        modes.push(BodyMode {
+            frequency_hz: field("frequency_hz", BODY_FREQUENCY_HZ)?,
+            q: field("q", BODY_Q)?,
+            effective_mass_kg: field("effective_mass_kg", BODY_MASS_KG)?,
+            radiation_monopole: field("radiation_monopole", (-BODY_RADIATION, BODY_RADIATION))?
+                as f32,
+            radiation_dipole: field("radiation_dipole", (-BODY_RADIATION, BODY_RADIATION))? as f32,
+            radiation_axis_deg: field("radiation_axis_deg", (-BODY_AXIS_DEG, BODY_AXIS_DEG))?
+                as f32,
+        });
+    }
+    let beside = |key: &str, range: (f64, f64)| -> Result<Option<f32>, String> {
+        Ok(number(top, key, range, "body file")?.map(|x| x as f32))
+    };
+    Ok(Body {
+        modes,
+        hf_radiation_gain: beside("hf_radiation_gain", (-BODY_HF_GAIN, BODY_HF_GAIN))?,
+        hf_radiation_corner_hz: beside("hf_radiation_corner_hz", BODY_HF_CORNER_HZ)?,
+        piezo_trim_db: beside("piezo_trim_db", (-BODY_PIEZO_TRIM_DB, BODY_PIEZO_TRIM_DB))?,
+    })
+}
+
+/// `render` on the named model with its body replaced by `body`, as `read_body` gives it.
+/// For trying a body that is not in the repository: the model's strings, losses and velocity
+/// curve stay, and so do the three values beside the modes that the file leaves out. A mode at or above 0.45 of the sample rate is refused, and so is a definition
+/// that no longer validates.
+pub fn render_with_body(
+    fixture: &Fixture,
+    name: Option<&str>,
+    block_frames: Option<usize>,
+    body: Option<&Body>,
+) -> Result<Rendered, String> {
     use wingfret_acoustic_core::{AcousticBank, AcousticTransducers};
     let block = block_frames.unwrap_or(fixture.block_frames);
     if !(1..=8192).contains(&block) {
@@ -366,6 +480,22 @@ pub fn render(
         return Err(format!("the fixture does not fit `{name}`: {why}"));
     }
     def.tight_timing = fixture.def.tight_timing;
+    if let Some(body) = body {
+        let modes = &body.modes;
+        let limit_hz = 0.45 * f64::from(fixture.rate_hz);
+        if let Some(i) = modes.iter().position(|m| m.frequency_hz >= limit_hz) {
+            return Err(format!(
+                "body mode {i}: {} Hz is not under {limit_hz} Hz, 0.45 of the sample rate",
+                modes[i].frequency_hz
+            ));
+        }
+        def.modes = modes.clone();
+        def.hf_radiation_gain = body.hf_radiation_gain.unwrap_or(def.hf_radiation_gain);
+        def.hf_radiation_corner_hz =
+            body.hf_radiation_corner_hz.unwrap_or(def.hf_radiation_corner_hz);
+        def.piezo_trim_db = body.piezo_trim_db.unwrap_or(def.piezo_trim_db);
+        def.validate(440.0).map_err(|e| format!("`{name}` with this body: {e:?}"))?;
+    }
     let mut engine: Engine<AcousticBank, AcousticTransducers> =
         Engine::prepare(&def, fixture.rate_hz, block, fixture.controls, fixture.seed)
             .map_err(|e| format!("prepare: {e:?}"))?;
@@ -395,6 +525,16 @@ pub fn render(
 /// another way, a symbolic link to it or a hard link to it. An output that does not exist yet
 /// cannot be the input.
 pub fn check_output(input: &std::path::Path, out: &std::path::Path) -> Result<(), String> {
+    check_not_input(input, out, "performance")
+}
+
+/// The same for any input file of a render, named in the refusal: `what` is "performance" or
+/// "body file".
+pub fn check_not_input(
+    input: &std::path::Path,
+    out: &std::path::Path,
+    what: &str,
+) -> Result<(), String> {
     let same = match (std::fs::canonicalize(input), std::fs::canonicalize(out)) {
         (Ok(a), Ok(b)) if a == b => true,
         (Ok(_), Ok(_)) => same_inode(input, out),
@@ -402,7 +542,7 @@ pub fn check_output(input: &std::path::Path, out: &std::path::Path) -> Result<()
     };
     if same {
         return Err(format!(
-            "{} is the performance itself; the render would overwrite it",
+            "{} is the {what} itself; the render would overwrite it",
             out.display()
         ));
     }
