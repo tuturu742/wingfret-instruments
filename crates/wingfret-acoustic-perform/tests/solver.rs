@@ -502,3 +502,103 @@ fn the_documented_offsets_of_the_harmonic_keys_are_those_of_whole_multiples() {
         assert!((got - want).abs() < 0.001, "{got}");
     }
 }
+
+// ---- Reach as a distance along the neck ----
+
+use wingfret_acoustic_models as models;
+
+/// The same hand covers more frets up the neck and on a shorter scale: frets narrow.
+#[test]
+fn the_same_hand_covers_more_frets_up_the_neck_and_on_a_short_scale() {
+    let long = Solver::new(&models::steel6());
+    // 648 mm: three frets above the first, as the fret-count rule had it everywhere.
+    assert_eq!([1, 3, 5].map(|h| long.reach_top(h) - h), [3, 3, 3]);
+    assert_eq!([7, 10, 12].map(|h| long.reach_top(h) - h), [4, 5, 6]);
+    let nylon = Solver::new(&models::nylon6());
+    assert_eq!([1, 7, 12].map(|h| nylon.reach_top(h) - h), [3, 4, 6]);
+    let tenor = Solver::new(&models::uke4(models::UkeScale::Tenor, models::UkeTuning::HighG));
+    let concert = Solver::new(&models::uke4(models::UkeScale::Concert, models::UkeTuning::HighG));
+    assert_eq!([1, 5, 10].map(|h| tenor.reach_top(h) - h), [4, 6, 9]);
+    assert_eq!([1, 5, 10].map(|h| concert.reach_top(h) - h), [5, 7, 10]);
+    // The two directions agree: the lowest index fret that covers a fret, covers it.
+    for s in [&long, &nylon, &tenor, &concert] {
+        for fret in 1..=20u8 {
+            let bottom = s.reach_bottom(fret);
+            assert!(s.reach_top(bottom) >= fret, "fret {fret} from {bottom}");
+            assert!(
+                bottom == 0 || s.reach_top(bottom - 1) < fret,
+                "fret {fret}: {bottom} is lowest"
+            );
+        }
+    }
+}
+
+/// The same span in frets is a stretch low on a long neck and none high on it or on a
+/// ukulele.
+#[test]
+fn the_same_fret_span_is_a_stretch_low_and_none_high() {
+    let s = Solver::new(&steel6());
+    // Codex's case: F sharp 2, D3 and D sharp 3 with nothing held. Both answers span four
+    // frets. Counting frets, the solver chose frets 2, 5 and 1, which lie 126.1 mm apart;
+    // by distance it chooses 2, the open D string and 6, which lie 119.1 mm apart. The same
+    // with the hand remembered at the first fret.
+    let want = [Some((0, 2)), Some((2, 0)), Some((1, 6))];
+    assert_eq!(solve(&s, 0, &FREE, &keys(&[42, 50, 51])), want);
+    let board = Board { hand: Some(1), ..Board::default() };
+    let mut out = [None; 3];
+    assert_eq!(on_board(&s, &board, &keys(&[42, 50, 51]), &mut out), want);
+    // With the hand at the tenth fret, four frets up are inside the hand: F sharp 3 is taken
+    // at fret 14 on the lowest string, with no shift. Before, fret 14 was outside a
+    // three-fret hand and the note went one fret under the hand, to fret 9 on the next string.
+    let board = Board { hand: Some(10), ..Board::default() };
+    let mut out = [None; 1];
+    assert_eq!(on_board(&s, &board, &keys(&[54]), &mut out)[0], Some((0, 14)));
+    // Low on the neck nothing changes: with the hand at 3 the reach still ends at fret 6.
+    assert_eq!(s.reach_top(3), 6);
+}
+
+/// The hand after a slide: it moves only as far as it must, by distance.
+#[test]
+fn the_hand_follows_a_slide_by_distance() {
+    let s = Solver::new(&steel6());
+    assert_eq!(s.hand_after(None, 5), 5);
+    // Up from the fifth fret to the twelfth: the little finger takes the twelfth, and the
+    // index comes to the eighth, four narrow frets below. The fret-count rule said the ninth.
+    assert_eq!(s.hand_after(Some(5), 12), 8);
+    // Down again to the third: the index takes it.
+    assert_eq!(s.hand_after(Some(8), 3), 3);
+    // Inside the hand nothing moves.
+    assert_eq!(s.hand_after(Some(8), 11), 8);
+    // Low on the neck the two rules agree.
+    assert_eq!(s.hand_after(Some(1), 6), 3);
+    let concert = Solver::new(&models::uke4(models::UkeScale::Concert, models::UkeTuning::HighG));
+    assert_eq!(concert.hand_after(Some(1), 7), 2);
+}
+
+/// A short course is defined at its first fret; the neck is its length carried back to the
+/// nut, so a short course of the right length leaves every reach as it was, and the frets
+/// are absolute on that neck.
+#[test]
+fn a_short_course_measures_reach_on_the_whole_neck() {
+    let plain = Solver::new(&steel6());
+    let mut def = steel6();
+    def.courses[0].first_fret = 5;
+    let member = usize::from(def.courses[0].members[0]);
+    def.members[member].scale_length_m /= (5.0f64 / 12.0).exp2();
+    let short = Solver::new(&def);
+    for hand in 0..=20u8 {
+        assert_eq!(short.reach_top(hand), plain.reach_top(hand), "hand {hand}");
+        assert_eq!(short.reach_bottom(hand), plain.reach_bottom(hand), "fret {hand}");
+    }
+    // The short course's own frets start at its first fret: its open pitch is fret 5, which
+    // costs the hand nothing, and two frets up is absolute fret 7.
+    assert_eq!(
+        solve(
+            &short,
+            0,
+            &FREE,
+            &[Request { key: 42, course: Some(CourseIndex(0)), harmonic: false }]
+        ),
+        [Some((0, 7))]
+    );
+}

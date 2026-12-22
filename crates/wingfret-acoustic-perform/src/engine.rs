@@ -13,7 +13,7 @@
 use crate::display::{CourseStatus, CourseView, MemberView, Snapshot};
 use crate::ledger::{Entry, LEDGER_CAPACITY, Ledger, Rejected, UNASSIGNED};
 use crate::pairs::{Pairs, Strike};
-use crate::solver::{Board, CourseUse, HAND_REACH_FRETS, Occupancy, Placement, Request, Solver};
+use crate::solver::{Board, CourseUse, Occupancy, Placement, Request, Solver};
 use crate::variation::Captured;
 use wingfret_acoustic_def::{
     AcousticDef, AcousticEvent, AcousticExcitation, AcousticExcitationKind, AcousticTermination,
@@ -475,9 +475,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
             };
             if stop_frets > self.first_fret[c].max(board.capo) {
                 // As the electric plugins track it: the hand moves only as far as it must.
-                let hand = self.hand.map_or(stop_frets, |(hand, _)| {
-                    hand.min(stop_frets).max(stop_frets.saturating_sub(HAND_REACH_FRETS))
-                });
+                let hand = self.solver.hand_after(self.hand.map(|(hand, _)| hand), stop_frets);
                 self.hand = Some((hand, self.clock));
             }
             self.strike(attack.first);
@@ -994,9 +992,7 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
             };
             let capo = self.controls.get(Control::Capo) as u8;
             if step.stop_frets > self.first_fret[c].max(capo) {
-                let hand = self.hand.map_or(step.stop_frets, |(hand, _)| {
-                    hand.min(step.stop_frets).max(step.stop_frets.saturating_sub(HAND_REACH_FRETS))
-                });
+                let hand = self.solver.hand_after(self.hand.map(|(hand, _)| hand), step.stop_frets);
                 self.hand = Some((hand, self.clock));
             }
             self.strike(attack.first);
