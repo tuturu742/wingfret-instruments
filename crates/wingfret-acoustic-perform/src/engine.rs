@@ -149,7 +149,14 @@ pub struct Engine<B, T> {
     /// For the display: each string's open pitch and latest strike, the latest knock and the
     /// latest triggered stroke.
     open_midi: [u8; MAX_MEMBERS],
+    /// The definition's own detune of each string, in semitones.
+    member_detune_st: [f32; MAX_MEMBERS],
     member_struck_at: [Option<u64>; MAX_MEMBERS],
+    /// What each string was last told to sound: frets above its course's first fret and
+    /// partial at its own latest strike, and the pitch offset last sent to the bank for it.
+    member_frets: [u8; MAX_MEMBERS],
+    member_partial: [u8; MAX_MEMBERS],
+    member_offset_st: [f32; MAX_MEMBERS],
     last_knock_at: Option<u64>,
     last_strum: Option<(u64, Stroke)>,
     counters: RenderCounters,
@@ -249,33 +256,23 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
             } else {
                 CourseStatus::Damped
             };
-            let channel = usize::from(state.note.channel).min(15);
-            // As the wave speed is set, without the clamp count: bend, note tuning and, on
-            // the second string, the pair detune.
-            let harmonic_st =
-                if state.partial >= 2 { 12.0 * f32::from(state.partial).log2() } else { 0.0 };
             let mut members = [MemberView::default(); 2];
-            for (slot, member_view) in
-                members.iter_mut().enumerate().take(usize::from(self.count[c]))
-            {
+            let slots = usize::from(self.count[c]);
+            for (slot, member_view) in members.iter_mut().enumerate().take(slots) {
                 let member = self.members[c][slot];
-                let open = f32::from(self.open_midi.get(usize::from(member)).copied().unwrap_or(0));
-                let detune_st = if slot == 1 {
-                    self.controls.get(Control::PairDetuneCents) / 100.0
-                } else {
-                    0.0
-                };
-                let offset_st = (self.bend_st[channel] + state.tuning_st + detune_st)
-                    .clamp(-MAX_PITCH_OFFSET_ST, MAX_PITCH_OFFSET_ST);
-                let sounding_midi = if state.struck {
-                    open + f32::from(state.stop_frets) + harmonic_st + offset_st
-                } else {
-                    open
-                };
+                let m = usize::from(member).min(MAX_MEMBERS - 1);
+                // Each string by what it was itself last told: a partner still to come keeps
+                // its earlier fret and harmonic until its own strike.
+                let partial = self.member_partial[m];
+                let harmonic_st = if partial >= 2 { 12.0 * f32::from(partial).log2() } else { 0.0 };
                 *member_view = MemberView {
                     member,
-                    struck_at: self.member_struck_at.get(usize::from(member)).copied().flatten(),
-                    sounding_midi,
+                    struck_at: self.member_struck_at[m],
+                    sounding_midi: f32::from(self.open_midi[m])
+                        + self.member_detune_st[m]
+                        + f32::from(self.member_frets[m])
+                        + harmonic_st
+                        + self.member_offset_st[m],
                     level: self.bank.member_level(member),
                 };
             }
@@ -539,8 +536,11 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
         let open = state.stop_frets == self.first_fret[c];
         let term = if open { AcousticTermination::Open } else { AcousticTermination::HardFret };
         let ratio = self.wave_speed_ratio(c, member);
-        if let Some(at) = self.member_struck_at.get_mut(usize::from(member)) {
-            *at = Some(self.clock);
+        let m = usize::from(member);
+        if m < MAX_MEMBERS {
+            self.member_struck_at[m] = Some(self.clock);
+            self.member_frets[m] = state.stop_frets.saturating_sub(self.first_fret[c]);
+            self.member_partial[m] = state.partial;
         }
         self.bank.retake(member, RETAKE_FADE_MS);
         self.bank.set_stop(member, f32::from(state.stop_frets), term, Glide::default());
@@ -637,7 +637,12 @@ impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
         if semitones.abs() > MAX_PITCH_OFFSET_ST {
             bump(&mut self.counters.pitch_clamps);
         }
-        (semitones.clamp(-MAX_PITCH_OFFSET_ST, MAX_PITCH_OFFSET_ST) / 12.0).exp2()
+        let semitones = semitones.clamp(-MAX_PITCH_OFFSET_ST, MAX_PITCH_OFFSET_ST);
+        // Every caller sends the ratio to the bank for this member; the display reads it back.
+        if let Some(offset) = self.member_offset_st.get_mut(usize::from(member)) {
+            *offset = semitones;
+        }
+        (semitones / 12.0).exp2()
     }
 
     /// Sends the current pitch offset of a sounding course to the bank, gliding over one
@@ -1179,7 +1184,11 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
             attacks: 0,
             epoch: 0,
             open_midi: [0; MAX_MEMBERS],
+            member_detune_st: [0.0; MAX_MEMBERS],
             member_struck_at: [None; MAX_MEMBERS],
+            member_frets: [0; MAX_MEMBERS],
+            member_partial: [0; MAX_MEMBERS],
+            member_offset_st: [0.0; MAX_MEMBERS],
             last_knock_at: None,
             last_strum: None,
             counters: RenderCounters::default(),
@@ -1190,8 +1199,11 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
             engine.count[c] = course.count.clamp(1, 2);
             engine.first_fret[c] = course.first_fret;
         }
-        for (open, member) in engine.open_midi.iter_mut().zip(&def.members) {
-            *open = member.open_midi;
+        for (m, member) in def.members.iter().take(MAX_MEMBERS).enumerate() {
+            engine.open_midi[m] = member.open_midi;
+            if member.detune_cents.is_finite() {
+                engine.member_detune_st[m] = (member.detune_cents / 100.0) as f32;
+            }
         }
         // A fresh bank has no palm on it, so there is nothing to send for zero.
         if engine.controls.get(Control::PalmMute) > 0.0 {
@@ -1385,6 +1397,9 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
         self.attacks = 0;
         self.epoch = 0;
         self.member_struck_at = [None; MAX_MEMBERS];
+        self.member_frets = [0; MAX_MEMBERS];
+        self.member_partial = [0; MAX_MEMBERS];
+        self.member_offset_st = [0.0; MAX_MEMBERS];
         self.last_knock_at = None;
         self.last_strum = None;
         self.counters = RenderCounters::default();

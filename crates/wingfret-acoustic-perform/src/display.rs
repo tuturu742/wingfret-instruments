@@ -32,9 +32,11 @@ pub struct MemberView {
     pub member: u8,
     /// Sample-clock time of its latest strike since the reset.
     pub struck_at: Option<u64>,
-    /// The pitch it was last stopped and tuned to, as a MIDI note number with fractions:
-    /// open pitch, fret, harmonic, channel bend, note tuning and pair detune. Its open pitch
-    /// until it is struck.
+    /// The pitch this string was itself last told to sound, as a MIDI note number with
+    /// fractions: its open pitch and the definition's detune, and from its own latest strike
+    /// the frets above the course's first fret and the harmonic, and the offset last sent to
+    /// the bank for it (channel bend, note tuning and, on the second string, pair detune). A
+    /// partner still to come keeps its earlier pitch until its own strike.
     pub sounding_midi: f32,
     /// The bank's level reading for the string, zero when it has died away.
     pub level: f32,

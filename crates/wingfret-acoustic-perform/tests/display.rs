@@ -58,14 +58,17 @@ fn a_fresh_engine_shows_its_courses_idle_at_their_open_pitches() {
     let snapshot = engine(&steel12(), &[]).snapshot();
     assert_eq!((snapshot.clock, snapshot.course_count, snapshot.held_notes), (0, 6, 0));
     assert_eq!((snapshot.last_knock_at, snapshot.last_strum), (None, None));
-    let open = [[52.0, 40.0], [57.0, 45.0], [62.0, 50.0], [67.0, 55.0], [59.0, 59.0], [64.0, 64.0]];
+    // Open pitch with the definition's own detune, whatever the model sets it to.
+    let def = steel12();
     for (c, course) in snapshot.courses.iter().enumerate() {
         assert_eq!((course.status, course.member_count), (CourseStatus::Idle, 2));
         assert_eq!(course.pending_partner, None);
         for slot in 0..2 {
             let member = course.members[slot];
             assert_eq!(usize::from(member.member), 2 * c + slot);
-            assert_eq!((member.struck_at, member.sounding_midi), (None, open[c][slot]));
+            let string = &def.members[2 * c + slot];
+            let open = f32::from(string.open_midi) + (string.detune_cents / 100.0) as f32;
+            assert_eq!((member.struck_at, member.sounding_midi), (None, open));
         }
     }
     let uke = engine(&uke4(UkeScale::Tenor, UkeTuning::HighG), &[]).snapshot();
@@ -94,7 +97,10 @@ fn a_struck_pair_shows_its_fret_pitches_and_the_partner_still_to_come() {
     let waiting = course.members.iter().find(|m| m.member == member).unwrap();
     let sounded = course.members.iter().find(|m| m.member != member).unwrap();
     assert_eq!((sounded.struck_at, waiting.struck_at), (Some(10), None));
-    assert_eq!([course.members[0].sounding_midi, course.members[1].sounding_midi], [55.0, 43.0]);
+    // Codex: the string still to come shows what it sounds now, its open pitch.
+    let open = if waiting.member == course.members[0].member { 52.0 } else { 40.0 };
+    assert_eq!(waiting.sounding_midi, open);
+    assert_eq!(sounded.sounding_midi, 95.0 - open, "the other string, three frets up");
     assert_eq!(e.snapshot().held_notes, 1);
 
     run(&mut e, &[], 200);
@@ -103,6 +109,7 @@ fn a_struck_pair_shows_its_fret_pitches_and_the_partner_still_to_come() {
     let mut times: Vec<_> = course.members.iter().map(|m| m.struck_at).collect();
     times.sort();
     assert_eq!(times, [Some(10), Some(106)]);
+    assert_eq!([course.members[0].sounding_midi, course.members[1].sounding_midi], [55.0, 43.0]);
     // The display agrees with what the bank was told.
     assert_eq!(
         e.bank()
@@ -242,4 +249,89 @@ fn the_snapshot_is_a_small_fixed_value() {
     let size = std::mem::size_of::<Snapshot>();
     println!("Snapshot is {size} bytes");
     assert!(size <= 1024, "{size} bytes");
+}
+
+/// Codex: the course's first fret is subtracted once, as the solver and the bank do.
+#[test]
+fn codex_a_course_that_starts_at_a_fret_shows_its_open_pitch_there() {
+    let mut def = steel6();
+    def.courses[0].first_fret = 5;
+    let mut e = engine(&def, &[]);
+    run(&mut e, &[(0, on(40, 0, Gesture::Pick))], 10);
+    let course = e.snapshot().courses[0];
+    assert_eq!(course.stop_frets, 5);
+    assert_eq!(course.members[0].sounding_midi, 40.0);
+    let mut e = engine(&def, &[]);
+    run(&mut e, &[(0, on(43, 0, Gesture::Pick))], 10);
+    assert_eq!(e.snapshot().courses[0].members[0].sounding_midi, 43.0);
+}
+
+/// Codex: a string keeps what it last sounded until its own strike, through a retake of the
+/// course and when a release cancels the partner.
+#[test]
+fn codex_a_pending_string_keeps_its_earlier_pitch_until_its_own_strike() {
+    let mut e = engine(&steel12(), &[]);
+    run(&mut e, &[(0, on(43, 0, Gesture::Pick))], 10);
+    let course = e.snapshot().courses[0];
+    let waiting = course.members.iter().find(|m| m.struck_at.is_none()).unwrap();
+    assert_eq!(
+        waiting.sounding_midi,
+        f32::from(steel12().members[usize::from(waiting.member)].open_midi)
+    );
+
+    // Both strings at fret 3, then a retake at fret 5: at once one string moves, the other
+    // stays at fret 3 until it is struck 96 samples later.
+    let mut e = engine(&steel12(), &[]);
+    run(&mut e, &[(0, on(43, 0, Gesture::Pick)), (1000, on(45, 0, Gesture::Pick))], 1010);
+    let course = e.snapshot().courses[0];
+    let (member, due) = course.pending_partner.unwrap();
+    assert_eq!(due, 1096);
+    let waiting = course.members.iter().find(|m| m.member == member).unwrap();
+    let sounded = course.members.iter().find(|m| m.member != member).unwrap();
+    assert!(waiting.struck_at < Some(1000) && sounded.struck_at == Some(1000));
+    let open = |m: u8| f32::from(steel12().members[usize::from(m)].open_midi);
+    assert_eq!(waiting.sounding_midi, open(waiting.member) + 3.0);
+    assert_eq!(sounded.sounding_midi, open(sounded.member) + 5.0);
+    run(&mut e, &[], 1100);
+    let course = e.snapshot().courses[0];
+    assert!(course.members.iter().all(|m| m.sounding_midi == open(m.member) + 5.0));
+
+    // The second note is released before its partner sounds, with full damping: the partner
+    // is cancelled and still shows fret 3, its last strike.
+    let mut e = engine(&steel12(), &[(Control::ReleaseMute, 1.0)]);
+    run(
+        &mut e,
+        &[
+            (0, on(43, 0, Gesture::Pick)),
+            (500, off(43)),
+            (1000, on(45, 0, Gesture::Pick)),
+            (1020, off(45)),
+        ],
+        1200,
+    );
+    let course = e.snapshot().courses[0];
+    assert_eq!(course.pending_partner, None);
+    let mut pitches: Vec<f32> =
+        course.members.iter().map(|m| m.sounding_midi - open(m.member)).collect();
+    pitches.sort_by(f32::total_cmp);
+    assert_eq!(pitches, [3.0, 5.0]);
+}
+
+/// Codex: the definition's own detune shows in the open and in the struck pitch, and the pair
+/// detune control is added once, to the second string only.
+#[test]
+fn codex_the_definitions_detune_shows_and_the_pair_detune_is_added_once() {
+    let mut def = steel12();
+    let (first, second) = (def.courses[4].members[0], def.courses[4].members[1]);
+    def.members[usize::from(first)].detune_cents = -1.0;
+    def.members[usize::from(second)].detune_cents = 1.0;
+    let near = |got: f32, want: f32| assert!((got - want).abs() < 1e-4, "{got} for {want}");
+    let fresh = engine(&def, &[]).snapshot().courses[4];
+    near(fresh.members[0].sounding_midi, 58.99);
+    near(fresh.members[1].sounding_midi, 59.01);
+    let mut e = engine(&def, &[(Control::PairDetuneCents, 4.0)]);
+    run(&mut e, &[(0, on(61, 4, Gesture::Pick))], 200);
+    let course = e.snapshot().courses[4];
+    near(course.members[0].sounding_midi, 60.99);
+    near(course.members[1].sounding_midi, 61.05);
 }
