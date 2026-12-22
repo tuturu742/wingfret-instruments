@@ -373,6 +373,13 @@ Stiffness sharpens every partial further, by up to
 are right is for the fit to say. On an octave pair both strings are touched, so the course
 sounds the harmonic and its octave. Fretted harmonics are not supported.
 
+The engine gives an editor a display snapshot on request: a fixed-size value of 800 bytes
+with, for each course, whether it is idle, held, ringing or damped, the fret, gesture and
+stroke of its latest attack, each string's sounding pitch, latest strike and level, and a
+partner still to come; and beside them the latest knock and triggered stroke and the
+counters of what could not be played. Taking one reads state only. Publishing it to the
+editor's thread is the adapter's work.
+
 The `variation` control, off by default, gives each strike small seeded differences: up to
 1.5 dB of strength either way, 2 mm of pluck position on plucked gestures and 0.08 of pick
 stiffness at full amount. Timing is never varied. The values are a function of the seed, the
