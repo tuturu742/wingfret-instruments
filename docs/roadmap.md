@@ -2,6 +2,8 @@
 
 This backlog covers Wingfret Guitars and Wingfret Bass. The [collection proposal](platform/README.md)
 tracks new families separately. The [review register](platform/review.md) tracks coordination and dependencies.
+The draft's A0c CI check verifies local programme links and family coverage, including
+a deliberately broken fixture. Run it locally with `python3 scripts/check-programme.py`.
 
 What is still to do, most useful first within each part. `docs/implementation-plan.md` records how the
 milestones were built. Last updated 2026-12-16 after the bass and Noctule sustain fits,

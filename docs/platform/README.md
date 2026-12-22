@@ -60,8 +60,13 @@ A family can run its experiment before another ships. Names are working titles.
 
 A0c should trial `cargo check` for definition, core and performance crates on
 `x86_64-pc-windows-gnu` and `aarch64-apple-darwin` in Linux CI before adding
-native hosts. Include a negative test using a Unix-only import. Add a Markdown link
-and family coverage check to that task with a deliberately broken fixture.
+native hosts. Include a negative test using a Unix-only import.
+
+Run `python3 scripts/check-programme.py` to repeat the CI check for local inline
+file links in the platform and family documents. Each family from F00 to F14 needs
+one catalogue row and a distinct brief with the same ID in its heading. The check
+also exercises valid and deliberately broken fixtures. External URLs and heading
+anchors are outside its scope.
 
 Start native ports after the Linux packaging and identity rules survive a second family.
 Treat availability of native test hosts and signing credentials as release dependencies.
