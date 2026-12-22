@@ -15,12 +15,21 @@ const BLOCK: usize = 128;
 #[test]
 fn every_model_prepares_in_the_bank_and_the_transducers_at_every_rate() {
     for (name, model) in models() {
-        for rate_hz in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+        for rate_hz in [44_100.0, 48_000.0, 88_200.0, 96_000.0, 176_400.0, 192_000.0] {
             let bank = AcousticBank::prepare(&model, rate_hz, BLOCK)
                 .unwrap_or_else(|e| panic!("{name} bank at {rate_hz} Hz: {e:?}"));
             assert_eq!(bank.member_count(), model.members.len(), "{name}");
             AcousticTransducers::prepare(&model, rate_hz, BLOCK)
                 .unwrap_or_else(|e| panic!("{name} transducers at {rate_hz} Hz: {e:?}"));
+            let note = pluck(&model, rate_hz, 0);
+            assert!(note.piezo > 0.0 && note.saddle_force_n > 0.0, "{name} at {rate_hz} Hz");
+        }
+        for rate_hz in [44_099.0, 192_001.0, 384_000.0] {
+            assert!(AcousticBank::prepare(&model, rate_hz, BLOCK).is_err(), "{name} at {rate_hz}");
+            assert!(
+                AcousticTransducers::prepare(&model, rate_hz, BLOCK).is_err(),
+                "{name} at {rate_hz}"
+            );
         }
     }
 }

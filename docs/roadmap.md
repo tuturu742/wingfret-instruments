@@ -311,8 +311,10 @@ regression fixtures and the CPU baseline remain open.
 A0c adds a data-only registry for the existing electric bundle and reserves
 provisional acoustic identities. Workspace tests check the electric classes,
 state versions, preset namespaces and bundler coverage. The electric plugin
-uses the registry only in tests. Per-bundle packaging and portability checks
-remain open for the acoustic adapter.
+uses the registry only in tests. Linux CI cross-checks the acoustic definition,
+model, core and performance libraries for Windows x86-64 and macOS ARM64.
+The model tests render at 44.1, 48, 88.2, 96, 176.4 and 192 kHz. Per-bundle
+packaging checks and native host tests remain open.
 
 ## Acoustic development
 
