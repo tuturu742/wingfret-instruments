@@ -42,7 +42,7 @@ refinements and risks to settle while building, not reasons to change direction.
 
 1. **Framework.** nih-plug is in maintenance mode and points to community forks. The successor
    **nice-plug** (RustAudio, on Codeberg and crates.io, ISC licence, CLAP + VST3) is the default choice;
-   confirm release activity when M1 starts. All framework code stays in `wingfret-plugin`.
+   confirm release activity when M1 starts. For electric guitars and basses, all framework code stays in `wingfret-plugin`.
 2. **Vector assets in egui.** egui does not draw SVG paths on its own. Plan: parse body and headstock
    SVGs with `usvg` at load time and rasterise with `resvg` into a texture whenever the GUI scale changes
    (cheap, rare). The code-drawn fretboard, strings and pickups are drawn directly with egui shapes.
