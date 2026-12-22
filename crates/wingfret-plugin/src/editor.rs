@@ -10,14 +10,14 @@ use crate::art::{self, Outline};
 use crate::params::{CabParam, InputModeParam, StrumModeParam, WingfretParams};
 use crate::presets::Preset;
 use crate::shared::{Shared, Snapshot};
-use crate::state::{STANDARD, SavedState};
+use crate::state::{Cause, Refused, STANDARD, SavedState};
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 use nice_plug::context::gui::{GuiContext, ParamSetter};
 use nice_plug::prelude::Param;
 use nice_plug_egui::{NiceEguiApp, widgets};
 use std::sync::Arc;
-use wingfret_instrument::tuning;
+use wingfret_instrument::tuning::{self, TuningError};
 use wingfret_instrument::{InstrumentDef, MAX_STRINGS, PickupKind};
 use wingfret_perform::Articulation;
 use wingfret_perform::performer::MAX_KEYSWITCH_BASE;
@@ -240,29 +240,76 @@ fn tuning_view(params: &WingfretParams, name: &str, file: &str) -> TuningView {
 }
 
 /// Change the tuning of instrument `name` (`file` is its built-in file). `edit` gives the state
-/// wanted, from the project's state for that instrument, or the reason there is none. A wanted
-/// state is written as a host writes a loaded project, counted: the builder thread builds the
-/// engine again from it, and the fretboard is read again from it. It is written only while the
-/// state is still the one it was made from: a project the host has loaded in the meantime
-/// stands, and the change is refused. A refused one changes nothing, the counter included; one
-/// equal to the present state is not written. For the editor's thread, never the audio thread's.
+/// wanted, from the project's state for that instrument, or [`Cause`] says why there is none.
+/// A wanted state is written as a host writes a loaded project, counted: the builder thread
+/// builds the engine again from it, and the fretboard is read again from it. It is written only
+/// while the state is still the one it was made from: a project the host has loaded in the
+/// meantime stands, and the change is refused. A refused one changes nothing, the counter
+/// included; one equal to the present state is not written. For the editor's thread, never the
+/// audio thread's.
 fn tuning_edit(
     params: &WingfretParams,
     name: &str,
     file: &str,
-    edit: impl FnOnce(&SavedState) -> Result<SavedState, String>,
-) -> Result<(), String> {
+    edit: impl FnOnce(&SavedState) -> Result<SavedState, Cause>,
+) -> Result<(), Refused> {
     let saved = params.state.read().map(|s| s.clone()).unwrap_or_default();
     let current = crate::state::resolve(saved.clone(), file, name, file).0;
-    let next = edit(&current)?;
+    let next = edit(&current).map_err(Refused::Cannot)?;
     if next == current {
         return Ok(());
     }
     if params.state.set_counted_if_unchanged(&saved, next) {
         Ok(())
     } else {
-        Err("The project changed while the tuning was being changed. Nothing was written.".into())
+        Err(Refused::Replaced)
     }
+}
+
+/// The line the window shows for a change it would not make, in a player's terms: a string is
+/// the one open at the note on its control, `shown` being the instrument as drawn.
+fn refusal_line(refused: &Refused, shown: &InstrumentDef) -> String {
+    let line = match refused {
+        Refused::Replaced => "The project changed while the tuning was being changed.".into(),
+        Refused::Cannot(Cause::NotATuning { name, strings }) => {
+            format!("\"{name}\" is not a tuning for an instrument with {strings} strings.")
+        }
+        Refused::Cannot(Cause::NoString { string }) => {
+            format!("The instrument has no string {}.", string + 1)
+        }
+        Refused::Cannot(Cause::Tuning(TuningError::NoStrings)) => {
+            "The instrument has no strings.".into()
+        }
+        Refused::Cannot(Cause::Tuning(TuningError::StringCount { given, strings })) => {
+            format!("There are semitones for {given} strings and the instrument has {strings}.")
+        }
+        Refused::Cannot(Cause::Tuning(TuningError::TooLow { string, .. })) => format!(
+            "The {} string would go below the lowest an instrument can be tuned to.",
+            string_open_at(shown, *string)
+        ),
+        Refused::Cannot(Cause::Tuning(TuningError::TooHigh { string, .. })) => format!(
+            "The {} string would go above the highest an instrument can be tuned to.",
+            string_open_at(shown, *string)
+        ),
+        Refused::Cannot(Cause::Tuning(TuningError::Tension {
+            string, tension, lo, hi, ..
+        })) => {
+            format!(
+                "The {} string would need {tension:.0} N of tension, where a string takes {lo:.0} to {hi:.0} N.",
+                string_open_at(shown, *string)
+            )
+        }
+    };
+    format!("Not changed: {line}")
+}
+
+/// A string as its control names it: open at E2. A string the instrument does not have is its
+/// number from the treble, as the file counts it.
+fn string_open_at(shown: &InstrumentDef, string: usize) -> String {
+    shown
+        .strings
+        .get(string)
+        .map_or_else(|| format!("string {}", string + 1), |d| note_label(d.note))
 }
 
 /// Keys the keyswitches take above their base: the articulations, then, when a keyboard is
@@ -422,8 +469,11 @@ impl SemitoneMemory {
         // Text. The toolkit commits it when the edit ends, by Enter or by losing focus. Escape
         // ends the edit too, and has taken the focus by the time the control is drawn in that
         // frame: the edit it ended is the one that had the focus last frame. The toolkit
-        // commits that text a frame later all the same, and that commit is dropped.
-        if frame.escape {
+        // commits that text a frame later all the same, and that commit is dropped. One memory
+        // serves every control of the row, each of which passes here once a frame.
+        // Every control sees the escape in that frame; the edit it ended is the one that had
+        // the focus, and only that control's pass here may arm the drop.
+        if frame.escape && self.editing == Some(string) {
             self.cancelled = self.editing;
         }
         if frame.has_focus {
@@ -560,7 +610,8 @@ impl NiceEguiApp for Editor {
                     self.refusal = tuning_edit(p, self.instruments[index], file, move |state| {
                         state.with_preset(file, name)
                     })
-                    .err();
+                    .err()
+                    .map(|why| refusal_line(&why, &self.inst));
                 }
                 let shown = self
                     .preset
@@ -652,13 +703,15 @@ impl NiceEguiApp for Editor {
                 self.refusal = tuning_edit(p, self.instruments[index], file, move |state| {
                     state.with_string_offset(file, string, semitones)
                 })
-                .err();
+                .err()
+                .map(|why| refusal_line(&why, &self.inst));
             }
             if back_to_preset {
                 self.refusal = tuning_edit(p, self.instruments[index], file, |state| {
                     state.with_preset_alone(file)
                 })
-                .err();
+                .err()
+                .map(|why| refusal_line(&why, &self.inst));
             }
             if let Some(line) = keyswitch_overlap(p, &self.inst) {
                 ui.label(egui::RichText::new(line).color(col::ACCENT));
@@ -1411,11 +1464,27 @@ mod tuning_tests {
         let why =
             tuning_edit(&params, "Wren", WREN_TOML, |s| s.with_preset(WREN_TOML, "C standard"))
                 .unwrap_err();
-        assert!(why.contains("string 5, the 1 from the bass"), "{why}");
+        assert_eq!(
+            why,
+            Refused::Cannot(Cause::Tuning(TuningError::TooLow {
+                string: 5,
+                ordinal: 1,
+                note: 22.0,
+                floor: 23.0
+            }))
+        );
         let why =
             tuning_edit(&params, "Wren", WREN_TOML, |s| s.with_string_offset(WREN_TOML, 5, -18))
                 .unwrap_err();
-        assert!(why.contains("below the lowest an instrument may be tuned"), "{why}");
+        assert_eq!(
+            why,
+            Refused::Cannot(Cause::Tuning(TuningError::TooLow {
+                string: 5,
+                ordinal: 1,
+                note: 22.0,
+                floor: 23.0
+            }))
+        );
         assert_eq!(*params.state.read().unwrap(), saved, "neither field changes");
         assert_eq!(params.state.sets(), sets, "and the engine is not asked for anything");
         // The preset already chosen is no change, and is not counted.
@@ -1480,7 +1549,7 @@ mod tuning_tests {
         ctx: egui::Context,
         at: Option<[egui::Pos2; 2]>,
         memory: SemitoneMemory,
-        stored: i8,
+        stored: [i8; 2],
         changes: Vec<SemitoneChange>,
         frames: Vec<(ControlFrame, i8)>,
     }
@@ -1493,7 +1562,7 @@ mod tuning_tests {
                 ctx,
                 at: None,
                 memory: SemitoneMemory::default(),
-                stored: 0,
+                stored: [0; 2],
                 changes: Vec::new(),
                 frames: Vec::new(),
             };
@@ -1514,7 +1583,7 @@ mod tuning_tests {
             self.ctx
                 .run_ui(input, |ui| {
                     ui.horizontal(|ui| {
-                        let mut value = memory.seed(0, *stored);
+                        let mut value = memory.seed(0, stored[0]);
                         let first = ui.add(
                             egui::DragValue::new(&mut value)
                                 .range(-24..=24)
@@ -1523,13 +1592,16 @@ mod tuning_tests {
                                 .update_while_editing(false),
                         );
                         let frame = ControlFrame::of(&first, ui);
-                        let change = memory.after(0, *stored, value, frame);
+                        let change = memory.after(0, stored[0], value, frame);
                         if let SemitoneChange::Write(_, semitones) = change {
-                            *stored = semitones;
+                            stored[0] = semitones;
                         }
                         changes.push(change);
                         frames.push((frame, value));
-                        let mut other = 0;
+                        // The next control goes through the same rule in the same frame, as
+                        // every control of the row does: what one remembers, the next must not
+                        // unset.
+                        let mut other = memory.seed(1, stored[1]);
                         let second = ui.add(
                             egui::DragValue::new(&mut other)
                                 .range(-24..=24)
@@ -1537,6 +1609,12 @@ mod tuning_tests {
                                 .prefix("B3 ")
                                 .update_while_editing(false),
                         );
+                        let change =
+                            memory.after(1, stored[1], other, ControlFrame::of(&second, ui));
+                        if let SemitoneChange::Write(_, semitones) = change {
+                            stored[1] = semitones;
+                        }
+                        changes.push(change);
                         if at.is_none() {
                             *at = Some([first.rect.center(), second.rect.center()]);
                         }
@@ -1675,7 +1753,7 @@ mod tuning_tests {
             "the toolkit commits what Escape ended"
         );
         assert_eq!(d.writes(), vec![(0, 19), (0, 12)]);
-        assert_eq!((d.stored, d.memory), (12, SemitoneMemory::default()));
+        assert_eq!((d.stored, d.memory), ([12, 0], SemitoneMemory::default()));
         // The edit after it is heard.
         d.click(at);
         d.typed("5");
@@ -1688,6 +1766,24 @@ mod tuning_tests {
         d.click(other);
         d.run(Vec::new());
         assert_eq!(d.writes(), vec![(0, 19), (0, 12), (0, 5), (0, 4)]);
+        // The other control edited and escaped. Every control sees the escape in that frame;
+        // the commit the toolkit makes afterwards is the edited control's, and is dropped,
+        // whichever control the row drew before it.
+        d.click(other);
+        d.typed("5");
+        d.key(egui::Key::Escape);
+        d.run(Vec::new());
+        d.run(Vec::new());
+        d.run(Vec::new());
+        assert_eq!(d.writes(), vec![(0, 19), (0, 12), (0, 5), (0, 4)]);
+        assert_eq!(d.stored, [4, 0]);
+        // What is typed on it and confirmed is written for it.
+        d.click(other);
+        d.typed("2");
+        d.key(egui::Key::Enter);
+        d.run(Vec::new());
+        assert_eq!(d.writes(), vec![(0, 19), (0, 12), (0, 5), (0, 4), (1, 2)]);
+        assert_eq!(d.memory, SemitoneMemory::default());
     }
 
     #[test]
@@ -1701,10 +1797,56 @@ mod tuning_tests {
             state.with_preset(WREN_TOML, "Drop D")
         })
         .unwrap_err();
-        assert!(why.starts_with("The project changed"), "{why}");
+        assert_eq!(why, Refused::Replaced);
         assert_eq!(*params.state.read().unwrap(), SavedState::new(NOCTULE_TOML));
         assert_eq!(params.state.sets(), sets + 1, "the host's set alone is counted");
         assert_eq!(tuning_view(&params, "Noctule", NOCTULE_TOML).preset, "Standard");
+    }
+
+    #[test]
+    fn a_refusal_is_worded_for_the_player_and_names_the_string_as_its_control_does() {
+        use TuningError::*;
+        let wren = SavedState::new(WREN_TOML).resolved(WREN_TOML).def;
+        let too_low = Refused::Cannot(Cause::Tuning(TooLow {
+            string: 5,
+            ordinal: 1,
+            note: 22.0,
+            floor: 23.0,
+        }));
+        assert_eq!(
+            refusal_line(&too_low, &wren),
+            "Not changed: The E2 string would go below the lowest an instrument can be tuned to."
+        );
+        // On a Wren in Drop D the same string is the one open at D2, as its control reads.
+        let drop_d = SavedState::new(WREN_TOML).with_preset(WREN_TOML, "Drop D").unwrap();
+        assert_eq!(
+            refusal_line(&too_low, &drop_d.resolved(WREN_TOML).def),
+            "Not changed: The D2 string would go below the lowest an instrument can be tuned to."
+        );
+        let tension = Refused::Cannot(Cause::Tuning(Tension {
+            string: 0,
+            ordinal: 6,
+            tension: 731.0,
+            lo: 10.0,
+            hi: 400.0,
+        }));
+        assert_eq!(
+            refusal_line(&tension, &wren),
+            "Not changed: The E4 string would need 731 N of tension, where a string takes 10 to 400 N."
+        );
+        let not_a_tuning = Refused::Cannot(Cause::NotATuning { name: "Drop A".into(), strings: 6 });
+        assert_eq!(
+            refusal_line(&not_a_tuning, &wren),
+            "Not changed: \"Drop A\" is not a tuning for an instrument with 6 strings."
+        );
+        assert_eq!(
+            refusal_line(&Refused::Replaced, &wren),
+            "Not changed: The project changed while the tuning was being changed."
+        );
+        assert_eq!(
+            refusal_line(&Refused::Cannot(Cause::NoString { string: 6 }), &wren),
+            "Not changed: The instrument has no string 7."
+        );
     }
 
     #[test]

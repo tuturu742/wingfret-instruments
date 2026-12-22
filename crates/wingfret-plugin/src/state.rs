@@ -138,8 +138,8 @@ impl SavedState {
     }
 
     /// This state under preset `name`, the per-string semitones kept as they are: the two
-    /// together must be playable, or the reason they are not, and then neither is changed.
-    pub fn with_preset(&self, default_toml: &str, name: &str) -> Result<SavedState, String> {
+    /// together must be playable, or [`Cause`] says why they are not, and then neither changes.
+    pub fn with_preset(&self, default_toml: &str, name: &str) -> Result<SavedState, Cause> {
         let next = SavedState { tuning: name.to_string(), ..self.clone() };
         next.tuned_or_refused(default_toml)
     }
@@ -152,10 +152,10 @@ impl SavedState {
         default_toml: &str,
         string: usize,
         semitones: i8,
-    ) -> Result<SavedState, String> {
+    ) -> Result<SavedState, Cause> {
         let mut offsets = self.offsets_shown(default_toml);
         if string >= offsets.len() {
-            return Err(format!("The instrument has no string {}.", string + 1));
+            return Err(Cause::NoString { string });
         }
         offsets[string] = semitones;
         if offsets.iter().all(|&semitone| semitone == 0) {
@@ -166,15 +166,14 @@ impl SavedState {
     }
 
     /// This state with its per-string semitones cleared and the preset as it was.
-    pub fn with_preset_alone(&self, default_toml: &str) -> Result<SavedState, String> {
+    pub fn with_preset_alone(&self, default_toml: &str) -> Result<SavedState, Cause> {
         let next = SavedState { string_offsets: Vec::new(), ..self.clone() };
         next.tuned_or_refused(default_toml)
     }
 
-    /// This state when its tuning can be played, else the cause as the reason it cannot: what
-    /// stands between a string and its pitch, without the sentence a loaded project adds to it.
-    /// The instrument's own warnings are not a refusal.
-    fn tuned_or_refused(&self, default_toml: &str) -> Result<SavedState, String> {
+    /// This state when its tuning can be played, else what stands between a string and its
+    /// pitch. The instrument's own warnings are not a refusal.
+    fn tuned_or_refused(&self, default_toml: &str) -> Result<SavedState, Cause> {
         match Self::under_tuning(
             self.load_instrument(default_toml),
             &self.tuning,
@@ -193,19 +192,23 @@ impl SavedState {
         stored: wingfret_instrument::Loaded,
         name: &str,
         offsets: &[i8],
-    ) -> (InstrumentDef, Vec<String>, Option<String>) {
+    ) -> (InstrumentDef, Vec<String>, Option<Cause>) {
         let mut warnings = stored.warnings;
         let strings = stored.def.strings.len();
         let mut semitones = match tuning::preset(name, strings) {
             Some(preset) => preset.by_string(),
             None if name == STANDARD => vec![0; strings],
             None => {
-                let cause = format!(
-                    "The tuning \"{}\" is not one for an instrument with {strings} strings.",
+                warnings.push(format!(
+                    "The tuning \"{}\" is not one for an instrument with {strings} strings. \
+                     The instrument plays in its own tuning.",
                     name
+                ));
+                return (
+                    stored.def,
+                    warnings,
+                    Some(Cause::NotATuning { name: name.to_string(), strings }),
                 );
-                warnings.push(format!("{cause} The instrument plays in its own tuning."));
-                return (stored.def, warnings, Some(cause));
             }
         };
         if !offsets.is_empty() && offsets.len() != strings {
@@ -230,12 +233,11 @@ impl SavedState {
                 (retuned.def, warnings, None)
             }
             Err(why) => {
-                let cause = why.to_string();
                 warnings.push(format!(
                     "The tuning could not be put on the instrument, which plays in its own \
                      tuning: {why}"
                 ));
-                (stored.def, warnings, Some(cause))
+                (stored.def, warnings, Some(Cause::Tuning(why)))
             }
         }
     }
@@ -250,6 +252,28 @@ impl SavedState {
             loaded
         })
     }
+}
+
+/// Why a tuning could not be put on an instrument as it is stored. A loaded project is told
+/// in a sentence built from it; a change refused at the controls is told in the window's words,
+/// which name the string as the player sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cause {
+    /// A name the instrument's string count has no preset for.
+    NotATuning { name: String, strings: usize },
+    /// There is no string of that number, in the file's order.
+    NoString { string: usize },
+    /// What the instrument cannot be tuned to, as [`tuning::retune`] names it.
+    Tuning(tuning::TuningError),
+}
+
+/// Why a change of tuning made from the window was not made.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refused {
+    /// The tuning cannot be put on the instrument, and nothing was written.
+    Cannot(Cause),
+    /// The host loaded another project while the change was being made, and that stands.
+    Replaced,
 }
 
 /// A field saved with the project that counts how often the host sets it (a project or preset
@@ -612,36 +636,37 @@ mod tests {
 
     #[test]
     fn a_preset_the_kept_semitones_would_make_unplayable_is_refused_whole() {
+        use tuning::TuningError::*;
         // Standard with the low string at 26 plays, and so does C standard by itself. Together
         // they would take the string to MIDI 22, under the lowest an instrument may be tuned to.
         let saved =
             SavedState { string_offsets: vec![0, 0, 0, 0, 0, -14], ..SavedState::new(WREN) };
         assert!(SavedState::new(WREN).with_preset(WREN, "C standard").is_ok());
-        let why = saved.with_preset(WREN, "C standard").unwrap_err();
-        assert!(why.contains("string 5, the 1 from the bass"), "{why}");
-        assert!(why.contains("below the lowest an instrument may be tuned"), "{why}");
-        assert!(
-            !why.contains("plays in its own tuning"),
-            "a refusal is not a loaded project: {why}"
+        assert_eq!(
+            saved.with_preset(WREN, "C standard").unwrap_err(),
+            Cause::Tuning(TooLow { string: 5, ordinal: 1, note: 22.0, floor: 23.0 })
         );
         // A semitone too far for the string as it is tuned, a preset the string count does not
         // have, and a string the instrument does not have.
-        let why = saved.with_string_offset(WREN, 5, -18).unwrap_err();
-        assert!(why.contains("string 5, the 1 from the bass"), "{why}");
-        let why = saved.with_preset(WREN, "Drop A").unwrap_err();
-        assert!(why.contains("not one for an instrument with 6 strings"), "{why}");
+        assert_eq!(
+            saved.with_string_offset(WREN, 5, -18).unwrap_err(),
+            Cause::Tuning(TooLow { string: 5, ordinal: 1, note: 22.0, floor: 23.0 })
+        );
+        assert_eq!(
+            saved.with_preset(WREN, "Drop A").unwrap_err(),
+            Cause::NotATuning { name: "Drop A".into(), strings: 6 }
+        );
         assert_eq!(
             saved.with_string_offset(WREN, 6, 1).unwrap_err(),
-            "The instrument has no string 7."
+            Cause::NoString { string: 6 }
         );
         // The high E, as the keyboard probe of 18:11Z typed it: twelve semitones up is within
         // its tension, nineteen are not.
         assert!(saved.with_string_offset(WREN, 0, 12).is_ok());
-        let why = saved.with_string_offset(WREN, 0, 19).unwrap_err();
-        assert!(
-            why.contains("string 0, the 6 from the bass") && why.contains("N at that pitch"),
-            "{why}"
-        );
+        assert!(matches!(
+            saved.with_string_offset(WREN, 0, 19).unwrap_err(),
+            Cause::Tuning(Tension { string: 0, ordinal: 6, .. })
+        ));
     }
 
     #[test]
