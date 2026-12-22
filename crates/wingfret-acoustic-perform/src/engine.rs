@@ -18,8 +18,8 @@ use crate::variation::Captured;
 use wingfret_acoustic_def::{
     AcousticDef, AcousticEvent, AcousticExcitation, AcousticExcitationKind, AcousticTermination,
     AcousticVoiceBank, BodyKnock, BridgePortOutput, CONTROL_GRID_SAMPLES, Control, ControlChange,
-    Controls, CourseIndex, Gesture, Glide, MAX_COURSES, MAX_MEMBERS, Note, NoteTarget, OutputBuses,
-    RenderCounters, RenderHarness, Stroke, Timed, Transducers, Transport,
+    Controls, CourseIndex, Gesture, Glide, MAX_COURSES, MAX_MEMBERS, Main, Note, NoteTarget,
+    OutputBuses, RenderCounters, RenderHarness, Stroke, Timed, Transducers, Transport,
 };
 
 /// Largest pitch offset from bend, note tuning and pair detune together, in semitones: a wave
@@ -127,6 +127,7 @@ pub struct Engine<B, T> {
     sweep_end: Option<u64>,
     damp_after_sweep: [Option<f32>; MAX_COURSES],
     port: Vec<BridgePortOutput>,
+    discard: Vec<f32>,
     released: [Entry; LEDGER_CAPACITY],
     group: [Attack; MAX_COURSES],
     gathered: usize,
@@ -1150,6 +1151,7 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
             sweep_end: None,
             damp_after_sweep: [None; MAX_COURSES],
             port: vec![BridgePortOutput::default(); max_block],
+            discard: vec![0.0; max_block],
             released: [BLANK; LEDGER_CAPACITY],
             group: [NO_ATTACK; MAX_COURSES],
             gathered: 0,
@@ -1213,9 +1215,85 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
         transport: Transport,
         changes: &[Timed<ControlChange>],
         events: &[Timed<AcousticEvent>],
-        mut out: OutputBuses<'_>,
+        out: OutputBuses<'_>,
     ) -> Result<(), RenderError> {
         let frames = out.checked_len().ok_or(RenderError::Layout)?;
+        self.render_block(transport, changes, events, frames, Some(out))
+    }
+
+    fn counters(&self) -> RenderCounters {
+        self.counters
+    }
+
+    fn latency_samples(&self) -> u32 {
+        0
+    }
+
+    fn is_silent(&self) -> bool {
+        self.carried_events.iter().all(Option::is_none)
+            && self.pairs.next_due().is_none()
+            && self.sweep_end.is_none()
+            && self.bank.is_silent()
+            && self.transducers.is_silent()
+    }
+
+    fn reset(&mut self) {
+        // Controls keep the values they have now; unfinished ramps stop where they are.
+        self.ramps.fill(None);
+        self.bank.reset();
+        self.transducers.reset();
+        self.bank.set_reference_hz(self.controls.get(Control::ReferenceHz));
+        // The control keeps its value over a reset, so the palm goes back on. Whether the bank
+        // cleared it or kept it, it then agrees with the control.
+        if self.controls.get(Control::PalmMute) > 0.0 {
+            self.send_palm_mute();
+        }
+        self.pairs.reset();
+        self.ledger.reset();
+        self.course = [IDLE; MAX_COURSES];
+        self.pedal = [false; 16];
+        self.hand = None;
+        self.bend_st = [0.0; 16];
+        self.cancel_sweep();
+        self.gathered = 0;
+        self.carried_events = [None; CARRY_EVENTS];
+        self.carried_changes = [None; CARRY_CHANGES];
+        self.clock = 0;
+        self.random = self.seed;
+        self.attacks = 0;
+        self.epoch = 0;
+        self.member_struck_at = [None; MAX_MEMBERS];
+        self.member_frets = [0; MAX_MEMBERS];
+        self.member_partial = [0; MAX_MEMBERS];
+        self.member_offset_st = [0.0; MAX_MEMBERS];
+        self.last_knock_at = None;
+        self.last_strum = None;
+        self.counters = RenderCounters::default();
+        self.diagnostics = Diagnostics::default();
+    }
+}
+
+impl<B: AcousticVoiceBank, T: Transducers> Engine<B, T> {
+    /// Advance the same timeline and transducer history when a host cannot accept audio.
+    /// Use the normal span boundaries even for blocks larger than the prepared capacity.
+    pub fn render_discard(
+        &mut self,
+        transport: Transport,
+        changes: &[Timed<ControlChange>],
+        events: &[Timed<AcousticEvent>],
+        frames: usize,
+    ) -> Result<(), RenderError> {
+        self.render_block(transport, changes, events, frames, None)
+    }
+
+    fn render_block(
+        &mut self,
+        transport: Transport,
+        changes: &[Timed<ControlChange>],
+        events: &[Timed<AcousticEvent>],
+        frames: usize,
+        mut out: Option<OutputBuses<'_>>,
+    ) -> Result<(), RenderError> {
         if transport.jump {
             // Seek: nothing pending may sound, ringing strings keep ringing. Attacks the
             // previous timeline left on a block boundary or in a call with no frames are
@@ -1326,7 +1404,12 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
             }
             let port = &mut self.port[..n];
             self.bank.render_port(port);
-            let span = out.span(done, n).ok_or(RenderError::Layout)?;
+            let span = match &mut out {
+                Some(out) => out.span(done, n).ok_or(RenderError::Layout)?,
+                None => {
+                    OutputBuses { main: Main::Mono(&mut self.discard[..n]), mic: None, piezo: None }
+                }
+            };
             self.transducers.process(port, &self.controls.mic(), span);
             self.clock += n as u64;
             done += n;
@@ -1349,57 +1432,6 @@ impl<B: AcousticVoiceBank, T: Transducers> RenderHarness for Engine<B, T> {
             }
         }
         Ok(())
-    }
-
-    fn counters(&self) -> RenderCounters {
-        self.counters
-    }
-
-    fn latency_samples(&self) -> u32 {
-        0
-    }
-
-    fn is_silent(&self) -> bool {
-        self.carried_events.iter().all(Option::is_none)
-            && self.pairs.next_due().is_none()
-            && self.sweep_end.is_none()
-            && self.bank.is_silent()
-            && self.transducers.is_silent()
-    }
-
-    fn reset(&mut self) {
-        // Controls keep the values they have now; unfinished ramps stop where they are.
-        self.ramps.fill(None);
-        self.bank.reset();
-        self.transducers.reset();
-        self.bank.set_reference_hz(self.controls.get(Control::ReferenceHz));
-        // The control keeps its value over a reset, so the palm goes back on. Whether the bank
-        // cleared it or kept it, it then agrees with the control.
-        if self.controls.get(Control::PalmMute) > 0.0 {
-            self.send_palm_mute();
-        }
-        self.pairs.reset();
-        self.ledger.reset();
-        self.course = [IDLE; MAX_COURSES];
-        self.pedal = [false; 16];
-        self.hand = None;
-        self.bend_st = [0.0; 16];
-        self.cancel_sweep();
-        self.gathered = 0;
-        self.carried_events = [None; CARRY_EVENTS];
-        self.carried_changes = [None; CARRY_CHANGES];
-        self.clock = 0;
-        self.random = self.seed;
-        self.attacks = 0;
-        self.epoch = 0;
-        self.member_struck_at = [None; MAX_MEMBERS];
-        self.member_frets = [0; MAX_MEMBERS];
-        self.member_partial = [0; MAX_MEMBERS];
-        self.member_offset_st = [0.0; MAX_MEMBERS];
-        self.last_knock_at = None;
-        self.last_strum = None;
-        self.counters = RenderCounters::default();
-        self.diagnostics = Diagnostics::default();
     }
 }
 
