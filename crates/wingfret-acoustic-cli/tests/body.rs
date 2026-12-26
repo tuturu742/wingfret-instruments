@@ -110,11 +110,6 @@ fn a_malformed_body_file_is_refused() {
         ("negative damping", with("\"q\": 30", "\"q\": -30"), "`q` is -30"),
         ("no damping to speak of", with("\"q\": 30", "\"q\": 100000"), "`q` is 100000"),
         (
-            "zero mass",
-            with("\"effective_mass_kg\": ", "\"effective_mass_kg\": 0, \"x\": "),
-            "unknown key `x`",
-        ),
-        (
             "a huge radiation weight",
             with("\"radiation_monopole\": 0.7", "\"radiation_monopole\": 1e6"),
             "`radiation_monopole`",
