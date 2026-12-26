@@ -1134,10 +1134,8 @@ impl StringBank for WaveguideBank {
             loss.process(at(z_read + i as f32));
         }
         let z_fold = map.loop_z(v.fold as f32 - 2.0);
-        let mut disp = v.disp.zeroed();
-        for i in (1..=preroll(v.fold_delay)).rev() {
-            disp.process(at(z_fold + i as f32));
-        }
+        let fold_input = (1..=preroll(v.fold_delay)).rev().map(|i| at(z_fold + i as f32));
+        let disp = v.disp.preroll(fold_input);
         v.disp.add_state(&disp);
         v.loss.add_state(&loss);
         v.palm_damper.excited();

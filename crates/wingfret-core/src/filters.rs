@@ -252,6 +252,45 @@ impl Dispersion {
         Self { a, a_target: a, a_left: 0, x1: [0.0; MAX_ALLPASS], y1: [0.0; MAX_ALLPASS], ..*self }
     }
 
+    /// Warm a fresh cascade at the ramp target without changing the ringing filter.
+    /// Only the final state is needed when adding a pluck to the delay line.
+    pub(crate) fn preroll(&self, samples: impl Iterator<Item = f32>) -> Self {
+        let mut result = self.zeroed();
+        // Short cascades cost less in the ordinary sample loop.
+        if self.stages < 10 {
+            for sample in samples {
+                result.process(sample);
+            }
+            return result;
+        }
+        let a = result.a;
+        let mut x = [0.0; MAX_ALLPASS];
+        let mut y = [0.0; MAX_ALLPASS];
+        // Stagger stage i by i samples so all stages can advance in parallel.
+        // Each stage takes the previous output of its neighbour. The leading
+        // zeros leave the initially silent stages at rest.
+        for sample in samples {
+            let mut next = [0.0; MAX_ALLPASS];
+            next[0] = sample;
+            next[1..].copy_from_slice(&y[..MAX_ALLPASS - 1]);
+            for i in 0..MAX_ALLPASS {
+                y[i] = a * next[i] + x[i] - a * y[i];
+            }
+            x = next;
+        }
+        // Drain the pending samples. Walk backwards to read each predecessor
+        // before it advances. Stage i needs exactly i more steps.
+        for start in 1..self.stages {
+            for i in (start..self.stages).rev() {
+                y[i] = a * y[i - 1] + x[i] - a * y[i];
+                x[i] = y[i - 1];
+            }
+        }
+        result.x1[..self.stages].copy_from_slice(&x[..self.stages]);
+        result.y1[..self.stages].copy_from_slice(&y[..self.stages]);
+        result
+    }
+
     /// Jumps to the coefficient a ramp is heading for (safe on a silent string).
     pub fn finish_ramp(&mut self) {
         if self.a_left > 0 {
@@ -534,6 +573,32 @@ impl OnePole {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staggered_preroll_matches_scalar_state() {
+        for stages in 0..=MAX_ALLPASS {
+            for a in [-0.95, -0.5, 0.0, 0.3, 0.95] {
+                let mut filter = Dispersion::default();
+                filter.set(-0.2, stages, 0);
+                filter.process(0.8);
+                filter.set(a, stages, 32);
+                filter.process(0.25);
+                for len in [0, 1, 2, 7, 15, 16, 17, 64, 127, 2048, 4096] {
+                    let samples = (0..len).map(|i| ((i * 13 % 47) as f32 - 23.0) / 23.0);
+                    let mut expected = filter.zeroed();
+                    for v in samples.clone() {
+                        expected.process(v);
+                    }
+                    let actual = filter.preroll(samples);
+                    assert_eq!(expected.a.to_bits(), actual.a.to_bits());
+                    assert_eq!(actual.a_left, 0);
+                    assert_eq!(actual.stages, stages);
+                    assert_eq!(expected.x1.map(f32::to_bits), actual.x1.map(f32::to_bits));
+                    assert_eq!(expected.y1.map(f32::to_bits), actual.y1.map(f32::to_bits));
+                }
+            }
+        }
+    }
 
     #[test]
     fn loss_filter_is_passive_and_hits_targets() {
