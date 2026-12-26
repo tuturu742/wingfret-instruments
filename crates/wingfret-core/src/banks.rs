@@ -17,6 +17,13 @@ use crate::bank::{
 use crate::{Capacity, ModalBank, WaveguideBank};
 use wingfret_instrument::InstrumentDef;
 
+const SECOND_PLANE: Plane = Plane {
+    t60_scale: SECOND_PLANE_T60_SCALE,
+    inharmonicity_scale: SECOND_PLANE_INHARMONICITY_SCALE,
+    detune_hz: SECOND_PLANE_DETUNE_HZ,
+    max_hz: SECOND_PLANE_MAX_HZ,
+};
+
 /// Which string model plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BankKind {
@@ -79,6 +86,13 @@ impl Banks {
         self.kind
     }
 
+    /// Fit both open-string planes during engine construction, even if beating
+    /// starts disabled. Never run this from a control change or audio callback.
+    pub fn prepare_open_dispersion(&mut self) {
+        self.wave.prepare_open_dispersion(&Plane::default());
+        self.wave2.prepare_open_dispersion(&SECOND_PLANE);
+    }
+
     /// Choose the playing bank. Real-time safe.
     pub fn set_kind(&mut self, kind: BankKind) {
         if kind == self.kind {
@@ -109,12 +123,7 @@ impl Banks {
             Plane { t60_scale: 1.0 + (FIRST_PLANE_T60_SCALE - 1.0) * amount, ..Plane::default() };
         self.wave.set_plane(first);
         self.modal.set_plane(first);
-        let second = Plane {
-            t60_scale: SECOND_PLANE_T60_SCALE,
-            inharmonicity_scale: SECOND_PLANE_INHARMONICITY_SCALE,
-            detune_hz: SECOND_PLANE_DETUNE_HZ,
-            max_hz: SECOND_PLANE_MAX_HZ,
-        };
+        let second = SECOND_PLANE;
         self.wave2.set_plane(second);
         self.modal2.set_plane(second);
         if was_off {

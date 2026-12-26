@@ -290,6 +290,7 @@ impl Engine {
         let mut bank = Banks::new();
         bank.prepare(fs, &caps);
         bank.set_instrument(&inst);
+        bank.prepare_open_dispersion();
         let settings = EngineSettings::default();
         let mut e = Self {
             n: inst.strings.len().min(MAX_STRINGS),

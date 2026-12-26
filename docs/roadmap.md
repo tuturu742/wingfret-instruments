@@ -329,10 +329,11 @@ regression fixtures and the CPU baseline remain open. The event lists for the ba
 in `fixtures/electric/a0a`: Wren, Noctule and Vesper at the cadence of the acoustic sustain lists.
 
 The [callback timing runner](callback-cost.md) measures the electric engine at 48 and 96 kHz.
-Investigate Wren's first callback on a fresh engine at 96 kHz with 32 frames.
-In a local five-run check it exceeded the 333 µs deadline four times, while
-all subsequent callbacks met it. Profile startup separately and keep the first
-callback in the full-run deadline check. Record stable runs on the reference
+The electric engine prepares open-string dispersion fits for both vibration planes
+during construction. In short local probes at 96 kHz with 32 frames, Wren's median
+first callback fell below the 333 µs deadline. Noctule and Vesper still exceeded
+it. Profile the remaining first-note work and check the full runs on all three.
+Record stable runs on the reference
 machine before extracting shared DSP.
 
 ## Plugin identities

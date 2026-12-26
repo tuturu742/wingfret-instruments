@@ -40,7 +40,8 @@ Per-run involuntary thread switches include the output checks between callbacks.
 load averages, logical CPU busy fractions (including the worker), sibling IDs, energy
 preference and roughly once-per-second frequency samples give context across warmup and
 measurement. Missing counters or frequency readings indicate unavailable data. These
-observations cannot attribute a specific miss to another process.
+observations cannot attribute a specific miss to another process. Compare clock
+frequencies before comparing callback times, even when both runs are stable.
 
 ## Reading the result
 
