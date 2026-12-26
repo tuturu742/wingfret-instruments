@@ -28,3 +28,10 @@ clap.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+serde_json = "1"
+
+[[example]]
+name = "callback_cost"
+test = true
