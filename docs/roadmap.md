@@ -328,6 +328,9 @@ than one FFT bin. Shared partial decay measurements with fit quality, electric
 regression fixtures and the CPU baseline remain open. The event lists for the baseline are
 in `fixtures/electric/a0a`: Wren, Noctule and Vesper at the cadence of the acoustic sustain lists.
 
+The [callback timing runner](callback-cost.md) measures the electric engine at 48 and 96 kHz.
+Record stable runs on the reference machine before extracting shared DSP.
+
 ## Plugin identities
 
 A0c adds a data-only registry for the existing electric bundle and reserves
