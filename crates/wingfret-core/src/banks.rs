@@ -269,3 +269,37 @@ impl StringBank for Banks {
                 })
     }
 }
+
+#[test]
+fn first_pluck_reuses_matching_open_fits_on_both_planes() {
+    for text in [
+        include_str!("../../../instruments/wren.toml"),
+        include_str!("../../../instruments/noctule.toml"),
+        include_str!("../../../instruments/vesper.toml"),
+    ] {
+        let inst = wingfret_instrument::parse(text).unwrap().def;
+        for rate in [48_000.0, 96_000.0] {
+            let caps = Capacity::for_rate(128, rate);
+            let mut out = BankOutput::new(&caps);
+            for (prepare, capo, expected) in [(false, 0.0, 1), (true, 0.0, 0), (true, 3.0, 1)] {
+                let mut bank = Banks::new();
+                bank.prepare(rate, &caps);
+                bank.set_instrument(&inst);
+                if prepare {
+                    bank.prepare_open_dispersion();
+                }
+                // Beating may be enabled after preparation. Every open string
+                // participates in bridge coupling, even on a single pluck.
+                bank.set_beating(1.0);
+                bank.set_capo(capo);
+                bank.excite(0, &Excitation::pick(0.09, 1.0));
+                bank.process(&Taps::single(0.1), &mut out, 32);
+                for plane in [&bank.wave, &bank.wave2] {
+                    for &count in &plane.live_fits[..inst.strings.len()] {
+                        assert_eq!(count, expected, "rate {rate}, prepared {prepare}, capo {capo}");
+                    }
+                }
+            }
+        }
+    }
+}

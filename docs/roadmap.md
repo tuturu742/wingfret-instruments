@@ -324,16 +324,17 @@ A0a moved the CLI analysis functions to `wingfret-measure`. The original
 `wingfret_cli::analysis` API keeps Blackman-Harris windowing. Acoustic tests can
 select a symmetric Hann window with `Spectrum::with_window`. Peak searches check
 the interpolated frequency against the requested bounds, even for bands narrower
-than one FFT bin. Shared partial decay measurements with fit quality, electric
-regression fixtures and the CPU baseline remain open. The event lists for the baseline are
-in `fixtures/electric/a0a`: Wren, Noctule and Vesper at the cadence of the acoustic sustain lists.
+than one FFT bin. Shared partial decay measurements with fit quality
+remain open.
 
-The [callback timing runner](callback-cost.md) measures the electric engine at 48 and 96 kHz.
-The electric engine prepares open-string dispersion fits for both vibration planes
-during construction. For long dispersion filters, the pluck now warms the
-stages in parallel. Verify full runs on Wren, Noctule and Vesper at both rates,
-including the first callback. Record stable runs on the reference machine
-before extracting shared DSP.
+The electric fixtures in `fixtures/electric/a0a` now have a
+[stable timing baseline](callback-cost.md#electric-reference-run) for Wren,
+Noctule and Vesper at 48 and 96 kHz, including the first callback.
+The engine prepares open-string dispersion fits for both vibration planes
+during construction and warms long cascades in parallel at each pluck.
+Before extracting shared DSP, compare on the same core at comparable frequencies.
+Lower clock speeds and first plucks after retuning or adding a capo still need
+separate measurements.
 
 ## Plugin identities
 
