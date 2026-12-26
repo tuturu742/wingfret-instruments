@@ -1,8 +1,31 @@
 # Wingfret Guitars: roadmap
 
 What is still to do, most useful first within each part. `docs/implementation-plan.md` records how the
-milestones were built. Last updated 2026-12-16 after the bass and Noctule sustain fits,
+milestones were built. Last updated 2026-12-26 with the owner's acceptance criteria,
 version 0.1.0, no release tag.
+
+## 0. Acceptance criteria
+
+Set by the owner on 2026-12-26. Every part below serves these two.
+
+1. **Recreate in Spinus some of the famous orchestral symphonies.** That takes tens of
+   instruments, up to almost a hundred. It is taxing on the CPU, and a long render time is
+   acceptable. Spinus may be changed for it, by request or directly.
+2. **Play symphonic metal as well.** Orchestras rarely use electric guitars, bass and drums, so
+   symphonic metal parts belong beside the symphonies: existing material may be used, or parts
+   composed for the project.
+
+The creation and the arrangement of the symphonies and of the symphonic metal parts is one
+teammate's task.
+
+Not settled yet, each for the owner or the coordinator:
+
+- which symphonies, and what a recreation has to match to count as one;
+- what may be kept in the repository: a composition, its editions and its recordings carry
+  separate rights, and nothing third-party is named or tracked here;
+- what Spinus needs to hold that many instruments and to render for that long, and how a change
+  to it is asked for and reviewed;
+- which instrument families this brings forward: the orchestral families are proposals today.
 
 ## 1. Where the sound stands
 
