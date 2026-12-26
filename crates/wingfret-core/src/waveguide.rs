@@ -146,6 +146,21 @@ impl StringParams {
     }
 }
 
+/// A voice is rebuilt when the sample rate changes. The remaining inputs
+/// to the fit must match exactly, including detuning and string stiffness.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DispersionInputs {
+    b: f64,
+    hz: f64,
+    stages: usize,
+}
+
+impl DispersionInputs {
+    fn fit(self, fs: f64) -> DispersionDesign {
+        design_dispersion(self.b, self.hz, fs, self.stages, fs / self.hz)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Voice {
     line: DelayLine,
@@ -179,6 +194,7 @@ struct Voice {
     dirty: bool,
     coef_semis: f32,
     disp_semis: f32,
+    open_fit: Option<(DispersionInputs, DispersionDesign)>,
     disp_design: DispersionDesign,
     disp_valid: bool,
     /// Loop filter delays at partial 1: all of them, the bridge end's (loss, junction) and the
@@ -274,6 +290,7 @@ impl Voice {
             dirty: true,
             coef_semis: 0.0,
             disp_semis: 0.0,
+            open_fit: None,
             disp_design: DispersionDesign::NONE,
             disp_valid: false,
             filt_delay: 0.0,
@@ -453,13 +470,24 @@ impl WaveguideBank {
         self.capo + stop + bend + p.intonation_cents * 0.01 * stop.clamp(0.0, 1.0)
     }
 
+    pub(crate) fn prepare_open_dispersion(&mut self, plane: &Plane) {
+        for s in 0..self.n {
+            let p = self.base[s].strings(self.heavy).in_plane(plane, s);
+            let inputs = DispersionInputs {
+                b: p.b_open as f64,
+                hz: midi_to_hz(p.open_note, self.a4_hz) as f64,
+                stages: p.max_stages,
+            };
+            self.voices[s].open_fit = Some((inputs, inputs.fit(self.fs as f64)));
+        }
+    }
+
     fn update_coefs(&mut self, s: usize) {
         let fs = self.fs as f64;
         let p = self.params[s];
         let v = &self.voices[s];
         let semis = self.semis(s, v.stop.cur, v.bend.cur);
         let f1 = self.open_hz[s] as f64 * (semis as f64 / 12.0).exp2();
-        let n_total = fs / f1;
         let stop_loss = fretted_loss(self.fretted_decay_per_khz, v.termination, f1 as f32);
         let (t60_lo, t60_hi) = decay_times(
             p.t60_low,
@@ -476,7 +504,11 @@ impl WaveguideBank {
             let frets = (self.capo + v.stop.cur) as f64;
             let ratio = (v.bend.cur as f64 / 12.0).exp2();
             let b = p.b_open as f64 * (frets / 6.0).exp2() / (ratio * ratio);
-            design_dispersion(b, f1, fs, p.max_stages, n_total)
+            let inputs = DispersionInputs { b, hz: f1, stages: p.max_stages };
+            match v.open_fit {
+                Some((key, fit)) if key == inputs => fit,
+                _ => inputs.fit(fs),
+            }
         } else {
             v.disp_design
         };
@@ -1584,6 +1616,39 @@ mod tests {
         b.prepare(48_000.0, &Capacity::standard(256));
         b.set_instrument(&inst);
         b
+    }
+
+    #[test]
+    fn prepared_dispersion_matches_live_fits_after_control_changes() {
+        let baseline = bank();
+        let mut prepared = baseline.clone();
+        prepared.prepare_open_dispersion(&Plane::default());
+        let caps = Capacity::standard(256);
+        let taps = Taps::single(0.1);
+        for case in 0..6 {
+            let render = |mut b: WaveguideBank| {
+                b.reset(0);
+                match case {
+                    0 => (),
+                    1 => b.set_reference_pitch(432.0),
+                    2 => b.set_capo(3.0),
+                    3 => b.set_stop(0, Stop::fret(7.0), Glide::INSTANT),
+                    4 => b.set_tension(0, 1.01, Glide::INSTANT),
+                    _ => b.set_heavy_strings(true),
+                }
+                b.excite(0, &Excitation::pick(0.12, 0.8));
+                let mut out = BankOutput::new(&caps);
+                for _ in 0..4 {
+                    b.process(&taps, &mut out, 256);
+                }
+                (b.voices[0].disp_design, out)
+            };
+            let (design, expected) = render(baseline.clone());
+            let (actual, output) = render(prepared.clone());
+            assert_eq!(design, actual);
+            assert_eq!(output.tap(0, 0), expected.tap(0, 0));
+            assert_eq!(output.bridge(), expected.bridge());
+        }
     }
 
     #[test]
