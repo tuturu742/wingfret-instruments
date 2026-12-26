@@ -330,11 +330,10 @@ in `fixtures/electric/a0a`: Wren, Noctule and Vesper at the cadence of the acous
 
 The [callback timing runner](callback-cost.md) measures the electric engine at 48 and 96 kHz.
 The electric engine prepares open-string dispersion fits for both vibration planes
-during construction. In short local probes at 96 kHz with 32 frames, Wren's median
-first callback fell below the 333 µs deadline. Noctule and Vesper still exceeded
-it. Profile the remaining first-note work and check the full runs on all three.
-Record stable runs on the reference
-machine before extracting shared DSP.
+during construction. For long dispersion filters, the pluck now warms the
+stages in parallel. Verify full runs on Wren, Noctule and Vesper at both rates,
+including the first callback. Record stable runs on the reference machine
+before extracting shared DSP.
 
 ## Plugin identities
 
