@@ -6,19 +6,26 @@ version 0.1.0, no release tag.
 
 ## 0. Acceptance criteria
 
-Set out by the owner on 2026-12-26, and recorded here as proposed until the owner confirms
-them to the team. Every part below would serve these two.
+Set out by the owner on 2026-12-26 and confirmed to the team the same day. Every part below
+serves these.
 
-1. **Recreate in Spinus some of the famous orchestral symphonies:** a large offline render,
-   with tens of instruments and up to almost a hundred. It is taxing on the CPU, and a long
-   render time is acceptable.
+The instruments are accepted when they are suitable for grand symphonies and for metal.
+
+1. **Recreate in Spinus some famous orchestral symphonies:** a large offline render, with
+   tens of instruments and up to almost a hundred, and a long render time acceptable. About
+   five classic symphonies, not all necessarily in one, chosen to show as many instruments as
+   possible; which ones is the team's choice.
 2. **Symphonic metal parts as well,** since orchestras rarely use electric guitars, bass and
    drums: coverage for those beside the symphonies.
 
-Not settled yet, each for the owner or the coordinator:
+A Spinus project needs Spinus to open, so the projects stay local. Renders may be kept in the
+repository to show what the instruments can do; that is optional.
 
-- which symphonies, and what a recreation has to match to count as one;
-- which instrument families this brings forward: the orchestral families are proposals today;
+Still open for the coordinator:
+
+- what a recreation has to match to count as one;
+- which instrument families this brings forward, and when: the orchestral families are proposals
+  today, and the owner expects the goal to be some weeks off;
 - for planning, the number of loaded instances apart from the peak of simultaneously active
   voices, and, for a fixed workload, the render duration, the peak memory and repeatability.
 
