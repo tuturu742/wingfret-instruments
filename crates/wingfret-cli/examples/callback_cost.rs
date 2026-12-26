@@ -35,12 +35,35 @@ fn summarize(ns: &mut [u64], rate: usize, frames: usize) -> Value {
     })
 }
 
+fn timing(ns: &mut [u64], rate: usize, frames: usize) -> Value {
+    // Capture startup before either summary sorts its input.
+    let first = summarize(&mut ns[..1], rate, frames);
+    let steady = summarize(&mut ns[1..], rate, frames);
+    let mut full = summarize(ns, rate, frames);
+    full["first_callback_us"] = first["max_us"].clone();
+    full["first_callback_missed"] = json!(first["missed_deadlines"] == 1);
+    full["steady_state"] = steady;
+    full
+}
+
+fn switches() -> Option<u64> {
+    std::fs::read_to_string("/proc/thread-self/status")
+        .ok()?
+        .lines()
+        .find_map(|s| s.strip_prefix("nonvoluntary_ctxt_switches:"))?
+        .trim()
+        .parse()
+        .ok()
+}
+
 fn run(engine: &mut Engine, mut events: &[Event], frames: usize, seconds: usize) -> Value {
     let rate = engine.sample_rate() as usize;
     let mut buffer = vec![0.; frames];
     let mut times = vec![0_u64; seconds * rate / frames];
     let mut voices = 0;
     let mut peak = 0.0_f32;
+    let mut checksum = 0xcbf29ce484222325_u64;
+    let before = switches();
     for (i, time) in times.iter_mut().enumerate() {
         let start = Instant::now();
         callback(engine, &mut buffer, i * frames, &mut events);
@@ -48,11 +71,17 @@ fn run(engine: &mut Engine, mut events: &[Event], frames: usize, seconds: usize)
         for &sample in &buffer {
             assert!(sample.is_finite(), "non-finite output");
             peak = peak.max(sample.abs());
+            for byte in sample.to_bits().to_le_bytes() {
+                checksum = (checksum ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+            }
         }
         voices = voices.max(engine.view().frets.iter().flatten().count());
     }
-    assert!(peak > 0. && voices == engine.string_count(), "fixture did not sound all strings");
-    let mut result = summarize(&mut times, rate, frames);
+    let preemptions = switches().zip(before).map(|(end, start)| end - start);
+    assert!(peak > 0. && voices == engine.string_count(), "silent fixture or missing held strings");
+    let mut result = timing(&mut times, rate, frames);
+    result["involuntary_context_switches"] = json!(preemptions);
+    result["audio_fnv1a64"] = json!(format!("{checksum:016x}"));
     result["peak"] = json!(peak);
     result["max_voices"] = json!(voices);
     result["latency_samples"] = json!(engine.latency_samples());
@@ -141,7 +170,10 @@ fn main() {
     for _ in 0..5 {
         runs.push(run(&mut new_engine(), &events, frames, 60));
     }
-    assert!(runs.iter().all(|r| r["peak"] == runs[0]["peak"]), "inconsistent run peaks");
+    assert!(
+        runs.iter().all(|r| r["audio_fnv1a64"] == runs[0]["audio_fnv1a64"]),
+        "inconsistent render output"
+    );
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     let peak_kib: usize = status
         .lines()
@@ -171,6 +203,21 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn startup_is_separate_and_still_counts_in_full_window() {
+        let r = timing(&mut [450000, 90000, 333334, 30000], 96000, 32);
+        assert_eq!(r["first_callback_us"], 450.0);
+        assert_eq!(r["first_callback_missed"], true);
+        assert_eq!(r["missed_deadlines"], 2);
+        assert_eq!(r["steady_state"]["callbacks"], 3);
+        assert_eq!(r["steady_state"]["missed_deadlines"], 1);
+        assert_eq!(r["steady_state"]["max_us"], 333.334);
+        assert_eq!(r["steady_state"]["median_us"], 90.0);
+        let r = timing(&mut [10000, 500000], 96000, 32);
+        assert_eq!(r["first_callback_missed"], false);
+        assert_eq!(r["steady_state"]["missed_deadlines"], 1);
+    }
+
     #[test]
     fn statistics_include_exact_deadline_and_use_nearest_rank() {
         let mut times: Vec<_> = (1..=100).rev().map(|n| n * 10000).collect();

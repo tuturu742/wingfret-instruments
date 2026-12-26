@@ -22,6 +22,50 @@ def read(path):
         return "unknown"
 
 
+def logical_cpus(spec):
+    for group in spec.split(","):
+        bounds = group.split("-")
+        yield from range(int(bounds[0]), int(bounds[-1]) + 1)
+
+
+def counters(cpus):
+    result = {}
+    for line in Path("/proc/stat").read_text().splitlines():
+        name, *values = line.split()
+        if name.startswith("cpu") and name[3:].isdigit() and int(name[3:]) in cpus:
+            ticks = list(map(int, values[:8]))  # guest time already included in user/nice
+            result[int(name[3:])] = (sum(ticks), ticks[3] + ticks[4])
+    return result
+
+
+def measure(binary, args, siblings):
+    before = counters(siblings)
+    load = os.getloadavg()
+    freq = Path(f"/sys/devices/system/cpu/cpu{args.cpu}/cpufreq/scaling_cur_freq")
+    samples = []
+    cmd = ["taskset", "-c", str(args.cpu), binary, args.model, str(args.rate)]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as worker:
+        while True:
+            try:
+                output, _ = worker.communicate(timeout=1)
+                break
+            except subprocess.TimeoutExpired:
+                value = read(freq)
+                if value.isdigit():
+                    samples.append(int(value))
+        if worker.returncode:
+            raise subprocess.CalledProcessError(worker.returncode, cmd)
+    after = counters(siblings)
+    busy = {}
+    for cpu in before.keys() & after.keys():
+        total, idle = before[cpu]
+        elapsed = after[cpu][0] - total
+        if elapsed > 0:
+            busy[cpu] = 1 - (after[cpu][1] - idle) / elapsed
+    return {**json.loads(output), "frequency_samples_khz": samples,
+            "load_before": load, "load_after": os.getloadavg(), "busy_fraction": busy}
+
+
 def machine(cpu):
     base = Path(f"/sys/devices/system/cpu/cpu{cpu}")
     processors = Path("/proc/cpuinfo").read_text().strip().split("\n\n")
@@ -31,11 +75,9 @@ def machine(cpu):
     core_type = read(base / "topology/core_type")
     for kind in ("core", "atom"):
         cpus = Path(f"/sys/devices/cpu_{kind}/cpus")
-        if cpus.exists():
-            for group in read(cpus).split(","):
-                bounds = group.split("-")
-                if int(bounds[0]) <= cpu <= int(bounds[-1]):
-                    core_type = kind
+        if cpus.exists() and cpu in logical_cpus(read(cpus)):
+            core_type = kind
+    siblings = read(base / "topology/thread_siblings_list")
     return {
         "os": platform.platform(),
         "cpu": cpu,
@@ -43,6 +85,8 @@ def machine(cpu):
         "core": read(base / "topology/core_id"),
         "socket": read(base / "topology/physical_package_id"),
         "core_type": core_type,
+        "thread_siblings": list(logical_cpus(siblings)) if siblings != "unknown" else [cpu],
+        "energy_performance_preference": read(base / "cpufreq/energy_performance_preference"),
         "governor": read(base / "cpufreq/scaling_governor"),
         "rustc": command("rustc", "-vV"),
         "rustflags": os.getenv("CARGO_ENCODED_RUSTFLAGS", os.getenv("RUSTFLAGS", "")),
@@ -95,11 +139,13 @@ def main():
         frames = 128 if args.rate == 48000 else 32
         info.update(fixture=str(fixture), fixture_sha256=hashlib.sha256(fixture.read_bytes()).hexdigest(),
                     rate_hz=args.rate, frames=frames, warmup_s=10, run_s=60)
-        subprocess.run(["cargo", "build", "--locked", "--release", "-p", "wingfret-cli",
-                        "--example", "callback_cost"], check=True)
-        meta = json.loads(command("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"))
-        binary = Path(meta["target_directory"]) / "release/examples/callback_cost"
-        result = json.loads(command("taskset", "-c", str(args.cpu), str(binary), args.model, str(args.rate)))
+        build = command("cargo", "build", "--locked", "--release", "-p", "wingfret-cli",
+                        "--example", "callback_cost", "--message-format=json-render-diagnostics")
+        artifacts = (json.loads(line) for line in build.splitlines())
+        binary, = (m["executable"] for m in artifacts if m["reason"] == "compiler-artifact"
+                   and m["target"]["name"] == "callback_cost" and m["executable"])
+        result = measure(binary, args, info["thread_siblings"])
+        result["steady_state"] = assess([r["steady_state"] for r in result["runs"]], args.rate, frames)
         print(json.dumps({**info, **result, **assess(result["runs"], args.rate, frames)}, indent=2))
 
 
