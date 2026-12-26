@@ -55,3 +55,31 @@ frequencies before comparing callback times, even when both runs are stable.
   the median p99 increase exceeds both 15 µs and the larger of 5% or three times baseline
   spread. Timing targets are local diagnostics. CI checks the statistics and the fixture
   playback without requiring any timing threshold.
+
+## Electric reference run
+
+The release build at `283e5d6` (same tree as merge `1b68211`) ran on logical
+CPU 30 of the Linux x86-64 reference machine with Rust 1.97.1. The governor
+was `powersave`, energy preference was `balance_performance` and sampled
+frequencies were 4.84–4.93 GHz. Full reports remain local.
+
+Each row covers five 60-second renders including the first callback. All 30
+renders met the timing targets with zero missed deadlines. The audio checksums
+matched the corresponding renders before the dispersion preroll change.
+
+| Instrument | Rate | Frames | Median p99 (µs) | Worst (µs) | p99 spread |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Wren | 48 kHz | 128 | 114.093 | 194.573 | 0.33% |
+| Noctule | 48 kHz | 128 | 167.081 | 316.380 | 0.36% |
+| Vesper | 48 kHz | 128 | 140.452 | 242.041 | 1.50% |
+| Wren | 96 kHz | 32 | 28.123 | 101.259 | 0.43% |
+| Noctule | 96 kHz | 32 | 45.665 | 179.985 | 0.46% |
+| Vesper | 96 kHz | 32 | 30.597 | 160.329 | 0.16% |
+
+At construction the engine prepares dispersion filters for open strings in
+both vibration planes. On a first pluck, a changed pitch or stiffness can
+require a live fit. A capo or a different reference pitch can affect every
+string at once. The figures above cover the standard fixtures only. Repeat
+the measurements at comparable clock frequencies for regression checks.
+Check lower clock speeds and altered tunings separately before assuming
+the same deadline margin.

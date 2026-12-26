@@ -346,6 +346,8 @@ impl Voice {
 /// The waveguide implementation of [`StringBank`].
 #[derive(Debug, Clone)]
 pub struct WaveguideBank {
+    #[cfg(test)]
+    pub(crate) live_fits: [usize; MAX_STRINGS],
     fs: f32,
     a4_hz: f32,
     capo: f32,
@@ -381,6 +383,8 @@ impl Default for WaveguideBank {
 impl WaveguideBank {
     pub fn new() -> Self {
         Self {
+            #[cfg(test)]
+            live_fits: [0; MAX_STRINGS],
             fs: 48_000.0,
             a4_hz: 440.0,
             capo: 0.0,
@@ -507,7 +511,13 @@ impl WaveguideBank {
             let inputs = DispersionInputs { b, hz: f1, stages: p.max_stages };
             match v.open_fit {
                 Some((key, fit)) if key == inputs => fit,
-                _ => inputs.fit(fs),
+                _ => {
+                    #[cfg(test)]
+                    {
+                        self.live_fits[s] += 1;
+                    }
+                    inputs.fit(fs)
+                }
             }
         } else {
             v.disp_design
