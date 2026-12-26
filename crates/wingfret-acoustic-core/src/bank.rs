@@ -194,6 +194,7 @@ struct MemberVoice {
     loss: LossFilter,
     disp: Dispersion,
     disp_design: DispersionDesign,
+    open_disp: (DispersionDesign, f32),
     /// Per-member dispersion stage cap fixed at `prepare()` from nominal A4 = 440 Hz open pitch
     /// so stage count never switches mid-note across capo, reference-pitch, fret, or bend moves.
     max_disp_stages: usize,
@@ -253,6 +254,7 @@ impl MemberVoice {
             loss: LossFilter::default(),
             disp: Dispersion::default(),
             disp_design: DispersionDesign::NONE,
+            open_disp: (DispersionDesign::NONE, 0.0),
             max_disp_stages,
             disp_valid: false,
             disp_semis: 0.0,
@@ -645,6 +647,8 @@ impl AcousticVoiceBank for AcousticBank {
         for s in 0..bank.voices.len() {
             bank.sync_voice_coefs(s);
             let n = bank.target_loop_samples(s);
+            let voice = &mut bank.voices[s];
+            voice.open_disp = (voice.disp_design, voice.disp_semis);
             bank.voices[s].n_line = n;
             bank.voices[s].fold = fold_index(n);
         }
@@ -1263,7 +1267,18 @@ impl AcousticVoiceBank for AcousticBank {
 
     fn reset(&mut self) {
         for v in &mut self.voices {
+            // Unlike per-member fault recovery, a host reset also forgets the
+            // last gesture. Idle strings respond to the very next bridge load.
+            v.stop = SampleRamp::new(v.first_fret);
+            v.stop_stepped = false;
+            v.term = AcousticTermination::Open;
+            v.wave_speed_ratio = SampleRamp::new(1.0);
+            v.damping_target = 0.0;
             v.reset();
+            // Reuse the prepared open fit without designing filters on reset.
+            (v.disp_design, v.disp_semis) = v.open_disp;
+            v.disp.set(v.disp_design.a, v.disp_design.stages, 0);
+            v.fold = 0;
         }
         self.bridge.reset();
         self.silent = true;
@@ -1971,6 +1986,41 @@ mod tests {
             assert!(e <= prev_e + 1e-5 * e0 + 1e-12, "post-sweep energy grew: {prev_e} -> {e}");
             prev_e = e;
         }
+    }
+
+    #[test]
+    fn reset_restores_idle_neighbours_before_the_next_pluck() {
+        let def = steel6_def(0.12);
+        let prepare = || {
+            let mut bank = AcousticBank::prepare(&def, 48_000.0, 128).unwrap();
+            bank.set_reference_hz(442.0);
+            bank.set_palm_mute(0, 0.1, 0.015);
+            bank
+        };
+        let mut fresh = prepare();
+        let mut used = prepare();
+        let mut actual = [BridgePortOutput::default(); 128];
+        used.set_stop(1, 7.0, AcousticTermination::Finger, Glide::default());
+        used.set_wave_speed_ratio(1, 1.1, Glide::default());
+        used.set_damping(1, 0.7);
+        used.excite(1, &pluck(0.12, 1.0));
+        used.render_port(&mut actual);
+        used.set_stop(1, 9.0, AcousticTermination::Finger, Glide { samples: 256, stepped: true });
+        used.render_port(&mut actual);
+        used.reset();
+        assert_eq!(used.vibrating_length_m(1), fresh.vibrating_length_m(1));
+        // A2 on string zero drives the untouched open A2 through the bridge.
+        for bank in [&mut fresh, &mut used] {
+            bank.set_stop(0, 5.0, AcousticTermination::HardFret, Glide::default());
+            bank.excite(0, &pluck(0.12, 1.0));
+        }
+        let mut expected = [BridgePortOutput::default(); 128];
+        for _ in 0..80 {
+            fresh.render_port(&mut expected);
+            used.render_port(&mut actual);
+            assert!(actual == expected, "prior note changed the coupled output after reset");
+        }
+        assert!(fresh.member_level(1) > 1e-4);
     }
 
     #[test]
