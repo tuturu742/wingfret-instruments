@@ -59,7 +59,7 @@ fn run(engine: &mut Engine, mut events: &[Event], frames: usize, seconds: usize)
     result
 }
 
-fn fixture(root: &std::path::Path, model: &str, rate: usize) -> (Engine, Vec<Event>) {
+fn fixture(root: &std::path::Path, model: &str, rate: usize) -> (impl Fn() -> Engine, Vec<Event>) {
     assert!(matches!(model, "wren" | "noctule" | "vesper"));
     let path = format!("fixtures/electric/a0a/{model}-sustain.events.jsonl");
     let text = std::fs::read_to_string(root.join(path)).unwrap();
@@ -95,8 +95,12 @@ fn fixture(root: &std::path::Path, model: &str, rate: usize) -> (Engine, Vec<Eve
             "keyswitches":false,"strum_mode":"off"
         })
     );
-    let mut engine = Engine::new(inst, rate as f32);
-    engine.set_settings(&settings);
+    // reset() preserves the clock and does not restart all sources of variation.
+    let new_engine = move || {
+        let mut engine = Engine::new(inst.clone(), rate as f32);
+        engine.set_settings(&settings);
+        engine
+    };
     let mut events = Vec::new();
     for (i, row) in rows.enumerate() {
         let t = row["t"].as_u64().unwrap() as usize;
@@ -105,7 +109,11 @@ fn fixture(root: &std::path::Path, model: &str, rate: usize) -> (Engine, Vec<Eve
             assert_eq!(row, json!({"t":0,"event":"cc","channel":0,"cc":64,"value":1.0}));
             InputEvent::Cc { channel: 0, cc: 64, value: 1. }
         } else {
-            let key = keys[(i - 1) % keys.len()];
+            let string = (i - 1) % keys.len();
+            let stroke = (i - 1) / keys.len();
+            // The base grid is 48 kHz, with 4.8 ms between strings.
+            assert_eq!(t, stroke * 12_000 + (string * 1152 + 2) / 5);
+            let key = keys[string];
             assert_eq!(row, json!({"t":t,"event":"note_on","channel":0,"key":key,"velocity":1.0}));
             InputEvent::NoteOn { channel: 0, key, velocity: 1., voice_id: None }
         };
@@ -113,7 +121,7 @@ fn fixture(root: &std::path::Path, model: &str, rate: usize) -> (Engine, Vec<Eve
     }
     assert_eq!(events.len(), 1 + 240 * keys.len());
     assert!(events.is_sorted_by_key(|e| e.sample));
-    (engine, events)
+    (new_engine, events)
 }
 
 fn main() {
@@ -124,13 +132,16 @@ fn main() {
         96000 => 32,
         _ => panic!("unsupported rate"),
     };
-    let (mut engine, events) = fixture(std::path::Path::new("."), &args[1], rate);
-    run(&mut engine, &events, frames, 10);
+    let (new_engine, events) = fixture(std::path::Path::new("."), &args[1], rate);
+    let mut warmup = new_engine();
+    let seed = warmup.settings().humanize_seed;
+    run(&mut warmup, &events, frames, 10);
+    drop(warmup);
     let mut runs = Vec::new();
     for _ in 0..5 {
-        engine.reset();
-        runs.push(run(&mut engine, &events, frames, 60));
+        runs.push(run(&mut new_engine(), &events, frames, 60));
     }
+    assert!(runs.iter().all(|r| r["peak"] == runs[0]["peak"]), "inconsistent run peaks");
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     let peak_kib: usize = status
         .lines()
@@ -141,10 +152,7 @@ fn main() {
         .unwrap()
         .parse()
         .unwrap();
-    println!(
-        "{}",
-        json!({"runs":runs,"peak_rss_kib":peak_kib,"seed":engine.settings().humanize_seed})
-    );
+    println!("{}", json!({"runs":runs,"peak_rss_kib":peak_kib,"seed":seed}));
 }
 
 #[cfg(test)]
@@ -155,8 +163,8 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for model in ["wren", "vesper", "noctule"] {
             for (rate, frames) in [(48000, 128), (96000, 32)] {
-                let (mut engine, events) = fixture(&root, model, rate);
-                let r = run(&mut engine, &events, frames, 1);
+                let (new_engine, events) = fixture(&root, model, rate);
+                let r = run(&mut new_engine(), &events, frames, 1);
                 assert_eq!(r["callbacks"], rate / frames);
                 assert_eq!(r["latency_samples"], 0);
                 assert_eq!(events[2].sample, 230 * (rate / 48000));

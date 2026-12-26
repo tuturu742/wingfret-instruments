@@ -14,7 +14,7 @@ done
 
 The runner takes the shared Git benchmark lock, validates the [electric fixtures](../fixtures/electric/a0a/README.md)
 and builds the release worker. It pins the worker to the selected CPU. The worker renders
-10 seconds of warmup audio, then resets the engine before each of five 60-second performances.
+10 seconds of warmup audio, then creates a fresh engine for each of five 60-second performances.
 These durations are audio time. The worker renders continuously without sleeping.
 At 48 kHz it measures 128 frames per callback. At 96 kHz it doubles each literal event's
 sample index and measures 32 frames per callback.
