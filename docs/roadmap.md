@@ -325,7 +325,8 @@ A0a moved the CLI analysis functions to `wingfret-measure`. The original
 select a symmetric Hann window with `Spectrum::with_window`. Peak searches check
 the interpolated frequency against the requested bounds, even for bands narrower
 than one FFT bin. Shared partial decay measurements with fit quality, electric
-regression fixtures and the CPU baseline remain open.
+regression fixtures and the CPU baseline remain open. The event lists for the baseline are
+in `fixtures/electric/a0a`: Wren, Noctule and Vesper at the cadence of the acoustic sustain lists.
 
 ## Plugin identities
 
