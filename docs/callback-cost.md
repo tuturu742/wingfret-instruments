@@ -61,7 +61,7 @@ frequencies before comparing callback times, even when both runs are stable.
 The release build at `283e5d6` (same tree as merge `1b68211`) ran on logical
 CPU 30 of the Linux x86-64 reference machine with Rust 1.97.1. The governor
 was `powersave`, energy preference was `balance_performance` and sampled
-frequencies were 4.84–4.93 GHz. Full reports remain local.
+frequencies were 4.85–4.92 GHz. Full reports remain local.
 
 Each row covers five 60-second renders including the first callback. All 30
 renders met the timing targets with zero missed deadlines. The audio checksums
