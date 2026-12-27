@@ -7,6 +7,8 @@ pub enum DefinitionError {
     VelocityExponent,
     VelocityHardness,
     VelocityContactOctaves,
+    ExcitationImpedance,
+    ExcitationLength,
     PiezoTrim,
     Radiation,
     Course(usize),
@@ -42,6 +44,14 @@ impl AcousticDef {
         }
         if !(0.0..=5.5).contains(&self.velocity_contact_octaves) {
             return Err(Error::VelocityContactOctaves);
+        }
+        if self.excitation_impedance_ref_kg_per_s != 0.0
+            && !(0.05..=10.0).contains(&self.excitation_impedance_ref_kg_per_s)
+        {
+            return Err(Error::ExcitationImpedance);
+        }
+        if !(0.0..=1.0).contains(&self.excitation_length_exponent) {
+            return Err(Error::ExcitationLength);
         }
         if !self.piezo_trim_db.is_finite() {
             return Err(Error::PiezoTrim);
@@ -124,6 +134,8 @@ mod tests {
             velocity_exponent: 1.0,
             velocity_hardness: 0.0,
             velocity_contact_octaves: 0.0,
+            excitation_impedance_ref_kg_per_s: 0.0,
+            excitation_length_exponent: 0.0,
             piezo_trim_db: 0.0,
             tight_timing: false,
             hf_radiation_gain: 0.0,
@@ -313,5 +325,27 @@ mod tests {
             radiation_axis_deg: f32::NAN,
         });
         assert_eq!(def.validate(440.0), Err(DefinitionError::BodyMode(0)));
+    }
+
+    #[test]
+    fn excitation_scaling_bounds_are_inclusive_and_finite() {
+        let mut def = pair();
+        for z_ref in [0.0, 0.05, 0.55, 10.0] {
+            def.excitation_impedance_ref_kg_per_s = z_ref;
+            assert_eq!(def.validate(440.0), Ok(()));
+        }
+        for bad in [f64::NEG_INFINITY, -0.5, 0.01, 0.049, 10.001, f64::INFINITY, f64::NAN] {
+            def.excitation_impedance_ref_kg_per_s = bad;
+            assert_eq!(def.validate(440.0), Err(DefinitionError::ExcitationImpedance));
+        }
+        def.excitation_impedance_ref_kg_per_s = 0.0;
+        for exp in [0.0, 0.5, 1.0] {
+            def.excitation_length_exponent = exp;
+            assert_eq!(def.validate(440.0), Ok(()));
+        }
+        for bad in [f32::NEG_INFINITY, -0.001, 1.001, f32::INFINITY, f32::NAN] {
+            def.excitation_length_exponent = bad;
+            assert_eq!(def.validate(440.0), Err(DefinitionError::ExcitationLength));
+        }
     }
 }

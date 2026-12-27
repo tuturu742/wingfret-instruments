@@ -297,3 +297,35 @@ fn nothing_is_detuned_or_shifted_before_it_is_measured() {
         }
     }
 }
+
+#[test]
+fn only_steel6_uses_excitation_scaling_and_isolated_bass_loss() {
+    for (name, model, _) in chart_tensions() {
+        if name == "steel6" {
+            assert!((model.excitation_impedance_ref_kg_per_s - 0.55).abs() < 1e-12);
+            assert!((model.excitation_length_exponent - 0.5).abs() < 1e-6);
+        } else {
+            assert_eq!(model.excitation_impedance_ref_kg_per_s, 0.0, "{name}");
+            assert_eq!(model.excitation_length_exponent, 0.0, "{name}");
+        }
+    }
+    let s6 = steel6();
+    let s12 = steel12();
+    // Steel6 bass-course high-band loss overrides stay isolated from steel12.
+    assert_eq!(
+        (s6.members[0].t60_low_s, s6.members[0].t60_high_s, s6.members[0].loss_corner_hz),
+        (14.0, 1.0, 1200.0)
+    );
+    assert_eq!(
+        (s6.members[2].t60_low_s, s6.members[2].t60_high_s, s6.members[2].loss_corner_hz),
+        (17.0, 2.2, 1500.0)
+    );
+    assert_eq!(
+        (s12.members[1].t60_low_s, s12.members[1].t60_high_s, s12.members[1].loss_corner_hz),
+        (14.0, 1.7, 5000.0)
+    );
+    assert_eq!(
+        (s12.members[5].t60_low_s, s12.members[5].t60_high_s, s12.members[5].loss_corner_hz),
+        (17.0, 2.2, 2500.0)
+    );
+}

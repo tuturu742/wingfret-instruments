@@ -28,6 +28,19 @@ Use the normalized velocity before the strength curve, with `d = velocity - 0.60
 Picks and picked harmonics use both slopes. Finger, thumb and nail strokes
 use the contact slope alone. Neither slope changes taps, hammers or dead notes.
 
+Two optional excitation-level scalings default to zero (disabled) unless set by a model:
+
+* `excitation_impedance_ref_kg_per_s` is either `0.0` (disabled) or in `0.05..=10.0` kg/s.
+  When positive, the bank multiplies initial transverse velocity by
+  `sqrt(excitation_impedance_ref_kg_per_s / z_open_kg_per_s)`.
+* `excitation_length_exponent` ranges from `0.0` to `1.0`. When positive, the bank
+  multiplies initial transverse velocity by
+  `(vibrating_length_m / scale_length_m).clamp(0.1, 1.0).powf(excitation_length_exponent)`.
+
+When enabled, both scalings apply uniformly across all excitation gestures (plucks,
+taps, hammers and dead notes) so relative gesture balance stays consistent across
+strings and frets.
+
 ## Controls
 
 `Controls` uses physical units. Finite updates clamp to the supported range.

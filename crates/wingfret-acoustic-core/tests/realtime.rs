@@ -96,6 +96,8 @@ fn sample_def() -> AcousticDef {
         velocity_exponent: 1.0,
         velocity_hardness: 0.0,
         velocity_contact_octaves: 0.0,
+        excitation_impedance_ref_kg_per_s: 0.55,
+        excitation_length_exponent: 0.5,
         piezo_trim_db: 0.0,
         hf_radiation_gain: 0.25,
         hf_radiation_corner_hz: 2000.0,

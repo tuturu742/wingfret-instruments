@@ -46,6 +46,8 @@ fn model(courses: &[&[u8]], primary: &[u8]) -> AcousticDef {
         velocity_exponent: 1.0,
         velocity_hardness: 0.0,
         velocity_contact_octaves: 0.0,
+        excitation_impedance_ref_kg_per_s: 0.0,
+        excitation_length_exponent: 0.0,
         piezo_trim_db: 0.0,
         tight_timing: false,
         hf_radiation_gain: 0.0,

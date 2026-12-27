@@ -103,6 +103,14 @@ pub struct AcousticDef {
     /// Contact duration halvings per unit of raw velocity, anchored at 1 ms
     /// at velocity 0.60. Valid range 0..=5.5. Zero keeps duration fixed.
     pub velocity_contact_octaves: f32,
+    /// Reference open wave impedance (kg/s) for `sqrt(Z_ref / Z_open)` excitation
+    /// velocity scaling across strings. Valid values are 0.0 (disabled, constant
+    /// peak velocity across strings) or 0.05..=10.0 inclusive.
+    pub excitation_impedance_ref_kg_per_s: f64,
+    /// Exponent for `(vibrating_length_m / scale_length_m).powf(exp)` excitation
+    /// velocity scaling on stopped strings. Valid range 0..=1. Zero disables
+    /// length scaling.
+    pub excitation_length_exponent: f32,
     pub piezo_trim_db: f32,
     /// Feed-forward force radiation only. Zero gain bypasses this path.
     pub hf_radiation_gain: f32,
