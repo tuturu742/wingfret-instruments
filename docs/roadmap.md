@@ -389,6 +389,11 @@ A host reset returns idle acoustic strings to their open stops and clears bends
 and note damping. A regression test compares the next 10,240 samples of coupled
 bridge output with a fresh bank at the same tuning and palm settings.
 
+The acoustic bank smooths the reported saddle force of a fresh pluck over
+1.25 ms. The correction sums to zero and stays outside the string feedback
+loop. Rapid retakes have bounded correction storage. Tests cover overlapping
+attacks, fault recovery and block boundaries.
+
 Acoustic plucks now account for filter delays when placing the pick. Rigid-bridge
 tests check harmonic suppression at three positions on open and fretted strings.
 Harmonic touch and palm damping use the same physical length and interpolate

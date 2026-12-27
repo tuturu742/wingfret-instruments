@@ -157,6 +157,12 @@ impl PassiveBridge {
         self.safety_resets
     }
 
+    /// The part of one port's drive, `2 z v_in`, that reaches the saddle
+    /// force in the same sample: `1 / (1 + y0 z_total)`.
+    pub(crate) fn force_share(&self, z_total: f64) -> f64 {
+        if self.mode_count == 0 { 1.0 } else { 1.0 / (1.0 + self.y0 * z_total) }
+    }
+
     pub fn mode_count(&self) -> usize {
         self.mode_count
     }
@@ -240,6 +246,18 @@ impl PassiveBridge {
         v_in: &[f64; MAX_PORT_CHANNELS],
         v_out: &mut [f64; MAX_PORT_CHANNELS],
     ) -> BridgePortOutput {
+        self.scatter_with_status(active_ports, z, v_in, v_out).0
+    }
+
+    /// The flag reports recovery on this frame even if the diagnostic counter saturated.
+    #[inline]
+    pub(crate) fn scatter_with_status(
+        &mut self,
+        active_ports: usize,
+        z: &[f64; MAX_PORT_CHANNELS],
+        v_in: &[f64; MAX_PORT_CHANNELS],
+        v_out: &mut [f64; MAX_PORT_CHANNELS],
+    ) -> (BridgePortOutput, bool) {
         self.knock_cooldown_left = self.knock_cooldown_left.saturating_sub(1);
         let count = active_ports.min(MAX_PORT_CHANNELS);
         let mut f_drive = 0.0;
@@ -264,7 +282,7 @@ impl PassiveBridge {
             out.saddle_force_n = flush_port_f32(f_drive);
             self.last_port_work_j = 0.0;
             self.last_dissipation_j = 0.0;
-            return out;
+            return (out, false);
         }
 
         let mut u = [0.0f64; MAX_BODY_MODES];
@@ -305,7 +323,7 @@ impl PassiveBridge {
             }
             out.saddle_force_n = 0.0;
             out.mode_velocities_mps = [0.0; MAX_BODY_MODES];
-            return out;
+            return (out, true);
         }
 
         let mut work = 0.0;
@@ -318,7 +336,7 @@ impl PassiveBridge {
         self.last_port_work_j = self.dt_s * work;
         self.last_dissipation_j = self.dt_s * diss;
         out.saddle_force_n = flush_port_f32(f_bar_b);
-        out
+        (out, false)
     }
 
     /// Extra loop phase delay (samples) introduced by the moving bridge on a string of impedance
@@ -371,6 +389,16 @@ impl PassiveBridge {
         self.last_port_work_j = 0.0;
         self.last_dissipation_j = 0.0;
         self.knock_cooldown_left = 0;
+    }
+}
+
+#[cfg(test)]
+impl PassiveBridge {
+    pub(crate) fn inject_fault(&mut self, saturated: bool) {
+        if saturated {
+            self.safety_resets = u32::MAX;
+        }
+        self.modes[0].v_mps = f64::NAN;
     }
 }
 

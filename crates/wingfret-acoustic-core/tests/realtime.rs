@@ -145,6 +145,13 @@ fn acoustic_bank_audio_path_has_zero_heap_ops() {
         let _ = bank.vibrating_length_m(0);
         let _ = bank.is_silent();
     }
+    for frames in [128, 128, 12, 1] {
+        for s in 0..6 {
+            bank.retake(s, 8.0);
+            bank.excite(s, &pluck);
+        }
+        bank.render_port(&mut port[..frames]);
+    }
     bank.reset();
     bank.render_port(&mut port);
 
