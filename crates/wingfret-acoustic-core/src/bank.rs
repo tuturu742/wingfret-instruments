@@ -2957,6 +2957,34 @@ mod tests {
     }
 
     #[test]
+    fn discarded_tail_waits_one_millisecond_and_never_outlasts_the_fade() {
+        let def = steel6_def(0.12);
+        let mut b = AcousticBank::prepare(&def, 48_000., 128).unwrap();
+        let mut out = [BridgePortOutput::default(); 128];
+        b.excite(0, &pluck(0.12, 0.8));
+        b.render_port(&mut out);
+        b.retake(0, 8.);
+        b.excite(0, &pluck(0.12, 0.8));
+
+        // At 48 kHz one millisecond is 48 frames. Only a strictly longer
+        // gap can start a correction, and a shorter fade caps its duration.
+        for (gap, fade_ms, expected) in [(48, 8., 0), (49, 8., 48), (96, 0.5, 24)] {
+            let mut bank = b.clone();
+            bank.render_port(&mut out[..gap]);
+            bank.retake(0, fade_ms);
+            assert_eq!(bank.voices[0].retake_force_left, expected);
+            assert_eq!(bank.retake_remaining, expected);
+            if expected > 0 {
+                bank.render_port(&mut out[..expected as usize - 1]);
+                assert_eq!(bank.voices[0].retake_force_left, 1);
+                bank.render_port(&mut out[..1]);
+                assert_eq!(bank.voices[0].retake_force_left, 0);
+                assert_eq!(bank.retake_remaining, 0);
+            }
+        }
+    }
+
+    #[test]
     fn overlapping_retake_corrections_are_partition_invariant() {
         for rate in [44_100., 48_000., 88_200., 96_000., 176_400., 192_000.] {
             let def = steel6_def(0.12);
