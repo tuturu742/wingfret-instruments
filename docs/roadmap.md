@@ -528,6 +528,12 @@ is for listening. The knock's impulse is scaled by the strings' total impedance,
 level convention and not physics. The test body is a guitar's; a light body is covered by
 the bank's own knock test.
 
+The knock's filtered noise used to lose about 3 dB of energy each time the sample rate
+doubled. Scaling the noise amplitude by the square root of the rate relative to 48 kHz
+keeps the original 48 kHz sound and leaves the bridge impulse alone. A regression test
+checks mean burst energy over 32 seeds at three brightness settings, within 0.5 dB of
+48 kHz at 44.1, 96 and 192 kHz.
+
 The acoustic command-line tool renders audio as well as bank calls:
 `wingfret-acoustic --render <performance.jsonl> --out <file.wav> [--model NAME]` plays a
 performance through the engine with the real string bank and transducers on a launch model
