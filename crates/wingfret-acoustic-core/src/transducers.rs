@@ -185,7 +185,9 @@ impl KnockNoiseBurst {
             s = 0x6D2B_79F5;
         }
         self.rng = s;
-        self.amp = 0.28 * strength;
+        // White noise power per Hz falls as 1 / fs. Keep the energy in the
+        // fixed-Hz passband consistent with the original 48 kHz burst.
+        self.amp = 0.28 * strength * (fs_hz / 48_000.0).sqrt();
         self.env = 1.0;
         let decay_ms = 14.0 + (1.0 - bright) * 14.0;
         self.decay = (-1.0 / (decay_ms * 0.001 * fs_hz)).exp();
@@ -955,6 +957,33 @@ mod tests {
             }
         }
         assert!(max_step < 0.08, "click during 0.10..2m sweep: max_step={max_step}");
+    }
+
+    #[test]
+    fn knock_noise_energy_is_consistent_across_sample_rates() {
+        // Integrate over seconds, not samples. Average independent bursts so the
+        // comparison measures the filter passband rather than one random hit.
+        fn energy(fs_hz: f32, brightness: f32) -> f64 {
+            let mut sum = 0.0;
+            for seed in 1..=32 {
+                let mut burst = KnockNoiseBurst::default();
+                burst.trigger(&BodyKnock { seed, strength: 1.0, brightness }, fs_hz);
+                while burst.is_active() {
+                    let sample = burst.tick();
+                    assert!(sample.abs() < 1.0, "knock peak {sample} at {fs_hz} Hz");
+                    sum += f64::from(sample).powi(2);
+                }
+            }
+            sum / (32.0 * f64::from(fs_hz))
+        }
+
+        for brightness in [0.0, 0.5, 1.0] {
+            let reference = energy(48_000.0, brightness);
+            for fs_hz in [44_100.0, 96_000.0, 192_000.0] {
+                let delta_db = 10.0 * (energy(fs_hz, brightness) / reference).log10();
+                assert!(delta_db.abs() < 0.5, "{fs_hz} Hz, brightness {brightness}: {delta_db} dB");
+            }
+        }
     }
 
     #[test]
