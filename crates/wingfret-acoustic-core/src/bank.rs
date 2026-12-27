@@ -138,6 +138,7 @@ struct TailVoice {
     /// Total fade duration in samples (for smooth raised-cosine effective port coupling).
     fade_len: u32,
     /// Bounded declick ramp when an existing tail is replaced mid-fade.
+    blend: f32,
     declick_left: u32,
     declick_len: u32,
     left: u32,
@@ -151,6 +152,7 @@ impl TailVoice {
             n_line: MIN_LOOP_SAMPLES,
             z_kg_per_s: 0.0,
             fade_len: 1,
+            blend: 0.0,
             declick_left: 0,
             declick_len: 1,
             left: 0,
@@ -182,9 +184,17 @@ impl TailVoice {
         self.line.clear();
         self.loss.reset();
         self.z_kg_per_s = 0.0;
+        self.blend = 0.0;
         self.left = 0;
         self.declick_left = 0;
     }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct OnsetSlot {
+    active: bool,
+    f0: f64,
+    n: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -228,6 +238,18 @@ struct MemberVoice {
     pitch_dirty: bool,
     /// Per-sample leaky mean-square transverse velocity (m/s)^2 (`LEVEL_ENVELOPE_MS` tau).
     ms_vel: f32,
+    /// Single discarded-tail force correction slot, independent of `TailVoice`.
+    retake_force: f32,
+    retake_force_left: u32,
+    retake_force_len: u32,
+    /// Onset correction: armed by a pluck, then `f0` (N) is the new pluck's own
+    /// first-sample saddle force and `n` counts samples since it (up to 2 independent slots).
+    onset_arm: bool,
+    onset_retake_eligible: bool,
+    onset_slots: [OnsetSlot; 2],
+    /// Counts only during active correction windows. Once the window ends the
+    /// next onset has full weight regardless of any further elapsed time.
+    onset_elapsed: u32,
     /// Open wave impedance `Z = mu * 2 * L * f` (kg/s) at current reference pitch.
     z_open_kg_per_s: f64,
     /// Optional unison course partner index (same course & identical `open_midi`) so bridge phase
@@ -282,6 +304,13 @@ impl MemberVoice {
             bridge_dirty: true,
             pitch_dirty: true,
             ms_vel: 0.0,
+            retake_force: 0.0,
+            retake_force_left: 0,
+            retake_force_len: 1,
+            onset_arm: false,
+            onset_retake_eligible: false,
+            onset_slots: [OnsetSlot::default(); 2],
+            onset_elapsed: u32::MAX,
             z_open_kg_per_s: z_open,
             unison_partner: None,
             tail: TailVoice::new(delay_len),
@@ -371,6 +400,13 @@ impl MemberVoice {
         self.loss.reset();
         self.disp.reset();
         self.tail.clear();
+        self.retake_force = 0.0;
+        self.retake_force_left = 0;
+        self.retake_force_len = 1;
+        self.onset_arm = false;
+        self.onset_retake_eligible = false;
+        self.onset_slots = [OnsetSlot::default(); 2];
+        self.onset_elapsed = u32::MAX;
         self.touch_left = 0;
         self.touch_alpha = 1.0;
         self.ms_vel = 0.0;
@@ -423,9 +459,41 @@ pub struct AcousticBank {
     quiet_samples: u32,
     sleep_threshold_samples: u32,
     pending: bool,
+    /// Onset correction lengths in samples and the precomputed force envelope.
+    onset_off: u32,
+    onset_return: u32,
+    onset_table: [f64; 241],
+    onset_remaining: u32,
+    retake_remaining: u32,
 }
 
 impl AcousticBank {
+    /// Prepare a zero-sum force adjustment for a fresh pluck.
+    fn prepare_onset(&mut self) {
+        // 1.25 ms at the highest supported rate (192 kHz) spans 240 samples.
+        let n = |ms: f32| ((ms * 0.001 * self.fs_hz).round() as u32).clamp(1, 240);
+        self.onset_off = n(0.25);
+        self.onset_return = n(1.25);
+        let taken: f64 = (0..=self.onset_off).map(|k| onset_off_weight(k, self.onset_off)).sum();
+        let weights = (0..=self.onset_return)
+            .map(|k| onset_return_weight(k, self.onset_return))
+            .sum::<f64>()
+            .max(1e-12);
+        let (off, ret) = (self.onset_off, self.onset_return);
+        for n in 0..=off.max(ret) {
+            let removed = if n <= off { onset_off_weight(n, off) } else { 0. };
+            let returned =
+                if n <= ret { onset_return_weight(n, ret) * taken / weights } else { 0. };
+            self.onset_table[n as usize] = returned - removed;
+        }
+        self.onset_remaining = 0;
+        for v in &mut self.voices {
+            v.onset_arm = false;
+            v.onset_slots = [OnsetSlot::default(); 2];
+            v.onset_elapsed = u32::MAX;
+        }
+    }
+
     /// Inspect exact observable wave and modal energies (f64, Joules) for A1 passivity checks and
     /// independent review readers.
     pub fn energy_snapshot(&self) -> EnergySnapshot {
@@ -643,7 +711,13 @@ impl AcousticVoiceBank for AcousticBank {
             quiet_samples: sleep_threshold_samples,
             sleep_threshold_samples,
             pending: false,
+            onset_off: 0,
+            onset_return: 0,
+            onset_table: [0.; 241],
+            onset_remaining: 0,
+            retake_remaining: 0,
         };
+        bank.prepare_onset();
         for s in 0..bank.voices.len() {
             bank.sync_voice_coefs(s);
             let n = bank.target_loop_samples(s);
@@ -888,6 +962,13 @@ impl AcousticVoiceBank for AcousticBank {
             v.loss_dirty = true;
         }
 
+        let eligible = std::mem::take(&mut v.onset_retake_eligible);
+        v.onset_arm = !is_strike && eligible;
+        if v.onset_arm {
+            // Even a pluck skipped for lack of a free slot restarts the elapsed clock.
+            self.onset_remaining = self.onset_off.max(self.onset_return) + 1;
+        }
+
         self.silent = false;
         self.asleep = false;
         self.quiet_samples = 0;
@@ -896,6 +977,11 @@ impl AcousticVoiceBank for AcousticBank {
 
     fn retake(&mut self, member: u8, fade_ms: f32) {
         let Some(v) = self.voices.get_mut(member as usize) else { return };
+        // a pluck that is retaken before it was rendered never reaches the saddle
+        // from the main line, so its pending arm goes. A correction already running is left
+        // to finish.
+        v.onset_arm = false;
+        v.onset_retake_eligible = true;
         v.touch_left = 0;
         v.touch_alpha = 1.0;
         let fade_samples = if fade_ms.is_finite() && fade_ms > 0.0 {
@@ -912,6 +998,20 @@ impl AcousticVoiceBank for AcousticBank {
         }
 
         let overwriting = v.tail.is_active();
+        let d = ((DECLICK_MS * 0.001 * self.fs_hz).round() as u32).max(1);
+        let mut blend = 0.0f32;
+        let mut old_force = 0.0f32;
+        if overwriting {
+            let t = &mut v.tail;
+            let gap = t.fade_len.saturating_sub(t.left);
+            let x = (gap as f32 / d as f32 - 1.0).clamp(0.0, 1.0);
+            blend = x * x * (3.0 - 2.0 * x);
+            if blend > 0.0 {
+                // Advance the discarded tail filter once before replacing its state.
+                let tx = t.line.read(t.n_line);
+                old_force = blend * (-2.0 * t.effective_z() as f32 * t.loss.process(tx));
+            }
+        }
         let snap_z = v.current_z();
         std::mem::swap(&mut v.line, &mut v.tail.line);
         v.tail.loss = v.loss;
@@ -920,11 +1020,22 @@ impl AcousticVoiceBank for AcousticBank {
         v.tail.fade_len = fade_samples;
         v.tail.left = fade_samples;
         if overwriting {
-            let declick = ((DECLICK_MS * 0.001 * self.fs_hz).round() as u32).max(1);
-            v.tail.declick_len = declick;
-            v.tail.declick_left = declick;
+            v.tail.declick_len = d;
+            v.tail.declick_left = d;
+            v.tail.blend = blend;
+            if blend > 0.0 {
+                // A positive blend requires more than d rendered frames since the tail
+                // was installed. Any previous correction lasts at most d frames, so this
+                // slot is free even if an intervening replacement restarted the tail fade.
+                v.retake_force = old_force;
+                let force_len = d.min(fade_samples);
+                v.retake_force_len = force_len;
+                v.retake_force_left = force_len;
+                self.retake_remaining = self.retake_remaining.max(force_len);
+            }
         } else {
             v.tail.declick_left = 0;
+            v.tail.blend = 0.0;
         }
 
         v.line.clear();
@@ -1016,6 +1127,9 @@ impl AcousticVoiceBank for AcousticBank {
         debug_assert!(frames > 0 && frames <= self.max_block);
         if frames == 0 {
             return;
+        }
+        for v in &mut self.voices {
+            v.onset_retake_eligible = false;
         }
 
         let any_pending_state = self.voices.iter().any(|v| {
@@ -1133,7 +1247,10 @@ impl AcousticVoiceBank for AcousticBank {
                     y = flush_denormal_f32(y);
                 }
                 max_ms_vel = max_ms_vel.max(v.ms_vel);
-                any_tail_or_touch |= v.tail.left | v.touch_left;
+                any_tail_or_touch |= v.tail.left
+                    | v.touch_left
+                    | v.retake_force_left
+                    | u32::from(v.onset_arm || v.onset_slots[0].active || v.onset_slots[1].active);
 
                 let z_s = v.current_z();
                 z_ports[s] = z_s;
@@ -1146,7 +1263,8 @@ impl AcousticVoiceBank for AcousticBank {
                     let mut ty = flush_denormal_f32(t.loss.process(tx));
                     if t.declick_left > 0 {
                         let k = 1.0 - (t.declick_left as f32 / t.declick_len as f32);
-                        ty *= k;
+                        let gain = k + (1.0 - k) * t.blend;
+                        ty *= gain;
                         t.declick_left -= 1;
                     }
                     let port_idx = active_ports;
@@ -1159,8 +1277,73 @@ impl AcousticVoiceBank for AcousticBank {
                 }
             }
 
-            out[frame_idx] = self.bridge.scatter(active_ports, &z_ports, &v_in, &mut v_out);
-
+            let (port, recovered) =
+                self.bridge.scatter_with_status(active_ports, &z_ports, &v_in, &mut v_out);
+            out[frame_idx] = port;
+            if recovered {
+                self.retake_remaining = 0;
+                self.onset_remaining = 0;
+                // A failed bridge frame is silent. Discard pending feed-forward
+                // corrections without altering the physical tails.
+                for v in &mut self.voices {
+                    v.onset_arm = false;
+                    v.onset_retake_eligible = false;
+                    v.onset_slots = [OnsetSlot::default(); 2];
+                    v.onset_elapsed = u32::MAX;
+                    v.retake_force_left = 0;
+                    v.retake_force = 0.0;
+                }
+            } else {
+                if self.onset_remaining > 0 {
+                    self.onset_remaining -= 1;
+                    // f0 comes from the retaken member's own port only: its main line holds nothing
+                    // but the new pluck, the ringing note being on the tail port.
+                    let z_total: f64 = z_ports[..active_ports].iter().sum();
+                    let share = self.bridge.force_share(z_total);
+                    let (off, ret) = (self.onset_off, self.onset_return);
+                    let end = off.max(ret);
+                    let mut add = 0.0f64;
+                    for s in 0..n_members {
+                        let v = &mut self.voices[s];
+                        if v.onset_arm {
+                            v.onset_arm = false;
+                            let mut f0 = 2.0 * z_ports[s] * v_in[s] * share;
+                            if v.onset_elapsed < end {
+                                f0 *= f64::from(v.onset_elapsed) / f64::from(end);
+                            }
+                            if let Some(slot) =
+                                v.onset_slots.iter_mut().find(|sl| !sl.active || sl.n >= end)
+                            {
+                                *slot = OnsetSlot { active: true, f0, n: 0 };
+                            }
+                            v.onset_elapsed = 0;
+                        }
+                        v.onset_elapsed = v.onset_elapsed.saturating_add(1);
+                        for slot in &mut v.onset_slots {
+                            if slot.active {
+                                let n = slot.n;
+                                add += slot.f0 * self.onset_table[n as usize];
+                                slot.n += 1;
+                                if slot.n > end {
+                                    slot.active = false;
+                                }
+                            }
+                        }
+                    }
+                    out[frame_idx].saddle_force_n += add as f32;
+                }
+                if self.retake_remaining > 0 {
+                    self.retake_remaining -= 1;
+                    for v in &mut self.voices {
+                        if v.retake_force_left > 0 {
+                            let kf = v.retake_force_left as f32 / v.retake_force_len as f32;
+                            out[frame_idx].saddle_force_n +=
+                                v.retake_force * 0.5 * (1.0 - (std::f32::consts::PI * kf).cos());
+                            v.retake_force_left -= 1;
+                        }
+                    }
+                }
+            }
             for s in 0..n_members {
                 let v = &mut self.voices[s];
                 let out_s = v_out[s] as f32;
@@ -1227,6 +1410,7 @@ impl AcousticVoiceBank for AcousticBank {
                         v.loss.reset();
                         v.disp.reset();
                         v.ms_vel = 0.0;
+                        v.onset_elapsed = u32::MAX;
                     }
                     self.bridge.reset();
                     self.asleep = true;
@@ -1254,7 +1438,13 @@ impl AcousticVoiceBank for AcousticBank {
         let mut any_active = !self.bridge.is_silent();
         for s in 0..n_members {
             let v = &self.voices[s];
-            if v.ms_vel >= SILENCE_MS_VEL || v.tail.is_active() {
+            if v.ms_vel >= SILENCE_MS_VEL
+                || v.tail.is_active()
+                || v.retake_force_left > 0
+                || v.onset_arm
+                || v.onset_slots[0].active
+                || v.onset_slots[1].active
+            {
                 any_active = true;
             }
         }
@@ -1281,11 +1471,25 @@ impl AcousticVoiceBank for AcousticBank {
             v.fold = 0;
         }
         self.bridge.reset();
+        self.onset_remaining = 0;
+        self.retake_remaining = 0;
         self.silent = true;
         self.asleep = true;
         self.quiet_samples = self.sleep_threshold_samples;
         self.pending = false;
     }
+}
+
+/// Onset correction weights: what is taken off at sample `n` of `len`, and the
+/// shape in which its sum is returned.
+#[inline]
+fn onset_off_weight(n: u32, len: u32) -> f64 {
+    0.5 + 0.5 * (PI * f64::from(n) / f64::from(len.max(1))).cos()
+}
+
+#[inline]
+fn onset_return_weight(n: u32, len: u32) -> f64 {
+    if len == 0 { 0.0 } else { (PI * f64::from(n) / f64::from(len)).sin().powi(2) }
 }
 
 #[inline]
@@ -1988,6 +2192,164 @@ mod tests {
         }
     }
 
+    /// the onset correction changes only the feed-forward force, only in its
+    /// window after a pluck, sums to zero, and cancels the first sample.
+    /// Checked at three rates, on a fresh string and on restrikes.
+    #[test]
+    fn onset_fix_is_zero_sum_and_confined_to_its_window() {
+        let def = steel6_def(0.12);
+        for fs in [44_100.0f32, 48_000.0, 96_000.0] {
+            {
+                for member in 0..6u8 {
+                    let render = |onset: bool| {
+                        let mut bank = AcousticBank::prepare(&def, fs, 64).unwrap();
+                        if !onset {
+                            bank.onset_table.fill(0.);
+                        }
+                        let mut port = [BridgePortOutput::default(); 64];
+                        let mut force = Vec::new();
+                        let mut modes = Vec::new();
+                        let mut plucks = Vec::new();
+                        // Fresh pluck, ordinary restrike, overwriting restrike, neighbour.
+                        for (block, m) in
+                            [(0usize, member), (40, member), (43, member), (60, (member + 1) % 6)]
+                        {
+                            while force.len() < block * 64 {
+                                bank.render_port(&mut port);
+                                force.extend(port.iter().map(|p| f64::from(p.saddle_force_n)));
+                                modes.extend(port.iter().map(|p| p.mode_velocities_mps[0]));
+                            }
+                            plucks.push(force.len());
+                            bank.retake(m, 8.0);
+                            bank.excite(m, &pluck(0.12, 0.8));
+                        }
+                        for _ in 0..40 {
+                            bank.render_port(&mut port);
+                            force.extend(port.iter().map(|p| f64::from(p.saddle_force_n)));
+                            modes.extend(port.iter().map(|p| p.mode_velocities_mps[0]));
+                        }
+                        (force, modes, plucks)
+                    };
+                    let (stock, stock_modes, plucks) = render(false);
+                    let (fixed, fixed_modes, _) = render(true);
+                    assert_eq!(stock_modes, fixed_modes, "mode velocities must not change");
+                    let window = (1.25e-3 * f64::from(fs)).round() as usize;
+                    let (mut sum, mut abs) = (0.0f64, 0.0f64);
+                    for (i, (a, b)) in stock.iter().zip(&fixed).enumerate() {
+                        let inside = plucks.iter().any(|&t| i >= t && i <= t + window);
+                        assert!(
+                            inside || a == b,
+                            "fs {fs} member {member}: force changed at {i} outside a window"
+                        );
+                        sum += b - a;
+                        abs += (b - a).abs();
+                    }
+                    assert!(abs > 0.0);
+                    assert!(
+                        sum.abs() < 1e-5 * abs,
+                        "fs {fs} member {member}: sum {sum:e} of {abs:e}"
+                    );
+                    // Fresh string: the first sample's whole force is the pluck's own.
+                    assert!(
+                        fixed[0].abs() < 1e-6 * stock[0].abs().max(1e-9),
+                        "first sample {:e} of {:e}",
+                        fixed[0],
+                        stock[0]
+                    );
+                }
+            }
+        }
+    }
+
+    /// a pluck replaced before any frame was rendered leaves no pending arm,
+    /// whether what follows is a hammer strike, nothing, or a strike straight onto its line.
+    #[test]
+    fn onset_arm_is_dropped_when_the_pluck_is_replaced_before_rendering() {
+        let def = steel6_def(0.12);
+        let hammer = AcousticExcitation {
+            position_m: 0.12,
+            strength: 0.8,
+            kind: AcousticExcitationKind::Hammer,
+            contact_ms: 1.0,
+            upstroke: false,
+        };
+        for case in 0..3 {
+            let render = |onset: bool| {
+                let mut bank = AcousticBank::prepare(&def, 48_000.0, 64).unwrap();
+                if !onset {
+                    bank.onset_table.fill(0.);
+                }
+                bank.retake(2, 8.0);
+                bank.excite(2, &pluck(0.12, 0.8));
+                match case {
+                    0 => {
+                        bank.retake(2, 8.0);
+                        bank.excite(2, &hammer);
+                    }
+                    1 => bank.retake(2, 8.0),
+                    _ => bank.excite(2, &hammer),
+                }
+                let mut port = [BridgePortOutput::default(); 64];
+                let mut force = Vec::new();
+                for _ in 0..8 {
+                    bank.render_port(&mut port);
+                    force.extend(port.iter().map(|p| p.saddle_force_n));
+                }
+                force
+            };
+            assert_eq!(render(false), render(true), "case {case}");
+        }
+    }
+
+    /// After 0, 12 or 24 rendered samples of an earlier
+    /// pluck, `retake, hammer` and `pluck, retake, hammer` with no frame between must render
+    /// the same saddle force and mode velocities, at three rates and on every string.
+    #[test]
+    fn onset_arm_does_not_survive_a_retake_onto_a_hammer() {
+        let def = steel6_def(0.12);
+        let hammer = AcousticExcitation {
+            position_m: 0.12,
+            strength: 0.8,
+            kind: AcousticExcitationKind::Hammer,
+            contact_ms: 1.0,
+            upstroke: false,
+        };
+        for fs in [44_100.0f32, 48_000.0, 96_000.0] {
+            for member in 0..6u8 {
+                for before in [0usize, 12, 24] {
+                    let render = |stale_pluck: bool| {
+                        let mut bank = AcousticBank::prepare(&def, fs, 64).unwrap();
+                        let mut port = [BridgePortOutput::default(); 64];
+                        if before > 0 {
+                            bank.retake(member, 8.0);
+                            bank.excite(member, &pluck(0.12, 0.8));
+                            bank.render_port(&mut port[..before]);
+                        }
+                        if stale_pluck {
+                            bank.retake(member, 8.0);
+                            bank.excite(member, &pluck(0.12, 0.8));
+                        }
+                        bank.retake(member, 8.0);
+                        bank.excite(member, &hammer);
+                        let mut out = Vec::new();
+                        for _ in 0..8 {
+                            bank.render_port(&mut port);
+                            out.extend(
+                                port.iter().map(|p| (p.saddle_force_n, p.mode_velocities_mps[0])),
+                            );
+                        }
+                        out
+                    };
+                    assert_eq!(
+                        render(false),
+                        render(true),
+                        "fs {fs} member {member} before {before}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn reset_restores_idle_neighbours_before_the_next_pluck() {
         let def = steel6_def(0.12);
@@ -2068,6 +2430,179 @@ mod tests {
             .fold(0.0f32, f32::max);
         assert!(max_v > 1e-3, "body knock produced no modal velocity");
         assert!(buf.iter().all(|p| p.saddle_force_n.is_finite()));
+    }
+
+    #[test]
+    fn bridge_fault_discards_corrections_even_when_counter_saturated() {
+        for saturated in [false, true] {
+            for rate in [44100., 48000., 96000., 192000.] {
+                {
+                    for gap in [0, 5, 16] {
+                        let mut b = AcousticBank::prepare(&steel6_def(0.12), rate, 1024).unwrap();
+                        let mut buf = [BridgePortOutput::default(); 1024];
+                        for _ in 0..2 {
+                            b.retake(0, 8.);
+                            b.excite(0, &pluck(0.12, 0.8));
+                            b.render_port(&mut buf[..(rate * 0.004) as usize]);
+                        }
+                        b.retake(0, 8.);
+                        b.excite(0, &pluck(0.12, 0.8));
+                        if gap > 0 {
+                            b.render_port(&mut buf[..gap]);
+                        }
+                        assert!(b.voices[0].retake_force_left > 0);
+                        if gap == 16 {
+                            b.retake(0, 8.);
+                            b.excite(0, &pluck(0.12, 0.8));
+                            b.render_port(&mut buf[..1]);
+                            assert!(b.voices[0].onset_slots[1].active);
+                        }
+                        b.bridge.inject_fault(saturated);
+                        b.render_port(&mut buf[..1]);
+                        assert_eq!(b.bridge.safety_resets(), if saturated { u32::MAX } else { 1 });
+                        assert!(buf[0].mode_velocities_mps.iter().all(|&x| x == 0.));
+                        let leak = buf[0].saddle_force_n;
+                        assert!(b.voices.iter().all(|v| !v.onset_arm
+                            && !v.onset_retake_eligible
+                            && v.onset_elapsed == u32::MAX
+                            && v.onset_slots.iter().all(|s| !s.active)
+                            && v.retake_force_left == 0));
+                        let mut next = b.clone();
+                        next.retake(0, 8.);
+                        next.excite(0, &pluck(0.12, 0.8));
+                        let mut uncorrected = next.clone();
+                        uncorrected.onset_table.fill(0.);
+                        let mut corrected = buf;
+                        let mut baseline = buf;
+                        next.render_port(&mut corrected[..1]);
+                        uncorrected.render_port(&mut baseline[..1]);
+                        assert!(next.voices[0].onset_slots[0].active);
+                        assert!(
+                            (corrected[0].saddle_force_n - baseline[0].saddle_force_n).abs() > 0.01
+                        );
+                        next.render_port(&mut corrected[1..512]);
+                        uncorrected.render_port(&mut baseline[1..512]);
+                        let sum = corrected[..512]
+                            .iter()
+                            .zip(&baseline)
+                            .map(|(x, y)| f64::from(x.saddle_force_n - y.saddle_force_n))
+                            .sum::<f64>();
+                        assert!(sum.abs() < 1e-4);
+                        let mut clean = b.clone();
+                        clean.onset_table.fill(0.);
+                        for v in &mut clean.voices {
+                            v.retake_force_left = 0;
+                        }
+                        let mut other = buf;
+                        clean.render_port(&mut other[..512]);
+                        b.render_port(&mut buf[..512]);
+                        let diff = buf[..512]
+                            .iter()
+                            .zip(&other)
+                            .map(|(x, y)| (x.saddle_force_n - y.saddle_force_n).abs())
+                            .fold(0f32, f32::max);
+                        assert_eq!(leak, 0.0);
+                        assert_eq!(diff, 0.0);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn member_fault_clears_only_the_failed_members_corrections() {
+        let mut b = AcousticBank::prepare(&steel6_def(0.12), 48000., 256).unwrap();
+        let mut buf = [BridgePortOutput::default(); 256];
+        for n in [192, 192, 12, 1] {
+            for s in 0..2 {
+                b.retake(s, 8.);
+                b.excite(s, &pluck(0.12, 0.8));
+            }
+            b.render_port(&mut buf[..n]);
+        }
+        for v in &b.voices[..2] {
+            assert!(v.onset_slots.iter().all(|s| s.active) && v.retake_force_left > 0);
+        }
+        let left = b.voices[1].retake_force_left;
+        let v = &mut b.voices[0];
+        for i in 1..v.line.len() {
+            v.line.set(i, f32::NAN);
+        }
+        b.render_port(&mut buf[..1]);
+        assert_eq!(b.member_resets, 1);
+        assert!(b.voices[0].onset_slots.iter().all(|s| !s.active));
+        assert_eq!(b.voices[0].retake_force_left, 0);
+        assert!(b.voices[1].onset_slots.iter().all(|s| s.active));
+        assert_eq!(b.voices[1].retake_force_left, left - 1);
+        assert!(buf[0].saddle_force_n.is_finite());
+    }
+
+    #[test]
+    fn reset_restores_first_pluck_weight_and_forgets_retake_eligibility() {
+        for rate in [44_100., 48_000., 96_000., 192_000.] {
+            let fresh = AcousticBank::prepare(&steel6_def(0.12), rate, 256).unwrap();
+            let mut used = fresh.clone();
+            let mut actual = [BridgePortOutput::default(); 256];
+            for frames in [12, 1] {
+                used.retake(0, 8.0);
+                used.excite(0, &pluck(0.12, 0.8));
+                used.render_port(&mut actual[..frames]);
+            }
+            assert!(used.voices[0].onset_slots.iter().all(|slot| slot.active));
+            used.retake(0, 8.0);
+            used.reset();
+            for with_retake in [false, true] {
+                let mut expected = [BridgePortOutput::default(); 256];
+                let mut candidate = used.clone();
+                let mut reference = fresh.clone();
+                if with_retake {
+                    reference.retake(0, 8.0);
+                    candidate.retake(0, 8.0);
+                } else {
+                    reference.onset_table.fill(0.);
+                }
+                reference.excite(0, &pluck(0.12, 0.8));
+                candidate.excite(0, &pluck(0.12, 0.8));
+                reference.render_port(&mut expected);
+                candidate.render_port(&mut actual);
+                assert!(expected == actual, "rate {rate} with retake {with_retake}");
+            }
+        }
+    }
+
+    #[test]
+    fn additive_plucks_do_not_borrow_the_ringing_strings_force() {
+        for rate in [44_100., 48_000., 96_000., 192_000.] {
+            let def = steel6_def(0.12);
+            let mut active = AcousticBank::prepare(&def, rate, 512).unwrap();
+            let mut reference = AcousticBank::prepare(&def, rate, 512).unwrap();
+            reference.onset_table.fill(0.);
+            let mut actual = [BridgePortOutput::default(); 512];
+            let mut expected = actual;
+            for member in 0..6 {
+                for b in [&mut active, &mut reference] {
+                    b.retake(member, 8.);
+                    b.excite(member, &pluck(0.12, 0.8));
+                }
+                active.render_port(&mut actual);
+                reference.render_port(&mut expected);
+                assert_ne!(actual[0].saddle_force_n, expected[0].saddle_force_n);
+                assert!(actual[241..] == expected[241..]);
+                for stacked in [false, true] {
+                    for b in [&mut active, &mut reference] {
+                        if stacked {
+                            b.retake(member, 8.);
+                            b.excite(member, &pluck(0.11, 0.35));
+                        }
+                        b.excite(member, &pluck(0.10, 0.55));
+                    }
+                    active.render_port(&mut actual);
+                    reference.render_port(&mut expected);
+                    assert!(actual == expected, "rate {rate} member {member} stacked {stacked}");
+                }
+                active.reset();
+                reference.reset();
+            }
+        }
     }
 
     #[test]
@@ -2378,6 +2913,85 @@ mod tests {
             assert!(c_sim.abs() <= 1.0, "unison sim rel={rel}: {c_sim:+.3} cents");
             assert!(c_stag.abs() <= 1.0, "unison stagger rel={rel}: {c_stag:+.3} cents");
             assert!(c_muted.abs() <= 1.0, "unison muted rel={rel}: {c_muted:+.3} cents");
+        }
+    }
+
+    #[test]
+    fn second_onset_scales_with_elapsed_samples_and_finishes_on_time() {
+        for rate in [44_100., 48_000., 96_000., 192_000.] {
+            let mut bank = AcousticBank::prepare(&steel6_def(0.12), rate, 256).unwrap();
+            let end = bank.onset_return as usize;
+            let gap = end / 3;
+            let mut buf = [BridgePortOutput::default(); 256];
+            bank.retake(0, 8.);
+            bank.excite(0, &pluck(0.12, 0.8));
+            bank.render_port(&mut buf[..gap]);
+            bank.retake(0, 8.);
+            bank.excite(0, &pluck(0.12, 0.8));
+            let mut full = bank.clone();
+            full.voices[0].onset_elapsed = u32::MAX;
+            full.render_port(&mut buf[..1]);
+            bank.render_port(&mut buf[..1]);
+            let unscaled = full.voices[0].onset_slots[1].f0;
+            assert!(unscaled.abs() > 1e-8);
+            let expected = unscaled * (gap as f64 / end as f64);
+            assert_eq!(bank.voices[0].onset_slots[1].f0, expected);
+            bank.render_port(&mut buf[..end]);
+            assert_eq!(bank.onset_remaining, 0);
+            assert!(bank.voices[0].onset_slots.iter().all(|s| !s.active));
+        }
+    }
+
+    #[test]
+    fn retake_cancels_pending_arm_and_render_expires_eligibility() {
+        let mut b = AcousticBank::prepare(&steel6_def(0.12), 48_000., 64).unwrap();
+        b.retake(0, 8.);
+        b.excite(0, &pluck(0.12, 0.8));
+        assert!(b.voices[0].onset_arm);
+        b.retake(0, 8.);
+        assert!(!b.voices[0].onset_arm);
+        assert!(b.voices[0].onset_retake_eligible);
+        b.render_port(&mut [BridgePortOutput::default(); 1]);
+        b.excite(0, &pluck(0.12, 0.8));
+        assert!(!b.voices[0].onset_arm);
+    }
+
+    #[test]
+    fn overlapping_retake_corrections_are_partition_invariant() {
+        for rate in [44_100., 48_000., 88_200., 96_000., 176_400., 192_000.] {
+            let def = steel6_def(0.12);
+            let run = |sizes: &[usize]| {
+                let mut bank = AcousticBank::prepare(&def, rate, 1024).unwrap();
+                let mut sizes = sizes.iter().copied().cycle();
+                let mut out = Vec::new();
+                let mut overlap = false;
+                let mut dropped_tail = false;
+                let ms = (rate * 0.001).round() as usize;
+                for frames in [3 * ms, 2 * ms, 1, 2, 1, ms, ms + 1, 1024] {
+                    for s in 0..6 {
+                        bank.retake(s, 8.);
+                        bank.excite(s, &pluck(0.12, 0.8));
+                    }
+                    dropped_tail |= bank.retake_remaining > 0;
+                    let start = out.len();
+                    out.resize(start + frames, BridgePortOutput::default());
+                    let mut rest = &mut out[start..];
+                    while !rest.is_empty() {
+                        let n = sizes.next().unwrap().min(rest.len());
+                        bank.render_port(&mut rest[..n]);
+                        rest = &mut rest[n..];
+                        overlap |= bank.voices[0].onset_slots.iter().all(|slot| slot.active);
+                    }
+                }
+                assert!(overlap && dropped_tail);
+                assert_eq!((bank.onset_remaining, bank.retake_remaining), (0, 0));
+                assert!(out.iter().all(|p| p.saddle_force_n.is_finite()));
+                out
+            };
+            let reference = run(&[1]);
+            for sizes in [&[32][..], &[128], &[7, 1, 127, 256, 3], &[1024]] {
+                assert!(run(sizes) == reference, "rate {rate}, spans {sizes:?}");
+            }
         }
     }
 
