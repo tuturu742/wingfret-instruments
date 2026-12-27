@@ -536,6 +536,13 @@ is for hearing a candidate body before it is in the repository. A file with a mi
 misspelt field, or a value that is not a finite number inside the stated limits, is refused
 before anything is written; nothing is clamped, so a render is of the body in the file.
 
+Radiation between body modes (`wingfret-acoustic-core`): a body of a few modes radiates
+almost nothing between like-signed neighbours. `AcousticTransducers` adds one band-pass
+radiation filter at the midpoint of each neighbouring pair from 200 Hz to 1.5 kHz, scaled by
+the heavier mass and the weaker same-signed radiation weight of the pair. It only radiates, so
+strings and bridge are unchanged and models without body modes render as before. Open: the
+filter Q of 5 and the frequency range are fixed, not fitted to a measured body.
+
 Tail silence and denormal handling (`wingfret-acoustic-core`): decoupling the `-120 dBFS`
 `is_silent()` query from block-boundary short-circuiting and flushing `f32` subnormals eliminated
 block-size tail divergence and multi-million subnormal tail counts, but revealed two performance
