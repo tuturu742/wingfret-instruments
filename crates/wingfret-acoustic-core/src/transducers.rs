@@ -74,6 +74,23 @@ impl Biquad {
         }
     }
 
+    /// Band-pass with unit gain at `hz`.
+    fn bandpass(hz: f64, q: f64, fs: f64) -> Self {
+        let w = 2.0 * PI * (hz.abs() / fs).clamp(1e-4, 0.45);
+        let (s, c) = w.sin_cos();
+        let alpha = s / (2.0 * q.max(0.1));
+        let a0 = 1.0 + alpha;
+        Self {
+            b0: (alpha / a0) as f32,
+            b1: 0.0,
+            b2: (-alpha / a0) as f32,
+            a1: (-2.0 * c / a0) as f32,
+            a2: ((1.0 - alpha) / a0) as f32,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
     fn lowpass(hz: f64, q: f64, fs: f64) -> Self {
         let w = 2.0 * PI * (hz / fs).clamp(1e-4, 0.45);
         let (s, c) = w.sin_cos();
@@ -227,6 +244,14 @@ pub struct AcousticTransducers {
     hf_gain: f32,
     hf_hp: Biquad,
     hf_lp: Biquad,
+    /// Radiation between neighbouring body modes. A sum of a few modes leaves deep valleys
+    /// between like-signed neighbours, where a real plate has many more modes; one band-pass
+    /// at each midpoint stands in for them. They radiate only: nothing feeds back to the
+    /// bridge, so the strings and the passive body are unchanged.
+    radiation: [Biquad; MAX_BODY_MODES],
+    radiation_gain: [f32; MAX_BODY_MODES],
+    radiation_count: usize,
+    radiation_pair: [[usize; 2]; MAX_BODY_MODES],
     piezo_hp: Biquad,
     piezo_presence: Biquad,
     piezo_top: Biquad,
@@ -274,6 +299,39 @@ impl Transducers for AcousticTransducers {
         let delay_len = max_distance_delay_len(rate_hz);
         let init_delay = if def.tight_timing { 0.0 } else { flight_time_samples(0.35, rate_hz) };
 
+        // One radiation filter at the midpoint of each pair of neighbouring modes, 200 Hz to
+        // 1.5 kHz. Its gain is the peak mobility of a mode there with the heavier neighbour's
+        // mass; `process` scales it by the neighbours' own radiation weights.
+        let mut radiation = [Biquad::lowpass(1000., 0.707, fs); MAX_BODY_MODES];
+        let mut radiation_gain = [0.; MAX_BODY_MODES];
+        let mut radiation_count = 0;
+        let mut radiation_pair = [[0; 2]; MAX_BODY_MODES];
+        let mut order: [usize; MAX_BODY_MODES] = std::array::from_fn(|i| i);
+        order[..mode_count]
+            .sort_unstable_by(|&a, &b| modes[a].frequency_hz.total_cmp(&modes[b].frequency_hz));
+        for indices in order[..mode_count].windows(2) {
+            let pair = [indices[0], indices[1]].map(|i| modes[i].frequency_hz);
+            let hz = (pair[0] + pair[1]) * 0.5;
+            if !(200.0..=1500.0).contains(&hz) {
+                continue;
+            }
+            let q = 5.0;
+            // Reduce the extra radiation if the gap is narrower than one filter bandwidth.
+            let fraction = ((pair[1] - pair[0]) * q / hz).clamp(0., 1.);
+            if fraction == 0.0 {
+                continue;
+            }
+            radiation[radiation_count] = Biquad::bandpass(hz, q, fs);
+            // Bound the extra force-to-velocity response by the less mobile neighbour.
+            let mass_kg = modes[indices[0]]
+                .effective_mass_kg
+                .max(modes[indices[1]].effective_mass_kg)
+                .max(1.0e-6);
+            radiation_gain[radiation_count] =
+                (f64::from(BODY_MIC_SCALE) * q * fraction / (mass_kg * 2. * PI * hz)) as f32;
+            radiation_pair[radiation_count] = [indices[0], indices[1]];
+            radiation_count += 1;
+        }
         Ok(Self {
             fs_hz: rate_hz,
             tight_timing: def.tight_timing,
@@ -282,6 +340,10 @@ impl Transducers for AcousticTransducers {
             hf_gain: def.hf_radiation_gain,
             hf_hp: Biquad::highpass(f64::from(def.hf_radiation_corner_hz), 0.707, fs),
             hf_lp: Biquad::lowpass(11_000.0, 0.707, fs),
+            radiation,
+            radiation_gain,
+            radiation_count,
+            radiation_pair,
             piezo_hp: Biquad::highpass(70.0, 0.707, fs),
             piezo_presence: Biquad::peak(2_800.0, 3.0, 1.2, fs),
             piezo_top: Biquad::lowpass(11_000.0, 0.707, fs),
@@ -309,7 +371,9 @@ impl Transducers for AcousticTransducers {
         controls: &MicControls,
         mut out: OutputBuses<'_>,
     ) {
-        let Some(frames) = out.checked_len() else { return };
+        let Some(frames) = out.checked_len() else {
+            return;
+        };
         let n = frames.min(port.len());
         if n == 0 {
             return;
@@ -366,6 +430,7 @@ impl Transducers for AcousticTransducers {
             && self.dist_gain_cur == target_dist_gain
             && self.hf_hp.is_at_rest()
             && self.hf_lp.is_at_rest()
+            && self.radiation[..self.radiation_count].iter().all(|q| q.is_at_rest())
             && self.piezo_hp.is_at_rest()
             && self.piezo_presence.is_at_rest()
             && self.piezo_top.is_at_rest()
@@ -408,10 +473,12 @@ impl Transducers for AcousticTransducers {
             let active = usize::from(sample.active_modes).min(self.mode_count);
             let mut mid = 0.0f32;
             let mut side = 0.0f32;
-            for k in 0..active {
+            let mut weights = [(0., 0.); MAX_BODY_MODES];
+            for (k, weight) in weights.iter_mut().enumerate().take(active) {
+                *weight = self.modes[k].radiation_weights(self.angle_cur);
                 let v = sample.mode_velocities_mps[k];
                 if v.is_finite() {
-                    let (wm, ws) = self.modes[k].radiation_weights(self.angle_cur);
+                    let (wm, ws) = *weight;
                     mid += wm * v * BODY_MIC_SCALE;
                     side += ws * v * BODY_MIC_SCALE;
                 }
@@ -420,6 +487,19 @@ impl Transducers for AcousticTransducers {
             if self.hf_gain > 0.0 {
                 let hf = self.hf_lp.process(self.hf_hp.process(force * HF_FORCE_SCALE));
                 mid += hf * self.hf_gain;
+            }
+            for k in 0..self.radiation_count {
+                let [i, j] = self.radiation_pair[k];
+                if i < active && j < active {
+                    // Only like-signed neighbours can cancel between their resonances.
+                    // Follow the weaker projection independently for mid and side.
+                    let shared = |a: f32, b: f32| a.min(b).max(0.) + a.max(b).min(0.);
+                    let v = self.radiation_gain[k] * self.radiation[k].process(force);
+                    mid += shared(weights[i].0, weights[j].0) * v;
+                    side += shared(weights[i].1, weights[j].1) * v;
+                } else {
+                    self.radiation[k].reset();
+                }
             }
             mid += self.knock.tick();
 
@@ -493,6 +573,7 @@ impl Transducers for AcousticTransducers {
             && self.piezo_align_delay.is_silent()
             && self.hf_hp.is_silent()
             && self.hf_lp.is_silent()
+            && self.radiation[..self.radiation_count].iter().all(|q| q.is_silent())
             && self.piezo_hp.is_silent()
             && self.piezo_presence.is_silent()
             && self.piezo_top.is_silent()
@@ -501,6 +582,9 @@ impl Transducers for AcousticTransducers {
     fn reset(&mut self) {
         self.hf_hp.reset();
         self.hf_lp.reset();
+        for q in &mut self.radiation {
+            q.reset();
+        }
         self.piezo_hp.reset();
         self.piezo_presence.reset();
         self.piezo_top.reset();
@@ -580,6 +664,75 @@ mod tests {
             piezo_mix: 0.0,
             gain_db: 0.0,
         }
+    }
+
+    #[test]
+    fn radiation_requires_active_body_and_clears_on_reset() {
+        let mut def = test_def(true);
+        def.hf_radiation_gain = 0.;
+        def.modes[1].frequency_hz = 420.;
+        let mut tr = AcousticTransducers::prepare(&def, 48000., 128).unwrap();
+        let probe = |t: &mut AcousticTransducers, active, force| {
+            let mut input = [BridgePortOutput::default(); 128];
+            for v in &mut input {
+                v.active_modes = active;
+            }
+            input[0].saddle_force_n = force;
+            let mut out = [0.; 128];
+            t.process(
+                &input,
+                &default_controls(),
+                OutputBuses { main: Main::Mono(&mut out), mic: None, piezo: None },
+            );
+            out
+        };
+        assert_eq!(probe(&mut tr, 0, 1.), [0.; 128]);
+        assert_eq!(probe(&mut tr, 2, 0.), [0.; 128]);
+        assert!(probe(&mut tr, 2, 1.).iter().any(|s| s.abs() > 1e-6));
+        // A neighbour dropping out clears its filter: nothing rings on when it returns.
+        // The first block only lets the microphone delay run out.
+        let _ = probe(&mut tr, 1, 0.);
+        assert_eq!(probe(&mut tr, 2, 0.), [0.; 128]);
+        // Ring the filters again so the reset below has something to clear.
+        assert!(probe(&mut tr, 2, 1.).iter().any(|s| s.abs() > 1e-6));
+        tr.reset();
+        assert_eq!(probe(&mut tr, 2, 0.), [0.; 128]);
+        tr.reset();
+        let partial = probe(&mut tr, 1, 1.);
+        let response = |scale: [f32; 2]| {
+            let mut scaled = def.clone();
+            for (mode, gain) in scaled.modes.iter_mut().zip(scale) {
+                mode.radiation_monopole *= gain;
+                mode.radiation_dipole *= gain;
+            }
+            probe(&mut AcousticTransducers::prepare(&scaled, 48000., 128).unwrap(), 2, 1.)
+        };
+        let reference = response([1.; 2]);
+        let mut heavy = def.clone();
+        for mode in &mut heavy.modes {
+            mode.effective_mass_kg *= 10.;
+        }
+        let mut heavy_tr = AcousticTransducers::prepare(&heavy, 48000., 128).unwrap();
+        for (x, y) in reference.into_iter().zip(probe(&mut heavy_tr, 2, 1.)) {
+            assert!((x * 0.1 - y).abs() < 1e-8);
+        }
+
+        assert_eq!(response([-1.; 2]), reference.map(|x| -x));
+        assert_eq!(response([-1., 1.]), [0.; 128]);
+        assert_eq!(response([1., 0.]), [0.; 128]);
+        for (x, y) in reference.into_iter().zip(response([0.1; 2])) {
+            assert!((x * 0.1 - y).abs() < 1e-8);
+        }
+        for mode in &mut def.modes {
+            mode.radiation_monopole = 0.;
+            mode.radiation_dipole = 0.;
+        }
+        let mut muted = AcousticTransducers::prepare(&def, 48000., 128).unwrap();
+        let zero = probe(&mut muted, 2, 1.);
+        assert!(partial.into_iter().chain(zero).all(|x| x == 0.));
+        def.modes.clear();
+        let mut empty = AcousticTransducers::prepare(&def, 48000., 128).unwrap();
+        assert_eq!(probe(&mut empty, 2, 1.), [0.; 128]);
     }
 
     #[test]
