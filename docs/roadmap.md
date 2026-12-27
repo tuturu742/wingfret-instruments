@@ -396,6 +396,11 @@ both travelling waves. Tests check that touching a node preserves the selected
 partial while damping the fundamental. Check the mapping again when changing
 the contact model.
 
+The sleep regression compares re-excitation across the last quiet frame and
+the first sleeping frame at five rates from 44.1 to 192 kHz. It measures the
+first period, the largest sample difference and the half-second RMS error
+relative to peak saddle force. Repeated attacks from sleep must match exactly.
+
 The `wingfret-acoustic-def` crate defines the headless rendering interfaces, event
 timing, controls and validation for the separate acoustic instruments. Course
 stops must fall within absolute frets 0–36.
