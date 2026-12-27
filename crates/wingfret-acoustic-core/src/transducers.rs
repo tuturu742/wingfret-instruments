@@ -555,6 +555,8 @@ mod tests {
             velocity_exponent: 1.0,
             velocity_hardness: 0.0,
             velocity_contact_octaves: 0.0,
+            excitation_impedance_ref_kg_per_s: 0.0,
+            excitation_length_exponent: 0.0,
             piezo_trim_db: 0.0,
             hf_radiation_gain: 0.3,
             hf_radiation_corner_hz: 2000.0,
@@ -1171,10 +1173,14 @@ mod tests {
             })
             .to_vec()
         };
+        // Mirrors `wingfret_acoustic_models::steel6()` excitation scaling; `steel12`
+        // and the unscaled headroom check below cover `(0.0, 0.0)` inputs.
         let steel6 = AcousticDef {
             velocity_exponent: 1.0,
             velocity_hardness: 0.0,
             velocity_contact_octaves: 0.0,
+            excitation_impedance_ref_kg_per_s: 0.55,
+            excitation_length_exponent: 0.5,
             // Stem-RMS-matched piezo trim on this synthetic fixture (`mic_rms - piezo_rms`).
             piezo_trim_db: -0.68,
             tight_timing: false,
@@ -1218,6 +1224,8 @@ mod tests {
             velocity_exponent: 1.0,
             velocity_hardness: 0.0,
             velocity_contact_octaves: 0.0,
+            excitation_impedance_ref_kg_per_s: 0.0,
+            excitation_length_exponent: 0.0,
             piezo_trim_db: 0.0,
             tight_timing: false,
             hf_radiation_gain: 0.25,
@@ -1485,6 +1493,42 @@ mod tests {
             assert!(db(mic_pk) < -1.0, "{name} sustain mic peak {:.2} dBFS", db(mic_pk));
             assert!(db(piezo_pk) < -1.0, "{name} sustain piezo peak {:.2} dBFS", db(piezo_pk));
         }
+
+        // Explicit unscaled `(0.0, 0.0)` six-string headroom check (distinct from the
+        // `steel6` model calibration window above).
+        let mut steel6_unscaled = steel6.clone();
+        steel6_unscaled.excitation_impedance_ref_kg_per_s = 0.0;
+        steel6_unscaled.excitation_length_exponent = 0.0;
+        let unscaled_port = render_port(&steel6_unscaled, 1, 72_000);
+        let mut tr = AcousticTransducers::prepare(&steel6_unscaled, fs, 128).unwrap();
+        let ctl = MicControls {
+            mic_distance_m: 0.35,
+            mic_angle_deg: 20.0,
+            width: 0.4,
+            piezo_mix: 0.5,
+            gain_db: -6.0,
+        };
+        let dur = unscaled_port.len();
+        let (mut l, mut r, mut ml, mut mr, mut p) =
+            (vec![0.0; dur], vec![0.0; dur], vec![0.0; dur], vec![0.0; dur], vec![0.0; dur]);
+        for off in (0..dur).step_by(128) {
+            let end = (off + 128).min(dur);
+            tr.process(
+                &unscaled_port[off..end],
+                &ctl,
+                OutputBuses {
+                    main: Main::Stereo(&mut l[off..end], &mut r[off..end]),
+                    mic: Some((&mut ml[off..end], &mut mr[off..end])),
+                    piezo: Some(&mut p[off..end]),
+                },
+            );
+        }
+        let main_pk = l.iter().chain(&r).fold(0.0f64, |m, &x| m.max(f64::from(x).abs()));
+        let mic_pk = ml.iter().chain(&mr).fold(0.0f64, |m, &x| m.max(f64::from(x).abs()));
+        let piezo_pk = p.iter().fold(0.0f64, |m, &x| m.max(f64::from(x).abs()));
+        assert!(db(main_pk) < -1.0, "steel6 unscaled main peak {:.2} dBFS", db(main_pk));
+        assert!(db(mic_pk) < -1.0, "steel6 unscaled mic peak {:.2} dBFS", db(mic_pk));
+        assert!(db(piezo_pk) < -1.0, "steel6 unscaled piezo peak {:.2} dBFS", db(piezo_pk));
     }
 
     #[test]
@@ -1506,6 +1550,8 @@ mod tests {
             velocity_exponent: 1.0,
             velocity_hardness: 0.0,
             velocity_contact_octaves: 0.0,
+            excitation_impedance_ref_kg_per_s: 0.0,
+            excitation_length_exponent: 0.0,
             piezo_trim_db: -0.68,
             tight_timing: false,
             hf_radiation_gain: 0.25,
@@ -1561,6 +1607,8 @@ mod tests {
             velocity_exponent: 1.0,
             velocity_hardness: 0.0,
             velocity_contact_octaves: 0.0,
+            excitation_impedance_ref_kg_per_s: 0.0,
+            excitation_length_exponent: 0.0,
             piezo_trim_db: 10.0,
             tight_timing: false,
             hf_radiation_gain: 0.22,

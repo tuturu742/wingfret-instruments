@@ -194,6 +194,8 @@ fn definition(
         velocity_exponent,
         velocity_hardness: 0.0,
         velocity_contact_octaves: 0.0,
+        excitation_impedance_ref_kg_per_s: 0.0,
+        excitation_length_exponent: 0.0,
         courses,
         members,
         modes: Vec::new(),
@@ -202,7 +204,10 @@ fn definition(
 
 /// Steel six-string: a light phosphor-bronze set, 0.012 to 0.053 inches, at a 648 mm scale.
 ///
-/// Courses run from the bass-side edge to the treble-side edge. Loss is the fit by pitch.
+/// Courses run from the bass-side edge to the treble-side edge. Bass courses (E2 and D3) carry
+/// steel6-specific high-band loss overrides without altering the shared table used by `steel12`.
+/// Excitation scaling (`Z_ref = 0.55 kg/s`, length exponent `0.5`) balances string-to-string
+/// and fretted saddle force across the neck.
 pub fn steel6() -> AcousticDef {
     let scale = 0.648;
     // Open pitch, linear density and diameter of each string, bass side first.
@@ -216,10 +221,24 @@ pub fn steel6() -> AcousticDef {
     ];
     let members = strings
         .iter()
-        .map(|&(midi, density, diameter, wound)| steel(midi, scale, density, diameter, wound))
+        .map(|&(midi, density, diameter, wound)| {
+            let mut m = steel(midi, scale, density, diameter, wound);
+            match midi {
+                40 => {
+                    m.t60_high_s = 1.0;
+                    m.loss_corner_hz = 1200.0;
+                }
+                50 => m.loss_corner_hz = 1500.0,
+                _ => {}
+            }
+            m
+        })
         .collect();
     let courses = (0..6).map(|i| course([i, 0], 1, 0, STEEL_FRETS)).collect();
-    definition(0.0, STEEL6_VELOCITY_EXPONENT, courses, members)
+    let mut def = definition(0.0, STEEL6_VELOCITY_EXPONENT, courses, members);
+    def.excitation_impedance_ref_kg_per_s = 0.55;
+    def.excitation_length_exponent = 0.5;
+    def
 }
 
 /// Steel twelve-string: a light set, 0.008 to 0.047 inches, at a 635 mm scale.

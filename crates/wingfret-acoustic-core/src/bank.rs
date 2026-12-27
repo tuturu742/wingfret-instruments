@@ -410,6 +410,8 @@ pub struct AcousticBank {
     max_block: usize,
     reference_hz: f32,
     env_alpha: f32,
+    excitation_impedance_ref_kg_per_s: f64,
+    excitation_length_exponent: f32,
     voices: Vec<MemberVoice>,
     bridge: PassiveBridge,
     max_loop: f32,
@@ -634,6 +636,8 @@ impl AcousticVoiceBank for AcousticBank {
             max_block,
             reference_hz: DEFAULT_REFERENCE_HZ,
             env_alpha,
+            excitation_impedance_ref_kg_per_s: def.excitation_impedance_ref_kg_per_s,
+            excitation_length_exponent: def.excitation_length_exponent,
             voices,
             bridge,
             max_loop,
@@ -773,7 +777,22 @@ impl AcousticVoiceBank for AcousticBank {
             (ws, wf)
         };
         let sign = if e.upstroke { -1.0 } else { 1.0 };
-        let peak = sign * PLUCK_PEAK_MPS * strength * amp_scale;
+        let z_scale = if self.excitation_impedance_ref_kg_per_s > 0.0 {
+            (self.excitation_impedance_ref_kg_per_s / v.z_open_kg_per_s.max(1e-4)).sqrt() as f32
+        } else {
+            1.0
+        };
+        let geom = if self.excitation_length_exponent > 0.0 {
+            let ratio = (vib_len_m / (v.def.scale_length_m as f32).max(0.05)).clamp(0.1, 1.0);
+            if self.excitation_length_exponent == 0.5 {
+                ratio.sqrt()
+            } else {
+                ratio.powf(self.excitation_length_exponent)
+            }
+        } else {
+            1.0
+        };
+        let peak = sign * PLUCK_PEAK_MPS * strength * amp_scale * z_scale * geom;
 
         let count = period.ceil() as usize;
         let preroll = |d: f32| ((4.0 * d + 64.0).min(period) as usize).min(4096);
@@ -1684,6 +1703,8 @@ mod tests {
             velocity_exponent: 1.0,
             velocity_hardness: 0.0,
             velocity_contact_octaves: 0.0,
+            excitation_impedance_ref_kg_per_s: 0.0,
+            excitation_length_exponent: 0.0,
             piezo_trim_db: 0.0,
             hf_radiation_gain: 0.25,
             hf_radiation_corner_hz: 2000.0,
@@ -3421,5 +3442,75 @@ mod tests {
             cents.abs() <= 1.0,
             "unison member 0 drifted out of tune after partner damped: {cents:+.2} cents"
         );
+    }
+
+    #[test]
+    fn excitation_scaling_matches_impedance_and_length_for_plucks_and_strikes() {
+        let fs = 48_000.0f32;
+        let base_def = steel6_def(0.0);
+        let mut scaled_def = base_def.clone();
+        scaled_def.excitation_impedance_ref_kg_per_s = 0.55;
+        scaled_def.excitation_length_exponent = 0.5;
+
+        let render_rms_and_hz = |def: &AcousticDef,
+                                 member: u8,
+                                 fret: u8,
+                                 kind: AcousticExcitationKind|
+         -> (f64, f64) {
+            let mut bank = AcousticBank::prepare(def, fs, 128).unwrap();
+            let term =
+                if fret == 0 { AcousticTermination::Open } else { AcousticTermination::HardFret };
+            bank.set_stop(member, f32::from(fret), term, Glide::default());
+            bank.excite(
+                member,
+                &AcousticExcitation {
+                    position_m: 0.12,
+                    strength: 0.75,
+                    kind,
+                    contact_ms: 1.0,
+                    upstroke: false,
+                },
+            );
+            let mut out = vec![BridgePortOutput::default(); 24_000];
+            for chunk in out.chunks_mut(128) {
+                bank.render_port(chunk);
+            }
+            let sig: Vec<f32> = out.iter().map(|p| p.saddle_force_n).collect();
+            let rms = (sig.iter().map(|&x| f64::from(x) * f64::from(x)).sum::<f64>()
+                / sig.len() as f64)
+                .sqrt();
+            let midi = def.members[usize::from(member)].open_midi + fret;
+            let expected_hz = 440.0 * 2.0f64.powf((f64::from(midi) - 69.0) / 12.0);
+            let hz = measure_partial1_hz(&sig[2400..], f64::from(fs), expected_hz);
+            (rms, hz)
+        };
+
+        let pick = AcousticExcitationKind::Pick { stiffness: 0.45 };
+        for member in [0u8, 2, 5] {
+            let z_open = base_def.members[usize::from(member)].wave_impedance_kg_per_s(440.0);
+            let expected_z = (0.55 / z_open).sqrt();
+            for fret in [0u8, 5, 12] {
+                let expected_len = 2.0f64.powf(-f64::from(fret) / 24.0);
+                let expected_ratio = expected_z * expected_len;
+                for kind in
+                    [pick, AcousticExcitationKind::StringTap, AcousticExcitationKind::Hammer]
+                {
+                    let (rms_base, hz_base) = render_rms_and_hz(&base_def, member, fret, kind);
+                    let (rms_scaled, hz_scaled) =
+                        render_rms_and_hz(&scaled_def, member, fret, kind);
+                    let ratio_db = 20.0 * (rms_scaled / rms_base).log10();
+                    let expected_db = 20.0 * expected_ratio.log10();
+                    assert!(
+                        (ratio_db - expected_db).abs() < 0.02,
+                        "member {member} fret {fret} {kind:?}: got {ratio_db:+.3} dB, expected {expected_db:+.3} dB"
+                    );
+                    let pitch_delta_c = 1200.0 * (hz_scaled / hz_base).log2();
+                    assert!(
+                        pitch_delta_c.abs() < 0.01,
+                        "member {member} fret {fret} {kind:?}: pitch shifted by {pitch_delta_c:+.4} cents"
+                    );
+                }
+            }
+        }
     }
 }

@@ -483,3 +483,39 @@ fn reconnecting_every_output_after_discard_preserves_the_body_and_stem_tails() {
         );
     }
 }
+
+/// On `steel6`, impedance and length excitation scaling apply uniformly to picks, taps and
+/// hammers so high-fret and treble strikes keep their relative ordering, pitch and headroom.
+#[test]
+fn steel6_strikes_stay_ordered_and_in_headroom_across_courses_and_frets() {
+    let def = steel6();
+    for course in 0..def.courses.len() {
+        let open = def.members[usize::from(def.courses[course].members[0])].open_midi;
+        for fret in [5u8, 12, 20] {
+            let key = open + fret;
+            let expected_hz = 440.0 * 2f64.powf((f64::from(key) - 69.0) / 12.0);
+            let measure = |gesture: Gesture| {
+                let a = render(&def, 1.0, note(key, course as u8, gesture), 0.75);
+                let s = Spectrum::new(&a, FS, 2400, 24_000, 4);
+                let f = s.peak(expected_hz * 0.97, expected_hz * 1.03).expect("fundamental").0;
+                (rms(&a[..24_000]), peak(&a), f)
+            };
+            let (pick, tap, hammer) =
+                (measure(Gesture::Pick), measure(Gesture::StringTap), measure(Gesture::Hammer));
+            assert!(
+                tap.0 < pick.0 && hammer.0 < tap.0,
+                "course {course} fret {fret}: tap {:+.1} dB re pick, hammer {:+.1} dB re tap",
+                db(tap.0 / pick.0),
+                db(hammer.0 / tap.0)
+            );
+            for (name, m) in [("pick", pick), ("tap", tap), ("hammer", hammer)] {
+                assert!(m.1 > 0.0 && m.1 < 1.0, "course {course} fret {fret} {name} peak {}", m.1);
+                let off = cents(m.2, expected_hz);
+                assert!(
+                    off.abs() <= 1.0,
+                    "course {course} fret {fret} {name}: pitch error {off:+.2} cents"
+                );
+            }
+        }
+    }
+}
