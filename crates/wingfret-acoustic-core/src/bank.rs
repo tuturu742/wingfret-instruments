@@ -3127,12 +3127,17 @@ mod tests {
 
     #[test]
     fn re_excitation_across_silence_and_sleep_boundaries_has_no_cutoff() {
+        for fs in [44_100., 48_000., 88_200., 96_000., 192_000.] {
+            check_re_excitation(fs);
+        }
+    }
+
+    fn check_re_excitation(fs: f32) {
         let def = steel6_def(0.05);
-        let fs = 48_000.0f32;
         let mut bank = AcousticBank::prepare(&def, fs, 64).unwrap();
         bank.excite(0, &pluck(0.12, 0.8));
         let mut one = [BridgePortOutput::default(); 1];
-        for _ in 0..4_800 {
+        for _ in 0..(fs * 0.1) as usize {
             bank.render_port(&mut one);
         }
         for s in 0..6u8 {
@@ -3144,10 +3149,16 @@ mod tests {
         let mut before_asleep: Option<AcousticBank> = None;
         let mut after_asleep: Option<AcousticBank> = None;
 
-        for _ in 0..240_000 {
+        for _ in 0..(fs * 5.) as usize {
             let prev_silent = bank.is_silent();
             let prev_asleep = bank.asleep;
-            let prev_clone = if !prev_silent || !prev_asleep { Some(bank.clone()) } else { None };
+            let prev_clone = if (!prev_silent && before_silent.is_none())
+                || bank.quiet_samples + 1 == bank.sleep_threshold_samples
+            {
+                Some(bank.clone())
+            } else {
+                None
+            };
             bank.render_port(&mut one);
             if !prev_silent && bank.is_silent() && before_silent.is_none() {
                 before_silent = prev_clone.clone();
@@ -3165,7 +3176,7 @@ mod tests {
         let render_attack = |b: &mut AcousticBank| {
             b.set_damping(0, 0.0);
             b.excite(0, &pluck(0.12, 0.8));
-            let mut out = vec![BridgePortOutput::default(); 24_000];
+            let mut out = vec![BridgePortOutput::default(); (fs * 0.5) as usize];
             for chunk in out.chunks_mut(64) {
                 b.render_port(chunk);
             }
@@ -3194,16 +3205,25 @@ mod tests {
         let sa2 = render_attack(&mut s2);
         let sa3 = render_attack(&mut s3);
         let peak_force = sa2.iter().map(|x| x.saddle_force_n.abs()).fold(1.0e-6f32, f32::max);
-        let max_sleep_diff = sa1
-            .iter()
-            .zip(&sa2)
-            .map(|(x, y)| (x.saddle_force_n - y.saddle_force_n).abs())
-            .fold(0.0f32, f32::max);
+        // A small residual can tip f32 rounding on later traversals. Check the
+        // initial period separately and bound both spikes and sustained error.
+        let first_period =
+            (fs / s2.voices[0].current_freq_hz(s2.reference_hz) as f32).ceil() as usize;
+        let mut attack_peak = 0.0f32;
+        let mut max_error = 0.0f32;
+        let mut squared_error = 0.0f64;
+        for (i, (a, b)) in sa1.iter().zip(&sa2).enumerate() {
+            let error = (a.saddle_force_n - b.saddle_force_n).abs() / peak_force;
+            if i < first_period {
+                attack_peak = attack_peak.max(error);
+            }
+            max_error = max_error.max(error);
+            squared_error += f64::from(error).powi(2);
+        }
+        let rms = (squared_error / sa1.len() as f64).sqrt();
         assert!(
-            max_sleep_diff / peak_force < 1e-6,
-            "re-excitation across -180 dBFS sleep boundary differed by {max_sleep_diff:e} \
-             (rel {:.2e}, peak {peak_force:.2} N)",
-            max_sleep_diff / peak_force
+            attack_peak < 1e-6 && max_error < 32.0 * f32::EPSILON && rms < 1e-6,
+            "{fs} Hz relative sleep error: first period {attack_peak:e}, peak {max_error:e}, RMS {rms:e}"
         );
         assert_eq!(sa2, sa3, "re-excitation after sleep must remain bit-identical");
     }
