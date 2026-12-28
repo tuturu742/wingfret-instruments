@@ -579,6 +579,22 @@ loss, bridge, and pitch groups (preserving unison-partner bridge-delay updates) 
 simultaneous release blocks by ~18–20× on sounding chords (~4% of a 128-frame block on `steel12`)
 and >150× on silent releases while cutting 60 s muted-release throughput ~3.8×.
 
+High-frequency fractional-delay sustain consistency (`wingfret-acoustic-core`): the third-order
+central Lagrange read (`lagrange3`) had `O((pi * f / fs)^4)` magnitude droop per loop round-trip,
+which compounded `f0` times per second on high-pitched strings into severe sample-rate-dependent
+5–10 kHz sustain loss (up to 33.5 dB across 44.1–192 kHz on `steel6` c5 f12 E5 and 25.0 dB on
+`uke4-tenor-low-g` c3 f8 F5 through the six-mode test body). Switching `AcousticBank` (main voice
+and `TailVoice`) to an internal passive seventh-order central Lagrange read (`lagrange7`, taps
+`k - 3..=k + 4`, `max_loop = delay_len - 6`, startup periodic fill extended to `last + 4`, leaving
+F00 `wingfret-core` unchanged) cuts the 44.1–192 kHz 5–10 kHz sustain span from 33.54 to 2.26 dB
+on `steel6` c5 f12 E5, 19.16 to 1.51 dB on `steel6` c5 f0 E4, 24.95 to 1.62 dB on `steel12` c5 f12
+E5, 25.00 to 1.69 dB on `uke4-tenor-low-g` c3 f8 F5, and 15.99 to 1.05 dB on `uke4-tenor-low-g` c2
+f12 E5, with unchanged pitch (`<= 0.14` cents across all five rates) and bit-identical block-size
+invariance (`128` vs `511` at 48 kHz). Regression tests cover `lagrange7` passivity, slot-0 wrap
+bounds, min/max loop bounds with `TailVoice` retake swaps and moving stops, and five-rate E5
+sustain consistency; 48 kHz 10 s chord-strum CPU moves from 1.52% to 2.02% RT on `steel6` and
+2.66% to 3.18% RT on `steel12` (still far below budget).
+
 In local six-mode body trials, isolated open G3 exceeded the ±1 cent target on
 both steel models. Test phase correction or reduced coupling near resonance
 and repeat the pitch measurements after fitting string losses.
