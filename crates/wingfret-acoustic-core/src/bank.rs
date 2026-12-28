@@ -1,8 +1,8 @@
 //! Coupled acoustic waveguide string bank (`AcousticBank`) implementing [`AcousticVoiceBank`].
 //!
-//! Reuses `wingfret_core::delay::{DelayLine, lagrange3}` and
-//! `wingfret_core::filters::{Dispersion, LossCoefs, LossFilter, design_dispersion}` read-only per
-//! D13 until A0d extracts shared DSP leaves.
+//! Reuses `wingfret_core::delay::DelayLine` (with an internal 7th-order central-interval Lagrange
+//! read) and `wingfret_core::filters::{Dispersion, LossCoefs, LossFilter, design_dispersion}`
+//! read-only per D13 until A0d extracts shared DSP leaves.
 
 use crate::bridge::{MAX_PORT_CHANNELS, PassiveBridge};
 use crate::radiation::flush_denormal_f32;
@@ -662,7 +662,9 @@ impl AcousticVoiceBank for AcousticBank {
             .max(10.0);
         let longest = (f64::from(rate_hz) / min_f).ceil() as usize + DELAY_MARGIN;
         let delay_len = longest.next_power_of_two().max(64);
-        let max_loop = (delay_len - 4) as f32;
+        // Reserve 6 cells so 7th-order Lagrange reads (up to `k + 4`) and initial pluck fills
+        // (`last + 4`) stay strictly below `delay_len - 1` without wrapping to slot `0`.
+        let max_loop = (delay_len - 6) as f32;
 
         let mut voices: Vec<MemberVoice> = def
             .members
@@ -808,6 +810,7 @@ impl AcousticVoiceBank for AcousticBank {
         let u0 = (pos_m / vib_len_m).clamp(0.02, 0.90);
         let n_line = v.n_line.clamp(MIN_LOOP_SAMPLES, self.max_loop);
         let last = n_line.ceil() as usize;
+        let fill_end = (last + 4).min(v.line.len().saturating_sub(1));
 
         // The delay line omits the time spent in the bridge and nut filters.
         // Centre each at its physical endpoint, as in the electric waveguide.
@@ -883,7 +886,7 @@ impl AcousticVoiceBank for AcousticBank {
             let mean = (0..count).map(|k| profile(k as f32 * (period / count as f32))).sum::<f32>()
                 / count as f32;
             let wave = |z| peak * (profile(z) - mean);
-            for cell in 1..=last + 1 {
+            for cell in 1..=fill_end {
                 let z =
                     (cell - 1) as f32 + offset + if cell >= v.fold { v.fold_delay } else { 0.0 };
                 v.line.add(cell, wave(z));
@@ -917,9 +920,10 @@ impl AcousticVoiceBank for AcousticBank {
                 peak * (w_s * k_slow.eval(u) + w_f * k_fast.eval(u) - mean)
             };
 
-            // Cell 1 is the last sample pushed. Include the extra interpolation tap.
+            // Cell 1 is the last sample pushed. Include the extra 7th-order interpolation taps
+            // (up to `k + 4`) so the first frames read a continuous periodic wave.
             // Split at v.fold into two uniform-z spans and fill with zero per-cell exp().
-            let fold = v.fold.min(last + 2);
+            let fold = v.fold.min(fill_end + 1);
             let pre_len = fold.saturating_sub(1);
             if pre_len > 0 {
                 add_pluck_z_span(
@@ -937,8 +941,8 @@ impl AcousticVoiceBank for AcousticBank {
                     mean_shift,
                 );
             }
-            if fold <= last + 1 {
-                let post_len = last + 2 - fold;
+            if fold <= fill_end {
+                let post_len = fill_end + 1 - fold;
                 let z_start = (fold - 1) as f32 + offset + v.fold_delay;
                 add_pluck_z_span(
                     &mut v.line,
@@ -1027,7 +1031,7 @@ impl AcousticVoiceBank for AcousticBank {
             blend = x * x * (3.0 - 2.0 * x);
             if blend > 0.0 {
                 // Advance the discarded tail filter once before replacing its state.
-                let tx = t.line.read(t.n_line);
+                let tx = read_lagrange7(&t.line, t.n_line);
                 old_force = blend * (-2.0 * t.effective_z() as f32 * t.loss.process(tx));
             }
         }
@@ -1251,7 +1255,7 @@ impl AcousticVoiceBank for AcousticBank {
                 };
                 v.n_line = n_line.clamp(MIN_LOOP_SAMPLES, self.max_loop);
 
-                let mut x = v.line.read(v.n_line);
+                let mut x = read_lagrange7(&v.line, v.n_line);
                 if !x.is_finite() || x.abs() > RESET_VEL_LIMIT_MPS {
                     v.reset();
                     self.member_resets = self.member_resets.saturating_add(1);
@@ -1278,7 +1282,7 @@ impl AcousticVoiceBank for AcousticBank {
 
                 if v.tail.is_active() {
                     let t = &mut v.tail;
-                    let tx = t.line.read(t.n_line);
+                    let tx = read_lagrange7(&t.line, t.n_line);
                     let mut ty = flush_denormal_f32(t.loss.process(tx));
                     if t.declick_left > 0 {
                         let k = 1.0 - (t.declick_left as f32 / t.declick_len as f32);
@@ -1519,6 +1523,78 @@ fn open_pitch_hz(def: &MemberDef, reference_hz: f64) -> f64 {
 #[inline]
 fn fold_index(n_line: f32) -> usize {
     (0.5 * n_line).round().max(2.0) as usize
+}
+
+/// Seventh-order Lagrange fractional-delay weights over 8 taps at delays `0..=7`.
+///
+/// On the central interval `t in [3.0, 4.0]`, the filter is passive (`|H(w)| <= 1` for all `w`)
+/// and drops high-frequency loop magnitude droop from `O((pi*f/fs)^4)` (`lagrange3`) to
+/// `O((pi*f/fs)^8)`, eliminating rate-dependent HF sustain loss on high-pitched acoustic strings.
+#[inline]
+fn lagrange7(t: f32) -> [f32; 8] {
+    let d0 = t;
+    let d1 = t - 1.0;
+    let d2 = t - 2.0;
+    let d3 = t - 3.0;
+    let d4 = t - 4.0;
+    let d5 = t - 5.0;
+    let d6 = t - 6.0;
+    let d7 = t - 7.0;
+
+    let p1 = d0;
+    let p2 = p1 * d1;
+    let p3 = p2 * d2;
+    let p4 = p3 * d3;
+    let p5 = p4 * d4;
+    let p6 = p5 * d5;
+    let p7 = p6 * d6;
+
+    let s6 = d7;
+    let s5 = s6 * d6;
+    let s4 = s5 * d5;
+    let s3 = s4 * d4;
+    let s2 = s3 * d3;
+    let s1 = s2 * d2;
+    let s0 = s1 * d1;
+
+    [
+        s0 * (-1.0 / 5040.0),
+        p1 * s1 * (1.0 / 720.0),
+        p2 * s2 * (-1.0 / 240.0),
+        p3 * s3 * (1.0 / 144.0),
+        p4 * s4 * (-1.0 / 144.0),
+        p5 * s5 * (1.0 / 240.0),
+        p6 * s6 * (-1.0 / 720.0),
+        p7 * (1.0 / 5040.0),
+    ]
+}
+
+/// Seventh-order central-interval Lagrange read from `DelayLine` (taps `k - 3..=k + 4`).
+///
+/// Clamps `d` into `4.0..=(len - 5)` so all 8 taps remain inside valid non-wrapping delays
+/// `1..=(len - 1)` without ever reading slot `0` (the write pointer).
+#[inline]
+fn read_lagrange7(line: &DelayLine, d: f32) -> f32 {
+    if !d.is_finite() {
+        return 0.0;
+    }
+    let len = line.len();
+    if len < 10 {
+        return line.read(d);
+    }
+    let max_d = (len - 5) as f32;
+    let d = d.clamp(4.0, max_d);
+    let k = d as usize; // d >= 4.0 so truncation == floor, k >= 4 and k <= len - 5
+    let t = 3.0 + (d - k as f32);
+    let h = lagrange7(t);
+    h[0] * line.get(k - 3)
+        + h[1] * line.get(k - 2)
+        + h[2] * line.get(k - 1)
+        + h[3] * line.get(k)
+        + h[4] * line.get(k + 1)
+        + h[5] * line.get(k + 2)
+        + h[6] * line.get(k + 3)
+        + h[7] * line.get(k + 4)
 }
 
 /// Precomputed per-pluck constants for the exact periodic Laplace-smoothed velocity wave on
@@ -4154,5 +4230,277 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn lagrange7_central_interval_is_passive_accurate_and_bounds_safe() {
+        // Passivity and unity DC gain across the entire central interval t in [3, 4].
+        for ti in 0..=100 {
+            let t = 3.0 + ti as f32 / 100.0;
+            let h = lagrange7(t);
+            let sum: f32 = h.iter().sum();
+            assert!((sum - 1.0).abs() < 1e-5, "t={t}: weight sum {sum}");
+            for wi in 0..=400 {
+                let w = std::f32::consts::PI * wi as f32 / 400.0;
+                let mut re = 0.0f32;
+                let mut im = 0.0f32;
+                for (j, &hj) in h.iter().enumerate() {
+                    let angle = j as f32 * w;
+                    re += hj * angle.cos();
+                    im -= hj * angle.sin();
+                }
+                let mag = (re * re + im * im).sqrt();
+                assert!(mag <= 1.0 + 1e-5, "t={t} w={w}: |H|={mag}");
+            }
+        }
+
+        // Exact integer delay and polynomial interpolation on a non-trivial ramp.
+        let mut ramp = DelayLine::new(64);
+        for i in 0..64 {
+            ramp.push(i as f32);
+        }
+        assert_eq!(ramp.get(1), 63.0);
+        for k in [4usize, 5, 12, 31, 58, 59] {
+            let expected = (64 - k) as f32;
+            assert!(
+                (read_lagrange7(&ramp, k as f32) - expected).abs() < 1e-5,
+                "integer delay k={k}"
+            );
+        }
+        for d in [4.25f32, 5.5, 17.375, 58.75] {
+            let expected = 64.0 - d;
+            assert!((read_lagrange7(&ramp, d) - expected).abs() < 1e-4, "fractional delay d={d}");
+        }
+
+        // Non-finite delays return 0.0 safely.
+        assert_eq!(read_lagrange7(&ramp, f32::NAN), 0.0);
+        assert_eq!(read_lagrange7(&ramp, f32::INFINITY), 0.0);
+        assert_eq!(read_lagrange7(&ramp, f32::NEG_INFINITY), 0.0);
+
+        // Sentinel at slot 0 (write slot) proves clamped min/max reads never wrap into slot 0.
+        let mut guarded = DelayLine::new(64);
+        for _ in 0..64 {
+            guarded.push(1.0);
+        }
+        guarded.set(0, 1.0e6);
+        for d in [-5.0f32, 0.0, 3.5, 4.0, 4.5, 58.0, 58.5, 59.0, 59.5, 60.0, 100.0] {
+            let y = read_lagrange7(&guarded, d);
+            assert!((y - 1.0).abs() < 1e-4, "sentinel leaked at d={d}: got {y} (expected 1.0)");
+        }
+    }
+
+    #[test]
+    fn lagrange7_bank_handles_min_max_bounds_retake_swap_and_moving_stops() {
+        let mut def = steel6_def(0.10);
+        // Shorten and raise member 5 (mandolin-scale E5) so fret 24 + 4x speed hits
+        // `MIN_LOOP_SAMPLES` inside `render_port` while keeping physical string tension valid.
+        def.members[5].open_midi = 76;
+        def.members[5].scale_length_m = 0.34;
+        let fs = 44_100.0f32;
+        let mut bank = AcousticBank::prepare(&def, fs, 128).unwrap();
+        let delay_len = bank.voices[0].line.len();
+        assert_eq!(bank.max_loop, (delay_len - 6) as f32);
+        const {
+            assert!(MIN_LOOP_SAMPLES >= 4.0);
+        }
+
+        // Drive voice 0 to max_loop (415 Hz reference + 2-octave downward dive) and voice 5 to
+        // MIN_LOOP_SAMPLES, then excite, retake twice (TailVoice swap + discarded tail lagrange7
+        // read), glide stops/bends across integer crossings, and settle to sleep.
+        bank.set_reference_hz(415.0);
+        bank.set_wave_speed_ratio(0, 0.25, Glide::default());
+        bank.set_stop(5, 24.0, AcousticTermination::HardFret, Glide::default());
+        bank.set_wave_speed_ratio(5, 4.0, Glide::default());
+
+        let pluck = AcousticExcitation {
+            position_m: 0.12,
+            strength: 0.85,
+            kind: AcousticExcitationKind::Pick { stiffness: 0.5 },
+            contact_ms: 1.0,
+            upstroke: false,
+        };
+        bank.excite(0, &pluck);
+        bank.excite(5, &pluck);
+
+        let mut block = [BridgePortOutput::default(); 128];
+        for _ in 0..8 {
+            bank.render_port(&mut block);
+            assert!(block.iter().all(|p| p.saddle_force_n.is_finite()));
+        }
+        assert!(
+            (bank.voices[5].n_line - MIN_LOOP_SAMPLES).abs() < 1e-3,
+            "expected voice 5 to hit MIN_LOOP_SAMPLES, got {}",
+            bank.voices[5].n_line
+        );
+        // Also force voice 0 directly onto `max_loop` to verify wrap-safe reads and retake swap.
+        bank.voices[0].n_line = bank.max_loop;
+        bank.render_port(&mut block);
+        assert!(block.iter().all(|p| p.saddle_force_n.is_finite()));
+
+        // First retake swaps v.line <-> v.tail.line; second retake 4 ms later overwrites active
+        // tail and exercises read_lagrange7 on the discarded tail.
+        bank.retake(0, 12.0);
+        bank.excite(0, &pluck);
+        bank.retake(5, 12.0);
+        bank.excite(5, &pluck);
+        for _ in 0..2 {
+            bank.render_port(&mut block);
+            assert!(block.iter().all(|p| p.saddle_force_n.is_finite()));
+        }
+        bank.retake(0, 12.0);
+        bank.excite(0, &pluck);
+        bank.retake(5, 12.0);
+        bank.excite(5, &pluck);
+
+        // Moving stop slide + pitch bend across integer delay crossings while sounding.
+        bank.set_stop(
+            0,
+            7.0,
+            AcousticTermination::HardFret,
+            Glide { samples: 2400, stepped: false },
+        );
+        bank.set_wave_speed_ratio(0, 1.15, Glide { samples: 2400, stepped: false });
+        bank.set_stop(
+            5,
+            12.0,
+            AcousticTermination::HardFret,
+            Glide { samples: 2400, stepped: false },
+        );
+        bank.set_wave_speed_ratio(5, 1.0, Glide { samples: 2400, stepped: false });
+        for _ in 0..40 {
+            bank.render_port(&mut block);
+            assert!(block.iter().all(|p| p.saddle_force_n.is_finite()));
+        }
+
+        // Damp all voices and verify clean passive decay into sleep with zero resets.
+        let e_before_damp = bank.energy_snapshot().total_observable_j();
+        for m in 0..6u8 {
+            bank.set_damping(m, 1.0);
+        }
+        for _ in 0..1200 {
+            bank.render_port(&mut block);
+            assert!(block.iter().all(|p| p.saddle_force_n.is_finite()));
+            if bank.asleep {
+                break;
+            }
+        }
+        let snap = bank.energy_snapshot();
+        assert_eq!(snap.bridge_resets, 0);
+        assert_eq!(snap.member_resets, 0);
+        assert!(snap.total_observable_j() < e_before_damp);
+        assert!(bank.asleep && bank.is_silent(), "bank did not settle to sleep after full damp");
+    }
+
+    #[test]
+    fn high_frequency_sustain_is_consistent_across_five_sample_rates() {
+        let def = steel6_def(0.10);
+        let expected_e5_hz = 440.0 * 2.0f64.powf((76.0 - 69.0) / 12.0);
+        let rates = [44_100.0f32, 48_000.0, 88_200.0, 96_000.0, 192_000.0];
+        let mut ratios_db = Vec::with_capacity(rates.len());
+
+        for &fs in &rates {
+            let mut bank = AcousticBank::prepare(&def, fs, 128).unwrap();
+            for m in 0..5u8 {
+                bank.set_damping(m, 1.0);
+            }
+            bank.set_stop(5, 12.0, AcousticTermination::HardFret, Glide::default());
+            bank.excite(
+                5,
+                &AcousticExcitation {
+                    position_m: 0.12,
+                    strength: 0.80,
+                    kind: AcousticExcitationKind::Pick { stiffness: 0.48 },
+                    contact_ms: 1.0,
+                    upstroke: false,
+                },
+            );
+            let n_tot = (1.02 * f64::from(fs)) as usize;
+            let mut port = [BridgePortOutput::default(); 128];
+            let mut sig = Vec::with_capacity(n_tot + 128);
+            while sig.len() < n_tot {
+                bank.render_port(&mut port);
+                sig.extend(port.iter().map(|p| p.saddle_force_n));
+            }
+
+            // Pitch within 1 cent at every rate.
+            let p_i0 = (0.05 * f64::from(fs)) as usize;
+            let p_i1 = (0.30 * f64::from(fs)) as usize;
+            let f_meas = measure_partial1_hz(&sig[p_i0..p_i1], f64::from(fs), expected_e5_hz);
+            let cents = 1200.0 * (f_meas / expected_e5_hz).log2();
+            assert!(
+                cents.abs() <= 1.0,
+                "E5 pitch error at {fs} Hz: {cents:+.3} cents (meas={f_meas:.3} Hz)"
+            );
+
+            // 5-10 kHz / 150-2500 Hz sustain ratio over 0.2-1.0 s via radix-2 FFT.
+            let s_i0 = (0.20 * f64::from(fs)) as usize;
+            let s_i1 = (1.00 * f64::from(fs)) as usize;
+            let seg = &sig[s_i0..s_i1];
+            let n_fft = seg.len().next_power_of_two();
+            let mut re = vec![0.0f64; n_fft];
+            let mut im = vec![0.0f64; n_fft];
+            let inv_m1 = 1.0 / (seg.len() - 1) as f64;
+            for (i, &x) in seg.iter().enumerate() {
+                let w = 0.5 * (1.0 - (2.0 * PI * i as f64 * inv_m1).cos());
+                re[i] = f64::from(x) * w;
+            }
+            // In-place Cooley-Tukey FFT.
+            let mut j = 0usize;
+            for i in 1..n_fft {
+                let mut bit = n_fft >> 1;
+                while j & bit != 0 {
+                    j ^= bit;
+                    bit >>= 1;
+                }
+                j ^= bit;
+                if i < j {
+                    re.swap(i, j);
+                }
+            }
+            let mut len = 2usize;
+            while len <= n_fft {
+                let ang = -2.0 * PI / len as f64;
+                let (wlen_im, wlen_re) = ang.sin_cos();
+                for start in (0..n_fft).step_by(len) {
+                    let (mut wr, mut wi) = (1.0f64, 0.0f64);
+                    for k in 0..(len / 2) {
+                        let u_re = re[start + k];
+                        let u_im = im[start + k];
+                        let v_re = re[start + k + len / 2] * wr - im[start + k + len / 2] * wi;
+                        let v_im = re[start + k + len / 2] * wi + im[start + k + len / 2] * wr;
+                        re[start + k] = u_re + v_re;
+                        im[start + k] = u_im + v_im;
+                        re[start + k + len / 2] = u_re - v_re;
+                        im[start + k + len / 2] = u_im - v_im;
+                        let nwr = wr * wlen_re - wi * wlen_im;
+                        wi = wr * wlen_im + wi * wlen_re;
+                        wr = nwr;
+                    }
+                }
+                len <<= 1;
+            }
+            let df = f64::from(fs) / n_fft as f64;
+            let mut e_ref = 0.0f64;
+            let mut e_hi = 0.0f64;
+            for k in 1..(n_fft / 2) {
+                let f = k as f64 * df;
+                let p = re[k] * re[k] + im[k] * im[k];
+                if (150.0..=2500.0).contains(&f) {
+                    e_ref += p;
+                } else if (5000.0..=10_000.0).contains(&f) {
+                    e_hi += p;
+                }
+            }
+            let ratio_db = 10.0 * (e_hi.max(1e-30) / e_ref.max(1e-30)).log10();
+            ratios_db.push(ratio_db);
+        }
+
+        let lo = ratios_db.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = ratios_db.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let span = hi - lo;
+        assert!(
+            span < 2.5,
+            "E5 5-10 kHz / 150-2500 Hz sustain span across 5 rates too wide: {span:.2} dB ({ratios_db:?})"
+        );
     }
 }
