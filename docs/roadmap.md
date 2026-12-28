@@ -514,6 +514,10 @@ bright by power centroid and slower to arrive. On the twelve-string's octave pai
 13 dB under a pick, and the octave string stands about 7 dB higher against the low string
 than with a pick; whether that balance is wanted is for listening.
 
+The acoustic CLI accepts `body_knock` in JSONL performances for both bank dumps and audio
+renders. For example, `{"t":128,"event":"body_knock","strength":0.7,"brightness":0.4}`
+triggers a knock at sample 128. Both values range from 0 to 1. Omitting brightness uses 0.48.
+
 A knock strikes no string. On the launch definitions, which have no body modes yet, it is its
 noise burst alone and absent from the piezo: at full strength and brightness the burst is
 40 dB down in 70 ms, and at strength 0.8 and brightness 0.5 in 105 ms. The same test takes a

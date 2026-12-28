@@ -11,7 +11,9 @@
 //! `rate_hz`, `block_frames`, `duration_samples`, `seed`, `timing_mode`, `controls_initial`
 //! (control keys as in `Control::spec`). Other header keys are ignored.
 //! Event keys: `t` in samples, `event` (or `type`): `note_on`, `note_off`, `choke`, `cc`,
-//! `strum`, `panic`. A velocity above 1 is read as a MIDI byte.
+//! `strum`, `body_knock`, `panic`. A velocity above 1 is read as a MIDI byte.
+//! A body knock takes a required `strength` and optional `brightness` (default 0.48),
+//! both in the inclusive range 0 to 1.
 
 use serde_json::{Value, json};
 use wingfret_acoustic_def::{
@@ -90,6 +92,9 @@ fn note(v: &Value, line: usize) -> Result<Note, String> {
     Ok(Note { channel: byte(v, "channel", 16, line)?, key: byte(v, "key", 128, line)?, note_id })
 }
 
+// Match the acoustic preview for strength-only performances.
+const DEFAULT_KNOCK_BRIGHTNESS: f32 = 0.48;
+
 fn event(v: &Value, courses: usize, line: usize) -> Result<AcousticEvent, String> {
     let kind = v
         .get("event")
@@ -123,6 +128,23 @@ fn event(v: &Value, courses: usize, line: usize) -> Result<AcousticEvent, String
             value: byte(v, "value", 128, line)?,
         },
         "strum" => AcousticEvent::Strum { stroke: stroke(v, line)? },
+        "body_knock" => {
+            let unit = |key: &str| {
+                v.get(key)
+                    .and_then(Value::as_f64)
+                    .filter(|value| (0.0..=1.0).contains(value))
+                    .map(|value| value as f32)
+                    .ok_or_else(|| format!("line {line}: `{key}` must be a number from 0 to 1"))
+            };
+            AcousticEvent::BodyKnock {
+                strength: unit("strength")?,
+                brightness: if v.get("brightness").is_some() {
+                    unit("brightness")?
+                } else {
+                    DEFAULT_KNOCK_BRIGHTNESS
+                },
+            }
+        }
         "panic" => AcousticEvent::Panic,
         other => return Err(format!("line {line}: unknown event `{other}`")),
     };
