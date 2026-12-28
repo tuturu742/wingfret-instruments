@@ -92,6 +92,9 @@ fn note(v: &Value, line: usize) -> Result<Note, String> {
     Ok(Note { channel: byte(v, "channel", 16, line)?, key: byte(v, "key", 128, line)?, note_id })
 }
 
+// Match the acoustic preview for strength-only performances.
+const DEFAULT_KNOCK_BRIGHTNESS: f32 = 0.48;
+
 fn event(v: &Value, courses: usize, line: usize) -> Result<AcousticEvent, String> {
     let kind = v
         .get("event")
@@ -135,7 +138,11 @@ fn event(v: &Value, courses: usize, line: usize) -> Result<AcousticEvent, String
             };
             AcousticEvent::BodyKnock {
                 strength: unit("strength")?,
-                brightness: if v.get("brightness").is_some() { unit("brightness")? } else { 0.48 },
+                brightness: if v.get("brightness").is_some() {
+                    unit("brightness")?
+                } else {
+                    DEFAULT_KNOCK_BRIGHTNESS
+                },
             }
         }
         "panic" => AcousticEvent::Panic,

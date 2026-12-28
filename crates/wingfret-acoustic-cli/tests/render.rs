@@ -251,7 +251,13 @@ fn a_body_knock_at_a_block_boundary_sounds_without_holding_a_string() {
     let a = render(&fixture, Some("steel6"), Some(128)).unwrap();
     let b = render(&fixture, Some("steel6"), Some(511)).unwrap();
     assert_eq!(a.held_at_end, 0);
-    assert_eq!(peak(&a.left[..128]), 0.);
+    let mut at_zero = fixture.clone();
+    at_zero.events[0].0 = 0;
+    let original = render(&at_zero, Some("steel6"), Some(128)).unwrap();
+    for (delayed, direct) in [(&a.left, &original.left), (&a.right, &original.right)] {
+        assert_eq!(peak(&delayed[..128]), 0.);
+        assert_eq!(&delayed[128..], &direct[..direct.len() - 128]);
+    }
     assert!(peak(&a.left[128..]) > 0.);
     assert_eq!(a.left, b.left);
     assert_eq!(a.right, b.right);
