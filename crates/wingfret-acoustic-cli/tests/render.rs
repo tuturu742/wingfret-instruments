@@ -239,3 +239,20 @@ fn the_tool_leaves_the_performance_alone_when_out_points_at_it() {
     assert_eq!(std::fs::read_to_string(&input).unwrap(), text);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_body_knock_at_a_block_boundary_sounds_without_holding_a_string() {
+    let text = format!(
+        "{}\n{}",
+        header_for("steel6"),
+        r#"{"t":128,"event":"body_knock","strength":0.75}"#
+    );
+    let fixture = read_fixture(&text).unwrap();
+    let a = render(&fixture, Some("steel6"), Some(128)).unwrap();
+    let b = render(&fixture, Some("steel6"), Some(511)).unwrap();
+    assert_eq!(a.held_at_end, 0);
+    assert_eq!(peak(&a.left[..128]), 0.);
+    assert!(peak(&a.left[128..]) > 0.);
+    assert_eq!(a.left, b.left);
+    assert_eq!(a.right, b.right);
+}

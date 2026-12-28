@@ -125,3 +125,38 @@ fn a_performance_too_long_for_the_log_is_refused() {
     let why = run(&read_fixture(&text).unwrap(), None).unwrap_err();
     assert!(why.contains("cut short"), "{why}");
 }
+
+#[test]
+fn body_knocks_preserve_sample_time_and_optional_brightness() {
+    let events = r#"{"t":0,"type":"body_knock","strength":1}
+{"t":128,"event":"body_knock","strength":0.5,"brightness":0}"#;
+    let fixture = read_fixture(&format!("{HEADER_12}}}\n{events}")).unwrap();
+    let dump = run(&fixture, None).unwrap();
+    let knocks: Vec<_> = dump
+        .lines
+        .iter()
+        .map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap())
+        .filter(|v| v["call"] == "knock")
+        .collect();
+    assert_eq!(knocks.len(), 2);
+    for (v, (t, strength, brightness)) in knocks.iter().zip([(0, 1.0, 0.48), (128, 0.5, 0.0)]) {
+        assert_eq!(v["t"], t);
+        assert_eq!(v["strength"].as_f64(), Some(strength));
+        assert!((v["brightness"].as_f64().unwrap() - brightness).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn malformed_knock_parameters_report_the_input_line() {
+    for fields in [
+        r#""brightness":1"#,
+        r#""strength":"loud""#,
+        r#""strength":-0.1"#,
+        r#""strength":1.00000001"#,
+        r#""strength":1,"brightness":null"#,
+        r#""strength":1,"brightness":2"#,
+    ] {
+        let text = format!("{HEADER_12}}}\n{{\"event\":\"body_knock\",\"t\":0,{fields}}}");
+        assert!(read_fixture(&text).unwrap_err().contains("line 2"), "{fields}");
+    }
+}
