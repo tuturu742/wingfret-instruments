@@ -6,6 +6,7 @@
 
 pub mod art;
 pub mod editor;
+mod finish;
 mod ir;
 pub mod palette;
 mod params;
@@ -362,6 +363,7 @@ impl<E: Entry> Plugin for Wingfret<E> {
             self.repaint.clone(),
             EguiNiceSettings { title: E::NAME.into(), ..Default::default() },
             editor::Editor::new(
+                E::NAME.trim_start_matches("Wingfret "),
                 self.params.clone(),
                 self.shared.clone(),
                 E::INSTRUMENTS,

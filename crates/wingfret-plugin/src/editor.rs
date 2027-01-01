@@ -6,13 +6,12 @@
 //! The body and headstock are vector assets in millimetres (see [`crate::art`]) placed at the bridge
 //! and the nut. The left-handed view mirrors the whole drawing.
 
-use crate::art::{self, Outline};
 use crate::params::effective_position;
 use crate::params::{CabParam, InputModeParam, SelectorParam, StrumModeParam, WingfretParams};
 use crate::presets::Preset;
 use crate::shared::{Shared, Snapshot};
 use crate::state::{Cause, Refused, STANDARD, SavedState};
-use egui::epaint::{Mesh, Vertex, WHITE_UV};
+use crate::{art, finish};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, pos2, vec2};
 use nice_plug::context::gui::{GuiContext, ParamSetter};
 use nice_plug::prelude::Param;
@@ -28,7 +27,7 @@ pub const WINDOW_W: f32 = 1100.0;
 pub const WINDOW_H: f32 = 680.0;
 pub const BASS_WINDOW_W: f32 = 1300.0;
 /// Tallest the instrument drawing may be; a wider body makes the whole drawing smaller.
-const MAX_DRAWING_H_PX: f32 = 400.0;
+const MAX_DRAWING_H_PX: f32 = 370.0;
 
 /// Neck dimensions not (yet) in the instrument file, millimetres.
 const NUT_SPREAD_MM: f32 = 35.0;
@@ -47,6 +46,7 @@ const INLAYS: [u32; 10] = [3, 5, 7, 9, 12, 15, 17, 19, 21, 24];
 use crate::palette as col;
 
 pub struct Editor {
+    family: &'static str,
     params: Arc<WingfretParams>,
     shared: Arc<Shared>,
     inst: InstrumentDef,
@@ -581,6 +581,7 @@ impl SemitoneMemory {
 
 impl Editor {
     pub fn new(
+        family: &'static str,
         params: Arc<WingfretParams>,
         shared: Arc<Shared>,
         instrument_files: &'static [&'static str],
@@ -594,6 +595,7 @@ impl Editor {
         let loaded = selected_instrument(&params, instruments[index], instrument_files[index]);
         let tuning = tuning_view(&params, instruments[index], instrument_files[index]);
         Self {
+            family,
             params,
             shared,
             inst: loaded.def,
@@ -672,7 +674,20 @@ impl NiceEguiApp for Editor {
                     ui.add(egui::Image::new((logo.id(), egui::vec2(w, h))));
                 }
                 ui.label(egui::RichText::new("WINGFRET").color(col::ACCENT).strong().size(16.0));
-                choice_box(ui, &setter, "Instrument", &p.instrument, 110.0);
+                ui.label(egui::RichText::new(self.family).size(17.));
+                ui.add_space(12.);
+                let count = self.instruments.len();
+                let step = |ui: &mut egui::Ui, glyph: &str, next: usize| {
+                    if ui.button(glyph).clicked() {
+                        setter.begin_set_parameter(&p.instrument);
+                        setter.set_parameter(&p.instrument, next as i32);
+                        setter.end_set_parameter(&p.instrument);
+                    }
+                };
+                step(ui, "<", (index + count - 1) % count);
+                choice_box(ui, &setter, "Instrument", &p.instrument, 155.0);
+                step(ui, ">", (index + 1) % count);
+                ui.add_space(14.);
                 // The tuning: kept in the project's state, not a parameter, so no preset carries
                 // it. A change is a counted write of the state, as a loaded project is.
                 ui.label("Tuning");
@@ -702,6 +717,8 @@ impl NiceEguiApp for Editor {
                 };
                 let active =
                     available().find(|pr| pr.matches_sound(p, self.instruments, &self.inst));
+                ui.add_space(14.);
+                ui.label("Preset");
                 egui::ComboBox::from_id_salt(("preset", index))
                     .selected_text(active.map_or("Preset · Custom", |pr| pr.name.as_str()))
                     .width(185.)
@@ -745,7 +762,7 @@ impl NiceEguiApp for Editor {
             let mut edits: Vec<(usize, i8)> = Vec::new();
             let mut back_to_preset = false;
             ui.horizontal_wrapped(|ui| {
-                ui.label("Semitones per string · drag or type");
+                ui.label(egui::RichText::new("String offsets  ·  semitones").color(col::DIM));
                 for (string, &note) in notes.iter().enumerate() {
                     let stored = offsets.get(string).copied().unwrap_or(0);
                     let mut semitones = self.semitones.seed(string, stored);
@@ -831,25 +848,30 @@ impl NiceEguiApp for Editor {
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(
-                    "Click a string to hear it at that fret (it sounds while held). Click the fret \
-                     numbers to hold the fretting hand there; click the nut or right-click to \
-                     return to automatic fingering.",
+                    "Hold a string to play. Click a fret number to lock the hand. Click the nut or right-click for automatic fingering.",
                 )
                 .color(col::DIM)
                 .size(11.0),
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
+                ui.spacing_mut().button_padding = vec2(12., 5.);
                 for (tab, name) in Tab::ALL {
                     ui.selectable_value(&mut self.tab, tab, name);
                 }
             });
             ui.add_space(4.0);
+            let mut controls = egui::Frame::new()
+                .fill(col::PANEL)
+                .corner_radius(8.)
+                .inner_margin(10.)
+                .begin(ui);
+            controls.content_ui.set_min_width(controls.content_ui.available_width());
             let n = &mut 0;
             egui::Grid::new(("controls", self.tab as u8))
                 .num_columns(2 * PER_ROW)
                 .spacing([8.0, 6.0])
-                .show(ui, |ui| match self.tab {
+                .show(&mut controls.content_ui, |ui| match self.tab {
                     Tab::Play => {
                         choice(ui, &setter, n, "Articulation", &p.articulation);
                         slider(ui, &setter, n, "Palm mute", &p.palm_mute);
@@ -931,6 +953,7 @@ impl NiceEguiApp for Editor {
                         choice(ui, &setter, n, "Left-handed", &p.left_handed);
                     }
                 });
+            controls.end(ui);
             if self.tab == Tab::Amp {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -1095,7 +1118,7 @@ pub fn draw_fretboard(
     );
     let painter = ui.painter_at(rect);
     let mut sh: Vec<Shape> = Vec::with_capacity(256);
-    sh.push(Shape::rect_filled(rect, 6.0, col::PANEL));
+    sh.push(Shape::rect_filled(rect, 8.0, col::BORDER));
     let m = BOARD_MARGIN_MM * px_per_mm;
     let end = frets + BOARD_OVERHANG_FRETS;
 
@@ -1103,7 +1126,7 @@ pub fn draw_fretboard(
     let bridge = pos2(0.5 * (g.bridge_x(0) + g.bridge_x(last)), g.mid_y);
     let nut = pos2(0.5 * (g.fret_x(0, 0.0) + g.fret_x(last, 0.0)), g.mid_y);
     match body {
-        Some(b) => outline_shapes(&mut sh, b, bridge, px_per_mm),
+        Some(b) => finish::paint(ui.ctx(), &mut sh, b, bridge, px_per_mm, &inst.body),
         None => {
             let board_end_x = g.fret_x(0, end).min(g.fret_x(last, end));
             let r = Rect::from_min_max(
@@ -1114,7 +1137,7 @@ pub fn draw_fretboard(
         }
     }
     match head {
-        Some(h) => outline_shapes(&mut sh, h, nut, px_per_mm),
+        Some(h) => finish::paint(ui.ctx(), &mut sh, h, nut, px_per_mm, &inst.body),
         None => {
             // Headless: the block that holds the string ends.
             let [a, b] = g.across(Some(0.0), m + 2.0 * px_per_mm);
@@ -1127,6 +1150,32 @@ pub fn draw_fretboard(
         }
     }
 
+    if let Some(h) = head {
+        // Pair the tuners on the two sides of the headstock. Find the
+        // widest interior span at each post to avoid the feather cutouts.
+        let treble = n.div_ceil(2);
+        for s in 0..n {
+            let upper = s < treble;
+            let rank = if upper { s } else { last - s };
+            let x = h.min.x * (0.24 + 0.38 * rank as f32 / treble.saturating_sub(1).max(1) as f32);
+            let Some((lo, hi)) = finish::span(h, x) else { continue };
+            let sign = if upper { -1. } else { 1. };
+            let y = if upper { lo } else { hi };
+            let edge = nut + vec2(x, y) * px_per_mm;
+            let peg = edge - vec2(0., sign * 9.) * px_per_mm;
+            let button = edge + vec2(0., sign * 6.) * px_per_mm;
+            let start = pos2(g.fret_x(s, 0.), g.string_y(s, g.fret_x(s, 0.)));
+            sh.push(Shape::line_segment([start, peg], Stroke::new(1., col::STRING)));
+            sh.push(Shape::line_segment([edge, button], Stroke::new(3., col::FRET)));
+            sh.push(Shape::rect_filled(
+                Rect::from_center_size(button, vec2(12., 6.) * px_per_mm),
+                3.,
+                col::FRET,
+            ));
+            finish::post(&mut sh, peg, 5. * px_per_mm);
+        }
+    }
+
     // Fretboard: from the (slanted) nut to the (slanted) end of the board.
     let [nut_a, nut_b] = g.across(Some(0.0), m);
     let [end_a, end_b] = g.across(Some(end), m);
@@ -1136,6 +1185,16 @@ pub fn draw_fretboard(
         Stroke::NONE,
     ));
 
+    for (a, b) in [(nut_a, end_a), (nut_b, end_b)] {
+        sh.push(Shape::line_segment([a, b], Stroke::new(1.7, col::WOUND)));
+    }
+    for i in 1..24 {
+        let t = i as f32 / 24.;
+        sh.push(Shape::line_segment(
+            [nut_a.lerp(nut_b, t), end_a.lerp(end_b, t)],
+            Stroke::new(0.65, Color32::from_black_alpha(28 + (i * 19 % 45) as u8)),
+        ));
+    }
     // Inlays (side dots on a fretless neck) and fret numbers.
     for &f in INLAYS.iter().filter(|&&f| f as f32 <= frets) {
         let x = 0.5 * (g.wire_x(f as f32 - 1.0) + g.wire_x(f as f32));
@@ -1154,7 +1213,9 @@ pub fn draw_fretboard(
             sh.push(Shape::circle_filled(pos2(x, g.mid_y), r, col::INLAY));
         }
         let y = g.mid_y + g.spread(x) + m + 8.0;
-        sh.push(text(&painter, pos2(x, y), Align2::CENTER_CENTER, f.to_string(), 11.0, col::DIM));
+        let at = pos2(x, y + 1.);
+        sh.push(Shape::rect_filled(Rect::from_center_size(at, vec2(17., 14.)), 3., col::BORDER));
+        sh.push(text(&painter, at, Align2::CENTER_CENTER, f.to_string(), 11.0, col::TEXT));
     }
 
     // Hand position band (follows the fan, offset by the capo).
@@ -1223,7 +1284,17 @@ pub fn draw_fretboard(
                 pos2(bot.x + half_w, bot.y),
                 pos2(bot.x - half_w, bot.y),
             ];
-            sh.push(egui::Shape::convex_polygon(quad, col::PICKUP, Stroke::new(1.0, col::DIM)));
+            sh.push(egui::Shape::convex_polygon(quad, col::PICKUP, Stroke::new(1.4, col::FRET)));
+            if pu.kind != PickupKind::Piezo {
+                for s in 0..n {
+                    let x = top.x + (bot.x - top.x) * s as f32 / last.max(1) as f32;
+                    finish::post(
+                        &mut sh,
+                        pos2(x, g.string_y(s, x)),
+                        half_w.min(2.5 * px_per_mm) * 0.84,
+                    );
+                }
+            }
         }
     }
 
@@ -1253,6 +1324,19 @@ pub fn draw_fretboard(
     // Bridge (slanted on a multiscale instrument).
     sh.push(Shape::line_segment(g.across(None, 2.0 * px_per_mm), Stroke::new(4.0, col::FRET)));
 
+    for s in 0..n {
+        let x = g.bridge_x(s);
+        let y = g.string_y(s, x);
+        let saddle = Rect::from_center_size(pos2(x + 5. * px_per_mm, y), vec2(17., 6.) * px_per_mm);
+        sh.push(Shape::rect_filled(saddle.expand(1.), 1., col::BORDER));
+        sh.push(Shape::rect_filled(saddle, 1., col::FRET));
+        sh.push(Shape::line_segment(
+            [saddle.left_center(), saddle.right_center()],
+            Stroke::new(2., col::BODY),
+        ));
+        finish::post(&mut sh, pos2(x + 10. * px_per_mm, y), 2.1 * px_per_mm);
+    }
+
     // Strings, names and live fingering. Labels and dots are sized from the local string spacing.
     let gap_at = |x: f32| 2.0 * g.spread(x) / (n.max(2) - 1) as f32;
     let label_px = (gap_at(g.x0) * 0.95).clamp(7.0, 12.0);
@@ -1262,10 +1346,23 @@ pub fn draw_fretboard(
         let b = pos2(g.bridge_x(s), g.string_y(s, g.bridge_x(s)));
         let w = (def.gauge_in * 25.4 * px_per_mm).clamp(0.8, 3.0);
         let c = if def.wound { col::WOUND } else { col::STRING };
+        sh.push(Shape::line_segment(
+            [a + vec2(0., 1.4), b + vec2(0., 1.4)],
+            Stroke::new(w + 0.6, Color32::from_black_alpha(155)),
+        ));
         sh.push(Shape::line_segment([a, b], Stroke::new(w, c)));
+        let label = pos2(nut_x - gap_at(nut_x) - 6.0, a.y);
+        sh.push(Shape::rect_filled(
+            Rect::from_center_size(
+                label - vec2(0.35 * label_px, 0.),
+                vec2(1.7 * label_px, gap_at(nut_x) + 0.4),
+            ),
+            1.,
+            col::BORDER,
+        ));
         sh.push(text(
             &painter,
-            pos2(nut_x - gap_at(nut_x) - 6.0, a.y),
+            label,
             Align2::RIGHT_CENTER,
             note_name(def.note),
             label_px,
@@ -1371,18 +1468,6 @@ fn text(
     let galley = painter.layout_no_wrap(s.to_string(), FontId::monospace(size), color);
     let r = align.anchor_size(pos, galley.size());
     Shape::galley(r.min, galley, color)
-}
-
-/// A vector outline (millimetres) filled and edged, with its origin at `at`.
-fn outline_shapes(sh: &mut Vec<Shape>, o: &Outline, at: Pos2, px_per_mm: f32) {
-    let pts: Vec<Pos2> = o.points.iter().map(|p| at + *p * px_per_mm).collect();
-    let mesh = Mesh {
-        vertices: pts.iter().map(|&pos| Vertex { pos, uv: WHITE_UV, color: col::BODY }).collect(),
-        indices: o.triangles.clone(),
-        ..Default::default()
-    };
-    sh.push(Shape::mesh(mesh));
-    sh.push(Shape::closed_line(pts, Stroke::new(1.2, col::BODY_EDGE)));
 }
 
 /// Mirrors a shape about the vertical line `x = axis2 / 2`.
