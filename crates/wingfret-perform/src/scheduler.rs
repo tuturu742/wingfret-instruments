@@ -89,7 +89,11 @@ impl Scheduler {
             let same = self.items[..i]
                 .iter()
                 .rev()
-                .take_while(|e| e.at == at && controller_target(&e.ev).is_some())
+                .take_while(|e| {
+                    e.at == at
+                        && controller_target(&e.ev).is_some()
+                        && !matches!(e.ev, InputEvent::Cc { cc: 121, .. })
+                })
                 .position(|e| controller_target(&e.ev) == Some(target));
             if let Some(back) = same {
                 self.items[i - 1 - back].ev = ev;
@@ -374,6 +378,18 @@ mod tests {
         assert_eq!(n, 4);
         assert!(matches!(out[1], InputEvent::PitchBend { value, .. } if value == 0.4));
         assert!(matches!(out[3], InputEvent::PitchBend { value, .. } if value == 0.9));
+    }
+
+    #[test]
+    fn reset_separates_controller_updates_at_the_same_time() {
+        let mut s = Scheduler::new();
+        let reset = InputEvent::Cc { channel: 0, cc: 121, value: 0. };
+        for ev in [bend(0.1), reset, bend(0.3)] {
+            s.push(10, ev);
+        }
+        let mut out = [off(0); 3];
+        assert_eq!(s.pop_due(10, &mut out), 3);
+        assert!(matches!(out[2], InputEvent::PitchBend { value: 0.3, .. }));
     }
 
     #[test]

@@ -16,6 +16,7 @@ use wingfret_instrument::{InstrumentDef, MAX_STRINGS};
 /// MIDI CC numbers used here.
 const CC_SUSTAIN: u8 = 64;
 const CC_ALL_SOUND_OFF: u8 = 120;
+const CC_RESET_CONTROLLERS: u8 = 121;
 const CC_ALL_NOTES_OFF: u8 = 123;
 /// Smoothing for bends that arrive as MIDI steps.
 const BEND_GLIDE_MS: f32 = 4.0;
@@ -375,14 +376,29 @@ impl Performer {
     /// simultaneous note-ons are fingered together as a chord; finally stroke keys trigger on the
     /// newly updated chord shape.
     pub fn handle_batch(&mut self, evs: &[InputEvent], out: &mut EventBuf) {
-        for &ev in evs {
+        // Keyboard and guitar bends run in the note pass. Do not replay a
+        // bend superseded by a reset in the earlier controller pass.
+        let mut reset_before = [0; 16];
+        for (i, &ev) in evs.iter().enumerate() {
+            if let InputEvent::Cc { channel, cc: CC_RESET_CONTROLLERS, .. } = ev {
+                if self.set.mode == InputMode::Keyboard {
+                    reset_before.fill(i);
+                } else {
+                    reset_before[channel as usize & 15] = i;
+                }
+            }
             if self.is_pre_control(&ev) {
                 self.handle(ev, out);
             }
         }
         let mut chord = [(0u8, 0u8, 0.0f32, None::<i32>); MAX_BATCH];
         let mut k = 0;
-        for &ev in evs {
+        for (i, &ev) in evs.iter().enumerate() {
+            if let InputEvent::PitchBend { channel, .. } = ev
+                && i < reset_before[channel as usize & 15]
+            {
+                continue;
+            }
             if self.is_pre_control(&ev) || self.is_stroke_event(&ev) {
                 continue;
             }
@@ -518,7 +534,29 @@ impl Performer {
                 }
             }
             InputEvent::PitchBend { channel, value } => self.pitch_bend(channel, value, out),
-            InputEvent::Cc { channel: _, cc, value } => match cc {
+            InputEvent::Cc { channel, cc, value } => match cc {
+                CC_RESET_CONTROLLERS => {
+                    // Pedal, palm and vibrato are shared across the instrument.
+                    self.set_sustain(false, out);
+                    self.palm_cc = 0.;
+                    self.vibrato_cc = 0.;
+                    self.update_palm(out);
+                    self.update_vibrato(out);
+                    if self.set.mode == InputMode::Keyboard {
+                        // LastNote may have moved on since the previous bend.
+                        self.channel_bend.fill(0.);
+                        for s in 0..self.n {
+                            if self.strings[s].wheel != 0. {
+                                self.strings[s].wheel = 0.;
+                                if self.strings[s].ringing {
+                                    self.emit_bend(s, out);
+                                }
+                            }
+                        }
+                    } else {
+                        self.pitch_bend(channel, 0., out);
+                    }
+                }
                 CC_SUSTAIN => self.set_sustain(value >= 0.5, out),
                 CC_ALL_SOUND_OFF | CC_ALL_NOTES_OFF => self.all_off(out),
                 _ => {
@@ -1555,6 +1593,64 @@ mod tests {
         assert!(!out.as_slice().iter().any(|e| matches!(e, PerformanceEvent::Release { .. })));
         p.handle(InputEvent::Cc { channel: 0, cc: 64, value: 0.0 }, &mut out);
         assert!(matches!(out.as_slice().last(), Some(PerformanceEvent::Release { .. })));
+    }
+
+    #[test]
+    fn reset_controllers_lifts_pedal_but_keeps_held_notes_and_panel_palm() {
+        let set = PerformerSettings { palm: 0.2, palm_cc: 4, vibrato_cc: 1, ..Default::default() };
+        let mut p = Performer::new(&inst(), set);
+        let mut out = EventBuf::default();
+        for cc in [1, 4, 64] {
+            p.handle(InputEvent::Cc { channel: 0, cc, value: 1. }, &mut out);
+        }
+        on(&mut p, 0, 52, &mut out);
+        off(&mut p, 0, 52, &mut out);
+        on(&mut p, 0, 69, &mut out);
+        out.clear();
+        p.handle(InputEvent::Cc { channel: 0, cc: 121, value: 0. }, &mut out);
+        assert!(!p.sustain);
+        assert_eq!(p.palm_sent, 0.2);
+        assert_eq!(p.vibrato_sent, 0.);
+        assert!(p.find(0, 69, None).is_some());
+        assert!(out.as_slice().iter().any(|e| matches!(e, PerformanceEvent::Release { .. })));
+    }
+
+    #[test]
+    fn simultaneous_wheel_and_reset_respect_order_and_channel() {
+        for mode in [InputMode::Keyboard, InputMode::Guitar, InputMode::Mpe] {
+            let mut p = Performer::new(&inst(), PerformerSettings { mode, ..Default::default() });
+            let mut out = EventBuf::default();
+            let bend = InputEvent::PitchBend { channel: 3, value: 0.5 };
+            let other = InputEvent::PitchBend { channel: 4, value: 0.25 };
+            let reset = InputEvent::Cc { channel: 3, cc: 121, value: 0. };
+            p.handle_batch(&[bend, other, reset], &mut out);
+            assert_eq!(p.channel_bend[3], 0.);
+            assert_eq!(p.channel_bend[4], if mode == InputMode::Keyboard { 0. } else { 0.25 });
+            p.handle_batch(&[reset, bend], &mut out);
+            assert_eq!(p.channel_bend[3], 0.5);
+        }
+    }
+
+    #[test]
+    fn reset_member_bend_keeps_mpe_master_and_note_tuning() {
+        let set = PerformerSettings { mode: InputMode::Mpe, ..Default::default() };
+        let mut p = Performer::new(&inst(), set);
+        let mut out = EventBuf::default();
+        on(&mut p, 3, 57, &mut out);
+        for channel in [0, 3] {
+            p.handle(InputEvent::PitchBend { channel, value: 0.125 }, &mut out);
+        }
+        p.handle(
+            InputEvent::NoteTuning { channel: 3, key: 57, voice_id: None, semitones: 0.5 },
+            &mut out,
+        );
+        out.clear();
+        p.handle(InputEvent::Cc { channel: 3, cc: 121, value: 0. }, &mut out);
+        assert!(
+            out.as_slice()
+                .iter()
+                .any(|e| matches!(e, PerformanceEvent::Bend { semitones: 6.5, .. }))
+        );
     }
 
     #[test]

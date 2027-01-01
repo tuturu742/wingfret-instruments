@@ -4,6 +4,13 @@ What is still to do, most useful first within each part. `docs/implementation-pl
 milestones were built. Last updated 2026-12-26 with the owner's acceptance criteria,
 version 0.1.0, no release tag.
 
+## MIDI controllers · 2027-01-01
+
+Guitars and Bass map the MIDI wheel centre exactly to zero. CC 121 lifts the shared
+sustain pedal and clears palm and vibrato controller overrides. It centres the
+keyboard wheel or the addressed guitar or MPE channel, preserving per-note tuning,
+held keys and panel settings.
+
 ## Editor fixes · 2027-01-01
 
 The factory menu follows the selected instrument and derives its label from the sound
