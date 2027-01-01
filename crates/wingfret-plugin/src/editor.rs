@@ -7,6 +7,7 @@
 //! and the nut. The left-handed view mirrors the whole drawing.
 
 use crate::art::{self, Outline};
+use crate::params::effective_position;
 use crate::params::{CabParam, InputModeParam, SelectorParam, StrumModeParam, WingfretParams};
 use crate::presets::Preset;
 use crate::shared::{Shared, Snapshot};
@@ -170,14 +171,6 @@ fn pickup_positions(count: usize) -> &'static [(SelectorParam, &'static str)] {
             (MiddleNeck, "Middle + Neck"),
             (Neck, "Neck"),
         ],
-    }
-}
-
-fn effective_position(count: usize, value: SelectorParam) -> SelectorParam {
-    use SelectorParam::*;
-    match (count, value) {
-        (2, BridgeMiddle | MiddleNeck) => Middle,
-        _ => value,
     }
 }
 
@@ -707,7 +700,8 @@ impl NiceEguiApp for Editor {
                         .iter()
                         .filter(|pr| pr.instrument.eq_ignore_ascii_case(self.instruments[index]))
                 };
-                let active = available().find(|pr| pr.matches_sound(p, self.instruments));
+                let active =
+                    available().find(|pr| pr.matches_sound(p, self.instruments, &self.inst));
                 egui::ComboBox::from_id_salt(("preset", index))
                     .selected_text(active.map_or("Preset · Custom", |pr| pr.name.as_str()))
                     .width(185.)

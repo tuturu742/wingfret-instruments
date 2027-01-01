@@ -17,7 +17,7 @@
 
 use crate::params::{
     AmpVoicingParam, CabParam, PatternParam, PluckingParam, SelectorParam, StringsParam,
-    StrumModeParam, VoicingParam, WingfretParams,
+    StrumModeParam, VoicingParam, WingfretParams, effective_position,
 };
 use nice_plug::plugin::ParamValue;
 use nice_plug::prelude::{
@@ -26,6 +26,7 @@ use nice_plug::prelude::{
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
+use wingfret_instrument::{InstrumentDef, PickupKind};
 
 /// Every factory preset file.
 pub const FACTORY: &[&str] = &[
@@ -135,28 +136,68 @@ fn enum_by_id<T: Enum>(id: &str) -> Option<T> {
     T::ids()?.iter().position(|i| *i == id).map(T::from_index)
 }
 
+fn magnetic_count(inst: &InstrumentDef) -> usize {
+    inst.pickups.iter().filter(|pu| pu.kind != PickupKind::Piezo).count()
+}
+
 /// Where a preset's values go: the host's parameters, or a saved state.
 trait Sink {
     fn float(&mut self, param: &FloatParam, v: f32);
     fn int(&mut self, param: &IntParam, v: i32);
     fn boolean(&mut self, param: &BoolParam, v: bool);
     fn choice<T: Enum + PartialEq + 'static>(&mut self, param: &EnumParam<T>, v: T);
+
+    // Applying or saving a preset always writes the entire host parameter set.
+    fn pickups(&mut self, p: &WingfretParams, v: SelectorParam) {
+        self.choice(&p.pickup, v);
+        self.pickup_controls(p, None);
+    }
+    fn pickup_controls(&mut self, p: &WingfretParams, inst: Option<&InstrumentDef>) {
+        let count = inst.map_or(3, magnetic_count);
+        let split =
+            inst.is_none_or(|i| i.pickups.iter().any(|pu| pu.kind == PickupKind::Humbucker));
+        for (level, shift) in [
+            (&p.pu_bridge_level, &p.pu_bridge_shift),
+            (&p.pu_neck_level, &p.pu_neck_shift),
+            (&p.pu_middle_level, &p.pu_middle_shift),
+        ]
+        .into_iter()
+        .take(count)
+        {
+            self.float(level, level.default_plain_value());
+            self.float(shift, shift.default_plain_value());
+        }
+        if split {
+            self.boolean(&p.coil_split, p.coil_split.default_plain_value());
+        }
+    }
 }
 
 /// Compare only the controls this preset writes. Ignore transient host modulation.
-struct Matches(bool);
-impl Sink for Matches {
+struct Matches<'a> {
+    equal: bool,
+    instrument: &'a InstrumentDef,
+}
+impl Sink for Matches<'_> {
+    fn pickups(&mut self, p: &WingfretParams, v: SelectorParam) {
+        let count = magnetic_count(self.instrument);
+        if count > 1 {
+            self.equal &= effective_position(count, p.pickup.unmodulated_plain_value())
+                == effective_position(count, v);
+        }
+        self.pickup_controls(p, Some(self.instrument));
+    }
     fn float(&mut self, p: &FloatParam, v: f32) {
-        self.0 &= (p.unmodulated_normalized_value() - p.preview_normalized(v)).abs() < 1e-5;
+        self.equal &= (p.unmodulated_normalized_value() - p.preview_normalized(v)).abs() < 1e-5;
     }
     fn int(&mut self, p: &IntParam, v: i32) {
-        self.0 &= p.unmodulated_plain_value() == v;
+        self.equal &= p.unmodulated_plain_value() == v;
     }
     fn boolean(&mut self, p: &BoolParam, v: bool) {
-        self.0 &= p.unmodulated_plain_value() == v;
+        self.equal &= p.unmodulated_plain_value() == v;
     }
     fn choice<T: Enum + PartialEq + 'static>(&mut self, p: &EnumParam<T>, v: T) {
-        self.0 &= p.unmodulated_plain_value() == v;
+        self.equal &= p.unmodulated_plain_value() == v;
     }
 }
 
@@ -218,10 +259,15 @@ impl Sink for State {
 }
 
 impl Preset {
-    pub fn matches_sound(&self, p: &WingfretParams, instruments: &[&str]) -> bool {
-        let mut matched = Matches(true);
+    pub fn matches_sound(
+        &self,
+        p: &WingfretParams,
+        instruments: &[&str],
+        instrument: &InstrumentDef,
+    ) -> bool {
+        let mut matched = Matches { equal: true, instrument };
         self.visit(p, instruments, &mut matched);
-        matched.0
+        matched.equal
     }
 
     /// Every enum value names a known variant.
@@ -281,12 +327,6 @@ impl Preset {
         let v = &self.values;
         // Sound controls without a TOML override still belong to the preset.
         for param in [
-            &p.pu_bridge_level,
-            &p.pu_middle_level,
-            &p.pu_neck_level,
-            &p.pu_bridge_shift,
-            &p.pu_middle_shift,
-            &p.pu_neck_shift,
             &p.release_mute,
             &p.damping,
             &p.pitch_glide,
@@ -304,12 +344,13 @@ impl Preset {
                 float(to, param, None);
             }
         }
-        for param in [&p.coil_split, &p.idle_mute] {
-            to.boolean(param, param.default_plain_value());
-        }
+        to.boolean(&p.idle_mute, p.idle_mute.default_plain_value());
         to.choice(&p.strum_direction, p.strum_direction.default_plain_value());
         to.int(&p.strum_up_strings, p.strum_up_strings.default_plain_value());
-        choice(to, &p.pickup, &v.pickup);
+        to.pickups(
+            p,
+            v.pickup.as_deref().and_then(enum_by_id).unwrap_or(p.pickup.default_plain_value()),
+        );
         float(to, &p.pick_position, v.pick_position);
         float(to, &p.pick_hardness, v.pick_hardness);
         choice(to, &p.plucking, &v.plucking);
@@ -372,19 +413,59 @@ mod tests {
     use crate::params::EntryDefaults;
 
     #[test]
+    fn label_compares_only_effective_pickup_controls() {
+        use SelectorParam::*;
+        let d = EntryDefaults::GUITARS;
+        let mut p = WingfretParams::new(&d);
+        let mut preset = parse(include_str!("../../../presets/wren-clean-di.toml")).unwrap();
+        preset.values.pickup = Some("middle".into());
+        let dual = crate::parse_builtin(crate::LINNET_TOML);
+        let single = crate::parse_builtin(crate::SEROTINE_TOML);
+        let triple = crate::parse_builtin(crate::SWIFT_TOML);
+        let humbucker = crate::parse_builtin(crate::WREN_TOML);
+        for position in [BridgeMiddle, MiddleNeck] {
+            p.pickup = EnumParam::new("Pickup", position);
+            assert!(preset.matches_sound(&p, d.instruments, &dual));
+            assert!(!preset.matches_sound(&p, d.instruments, &triple));
+        }
+        p.pickup = EnumParam::new("Pickup", Neck);
+        assert!(!preset.matches_sound(&p, d.instruments, &dual));
+        assert!(preset.matches_sound(&p, d.instruments, &single));
+        p.pickup = EnumParam::new("Pickup", Middle);
+        assert!(preset.matches_sound(&p, d.instruments, &humbucker));
+        for (inst, middle, neck, split) in [
+            (&single, false, false, false),
+            (&dual, false, true, false),
+            (&triple, true, true, false),
+            (&humbucker, false, true, true),
+        ] {
+            let ids = p.param_map().into_iter().map(|(id, ptr, _)| (ptr, id)).collect();
+            let mut state = State { ids, params: BTreeMap::new() };
+            state.pickup_controls(&p, Some(inst));
+            for suffix in ["level", "shift"] {
+                assert!(state.params.contains_key(&format!("pu_bridge_{suffix}")));
+                assert_eq!(state.params.contains_key(&format!("pu_middle_{suffix}")), middle);
+                assert_eq!(state.params.contains_key(&format!("pu_neck_{suffix}")), neck);
+            }
+            assert_eq!(state.params.contains_key("coil_split"), split);
+        }
+    }
+
+    #[test]
     fn sound_label_tracks_model_and_sound_values() {
         let d = EntryDefaults::GUITARS;
         let params = WingfretParams::new(&d);
+        let inst = crate::parse_builtin(crate::WREN_TOML);
         let mut clean = parse(include_str!("../../../presets/wren-clean-di.toml")).unwrap();
-        assert!(clean.matches_sound(&params, d.instruments));
+        assert!(clean.matches_sound(&params, d.instruments, &inst));
         clean.instrument = "Linnet".into();
-        assert!(!clean.matches_sound(&params, d.instruments));
+        assert!(!clean.matches_sound(&params, d.instruments, &inst));
         clean.instrument = "Wren".into();
         clean.values.pickup = Some("neck".into());
-        assert!(!clean.matches_sound(&params, d.instruments));
+        assert!(!clean.matches_sound(&params, d.instruments, &inst));
         clean.values.pickup = None;
         clean.values.pick_position = Some(120.);
-        assert!(!clean.matches_sound(&params, d.instruments));
+        assert!(!clean.matches_sound(&params, d.instruments, &inst));
     }
 
     #[test]
