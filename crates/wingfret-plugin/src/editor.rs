@@ -7,7 +7,7 @@
 //! and the nut. The left-handed view mirrors the whole drawing.
 
 use crate::art::{self, Outline};
-use crate::params::{CabParam, InputModeParam, StrumModeParam, WingfretParams};
+use crate::params::{CabParam, InputModeParam, SelectorParam, StrumModeParam, WingfretParams};
 use crate::presets::Preset;
 use crate::shared::{Shared, Snapshot};
 use crate::state::{Cause, Refused, STANDARD, SavedState};
@@ -65,8 +65,6 @@ pub struct Editor {
     ir_sets: u32,
     presets: Vec<Preset>,
     instruments: &'static [&'static str],
-    /// Last preset chosen in this window (presets are not stored: the parameters are).
-    preset: Option<usize>,
     logo: Option<egui::TextureHandle>,
     tab: Tab,
     /// Click-to-play: the press still held down (sequence numbers live on `Shared`).
@@ -157,6 +155,97 @@ fn choice_box<P: Param>(ui: &mut egui::Ui, setter: &ParamSetter, id: &str, p: &P
                 }
             }
         });
+}
+
+// Keep the host enum stable. For two pickups all three interior values sound both.
+fn pickup_positions(count: usize) -> &'static [(SelectorParam, &'static str)] {
+    use SelectorParam::*;
+    match count {
+        0 | 1 => &[],
+        2 => &[(Bridge, "Bridge"), (Middle, "Both"), (Neck, "Neck")],
+        _ => &[
+            (Bridge, "Bridge"),
+            (BridgeMiddle, "Bridge + Middle"),
+            (Middle, "Middle"),
+            (MiddleNeck, "Middle + Neck"),
+            (Neck, "Neck"),
+        ],
+    }
+}
+
+fn effective_position(count: usize, value: SelectorParam) -> SelectorParam {
+    use SelectorParam::*;
+    match (count, value) {
+        (2, BridgeMiddle | MiddleNeck) => Middle,
+        _ => value,
+    }
+}
+
+fn pickups(
+    ui: &mut egui::Ui,
+    setter: &ParamSetter,
+    n: &mut usize,
+    p: &WingfretParams,
+    inst: &InstrumentDef,
+) {
+    let mut magnetic = inst.pickups.iter().filter(|pu| pu.kind != PickupKind::Piezo);
+    let Some(first) = magnetic.next() else { return };
+    let count = 1 + magnetic.count();
+    ui.label("Pickup");
+    if count == 1 {
+        ui.label(&first.name);
+    } else {
+        let now = effective_position(count, p.pickup.value());
+        let positions = pickup_positions(count);
+        let label = positions.iter().find(|(v, _)| *v == now).unwrap().1;
+        egui::ComboBox::from_id_salt(("pickup", count))
+            .selected_text(label)
+            .width(CHOICE_W)
+            .show_ui(ui, |ui| {
+                for &(v, name) in positions {
+                    if ui.selectable_label(now == v, name).clicked() {
+                        setter.begin_set_parameter(&p.pickup);
+                        setter.set_parameter(&p.pickup, v);
+                        setter.end_set_parameter(&p.pickup);
+                    }
+                }
+            });
+    }
+    next_cell(ui, n);
+    slider(
+        ui,
+        setter,
+        n,
+        if count == 1 { "Pickup level" } else { "Bridge level" },
+        &p.pu_bridge_level,
+    );
+    if count >= 3 {
+        slider(ui, setter, n, "Middle level", &p.pu_middle_level);
+    }
+    if count >= 2 {
+        slider(ui, setter, n, "Neck level", &p.pu_neck_level);
+    }
+    while !(*n).is_multiple_of(PER_ROW) {
+        skip(ui, n);
+    }
+    if inst.pickups.iter().any(|pu| pu.kind == PickupKind::Humbucker) {
+        choice(ui, setter, n, "Coil split", &p.coil_split);
+    } else {
+        skip(ui, n);
+    }
+    slider(
+        ui,
+        setter,
+        n,
+        if count == 1 { "Pickup shift" } else { "Bridge shift" },
+        &p.pu_bridge_shift,
+    );
+    if count >= 3 {
+        slider(ui, setter, n, "Middle shift", &p.pu_middle_shift);
+    }
+    if count >= 2 {
+        slider(ui, setter, n, "Neck shift", &p.pu_neck_shift);
+    }
 }
 
 /// The logo for the header, drawn by `design/tools/make_logo.py` (RGBA, 2x for HiDPI).
@@ -526,7 +615,6 @@ impl Editor {
             ir_sets,
             presets,
             instruments,
-            preset: None,
             logo: None,
             tab: Tab::Play,
             audition_down: None,
@@ -572,6 +660,7 @@ impl NiceEguiApp for Editor {
             self.inst = loaded.def;
             self.warnings = loaded.warnings;
             self.tuning = tuning_view(p, self.instruments[index], self.instrument_files[index]);
+            self.refusal = None;
             self.selection = selection;
             self.semitones = SemitoneMemory::default();
         }
@@ -613,25 +702,28 @@ impl NiceEguiApp for Editor {
                     .err()
                     .map(|why| refusal_line(&why, &self.inst));
                 }
-                let shown = self
-                    .preset
-                    .and_then(|i| self.presets.get(i))
-                    .map_or("Preset...", |p| p.name.as_str());
-                let mut chosen = None;
-                egui::ComboBox::from_id_salt("preset").selected_text(shown).width(170.0).show_ui(
-                    ui,
-                    |ui| {
-                        for (i, pr) in self.presets.iter().enumerate() {
-                            if ui.selectable_label(self.preset == Some(i), &pr.name).clicked() {
-                                chosen = Some(i);
+                let available = || {
+                    self.presets
+                        .iter()
+                        .filter(|pr| pr.instrument.eq_ignore_ascii_case(self.instruments[index]))
+                };
+                let active = available().find(|pr| pr.matches_sound(p, self.instruments));
+                egui::ComboBox::from_id_salt(("preset", index))
+                    .selected_text(active.map_or("Preset · Custom", |pr| pr.name.as_str()))
+                    .width(185.)
+                    .show_ui(ui, |ui| {
+                        for pr in available() {
+                            if ui
+                                .selectable_label(
+                                    active.is_some_and(|a| a.name == pr.name),
+                                    &pr.name,
+                                )
+                                .clicked()
+                            {
+                                pr.apply(p, &setter, self.instruments);
                             }
                         }
-                    },
-                );
-                if let Some(i) = chosen {
-                    self.presets[i].apply(p, &setter, self.instruments);
-                    self.preset = Some(i);
-                }
+                    });
                 if !self.warnings.is_empty() {
                     ui.colored_label(
                         col::ACCENT,
@@ -659,7 +751,7 @@ impl NiceEguiApp for Editor {
             let mut edits: Vec<(usize, i8)> = Vec::new();
             let mut back_to_preset = false;
             ui.horizontal_wrapped(|ui| {
-                ui.label("Semitones per string");
+                ui.label("Semitones per string · drag or type");
                 for (string, &note) in notes.iter().enumerate() {
                     let stored = offsets.get(string).copied().unwrap_or(0);
                     let mut semitones = self.semitones.seed(string, stored);
@@ -783,17 +875,11 @@ impl NiceEguiApp for Editor {
                         slider(ui, &setter, n, "Pick position", &p.pick_position);
                         slider(ui, &setter, n, "Pick hardness", &p.pick_hardness);
                         choice(ui, &setter, n, "String model", &p.string_model);
-                        choice(ui, &setter, n, "Pickup", &p.pickup);
-                        choice(ui, &setter, n, "Coil split", &p.coil_split);
                         slider(ui, &setter, n, "Piezo mix", &p.piezo_mix);
                         choice(ui, &setter, n, "Fretless", &p.fretless);
-                        slider(ui, &setter, n, "Bridge level", &p.pu_bridge_level);
-                        slider(ui, &setter, n, "Middle level", &p.pu_middle_level);
-                        slider(ui, &setter, n, "Neck level", &p.pu_neck_level);
                         choice(ui, &setter, n, "Strings", &p.string_set);
-                        slider(ui, &setter, n, "Bridge shift", &p.pu_bridge_shift);
-                        slider(ui, &setter, n, "Middle shift", &p.pu_middle_shift);
-                        slider(ui, &setter, n, "Neck shift", &p.pu_neck_shift);
+                        skip(ui, n);
+                        pickups(ui, &setter, n, p, &self.inst);
                     }
                     Tab::Strummer => {
                         choice(ui, &setter, n, "Mode", &p.strum_mode);
@@ -1329,6 +1415,26 @@ fn mirror(shape: &mut Shape, axis2: f32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn selector_labels_cover_the_distinct_magnetic_positions() {
+        use super::{SelectorParam::*, effective_position, pickup_positions};
+        assert!(pickup_positions(0).is_empty());
+        assert!(pickup_positions(1).is_empty());
+        assert_eq!(pickup_positions(2), &[(Bridge, "Bridge"), (Middle, "Both"), (Neck, "Neck")]);
+        assert_eq!(pickup_positions(3).len(), 5);
+        for value in [Bridge, BridgeMiddle, Middle, MiddleNeck, Neck] {
+            assert_eq!(effective_position(3, value), value);
+            let dual = effective_position(2, value);
+            assert_eq!(
+                dual,
+                match value {
+                    Bridge | Neck => value,
+                    _ => Middle,
+                }
+            );
+        }
+    }
+
     #[test]
     fn noctule_pickups_clear_the_board_and_each_other_at_full_shift() {
         let inst = wingfret_instrument::parse(crate::NOCTULE_TOML).unwrap().def;
