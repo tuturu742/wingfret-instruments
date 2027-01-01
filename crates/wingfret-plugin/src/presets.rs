@@ -143,6 +143,23 @@ trait Sink {
     fn choice<T: Enum + PartialEq + 'static>(&mut self, param: &EnumParam<T>, v: T);
 }
 
+/// Compare only the controls this preset writes. Ignore transient host modulation.
+struct Matches(bool);
+impl Sink for Matches {
+    fn float(&mut self, p: &FloatParam, v: f32) {
+        self.0 &= (p.unmodulated_normalized_value() - p.preview_normalized(v)).abs() < 1e-5;
+    }
+    fn int(&mut self, p: &IntParam, v: i32) {
+        self.0 &= p.unmodulated_plain_value() == v;
+    }
+    fn boolean(&mut self, p: &BoolParam, v: bool) {
+        self.0 &= p.unmodulated_plain_value() == v;
+    }
+    fn choice<T: Enum + PartialEq + 'static>(&mut self, p: &EnumParam<T>, v: T) {
+        self.0 &= p.unmodulated_plain_value() == v;
+    }
+}
+
 struct Host<'a, 'b>(&'a ParamSetter<'b>);
 
 impl Host<'_, '_> {
@@ -201,6 +218,12 @@ impl Sink for State {
 }
 
 impl Preset {
+    pub fn matches_sound(&self, p: &WingfretParams, instruments: &[&str]) -> bool {
+        let mut matched = Matches(true);
+        self.visit(p, instruments, &mut matched);
+        matched.0
+    }
+
     /// Every enum value names a known variant.
     pub fn check(&self) -> Result<(), String> {
         let v = &self.values;
@@ -347,6 +370,22 @@ impl Preset {
 mod tests {
     use super::*;
     use crate::params::EntryDefaults;
+
+    #[test]
+    fn sound_label_tracks_model_and_sound_values() {
+        let d = EntryDefaults::GUITARS;
+        let params = WingfretParams::new(&d);
+        let mut clean = parse(include_str!("../../../presets/wren-clean-di.toml")).unwrap();
+        assert!(clean.matches_sound(&params, d.instruments));
+        clean.instrument = "Linnet".into();
+        assert!(!clean.matches_sound(&params, d.instruments));
+        clean.instrument = "Wren".into();
+        clean.values.pickup = Some("neck".into());
+        assert!(!clean.matches_sound(&params, d.instruments));
+        clean.values.pickup = None;
+        clean.values.pick_position = Some(120.);
+        assert!(!clean.matches_sound(&params, d.instruments));
+    }
 
     #[test]
     fn factory_presets_are_valid() {

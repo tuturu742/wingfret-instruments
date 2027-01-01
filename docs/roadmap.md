@@ -4,6 +4,13 @@ What is still to do, most useful first within each part. `docs/implementation-pl
 milestones were built. Last updated 2026-12-26 with the owner's acceptance criteria,
 version 0.1.0, no release tag.
 
+## Editor fixes · 2027-01-01
+
+The factory menu follows the selected instrument and derives its label from the sound
+parameters, including after recall. The Sound tab follows the magnetic pickup layout.
+Host parameter IDs and selector values stay unchanged. The tuning row now explains
+how to edit a string.
+
 ## 0. Acceptance criteria
 
 Set out by the owner on 2026-12-26 and confirmed to the team the same day. Every part below

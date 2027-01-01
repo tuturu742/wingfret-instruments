@@ -126,7 +126,11 @@ CI builds both bundles and runs [clap-validator](https://github.com/free-audio/c
   Waveguide (default): light on CPU, with bridge coupling and sympathetic ringing. Modal: every
   partial tuned and damped exactly, about four times the CPU, no sympathetic ringing yet. The two
   agree in level, decay and brightness within about 2 dB.
-- **Presets:** the Preset menu in the window header loads a factory sound (instrument, pickups, plucking,
+- **Pickups:** the Sound tab shows the magnetic pickups on the selected instrument.
+  Dual pickups have Bridge, Both and Neck positions. The three centre host automation
+  values all play Both on these instruments. Serotine has one fixed split coil.
+- **Presets:** choose an instrument first. The header lists its factory sounds and displays
+  Custom when none match. Tuning is independent. A preset sets the sound (pickups, plucking,
   strummer, amp and cabinet). Sound controls omitted from the preset return to their defaults,
   including per-string levels, damping and detune. Input settings, capo, string model and view
   preferences stay as set. Presets are plain TOML files in `presets/`.
