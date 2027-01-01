@@ -111,7 +111,11 @@ pub fn span(o: &Outline, x: f32) -> Option<(f32, f32)> {
         a = b;
     }
     ys.sort_by(f32::total_cmp);
-    ys.chunks_exact(2).map(|p| (p[0], p[1])).max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+    ys.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| (p[0], p[1]))
+        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
 }
 
 pub fn post(sh: &mut Vec<Shape>, at: Pos2, r: f32) {
