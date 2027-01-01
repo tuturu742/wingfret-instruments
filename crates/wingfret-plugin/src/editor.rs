@@ -720,7 +720,7 @@ impl NiceEguiApp for Editor {
                 ui.add_space(14.);
                 ui.label("Preset");
                 egui::ComboBox::from_id_salt(("preset", index))
-                    .selected_text(active.map_or("Preset · Custom", |pr| pr.name.as_str()))
+                    .selected_text(active.map_or("Custom", |pr| pr.name.as_str()))
                     .width(185.)
                     .show_ui(ui, |ui| {
                         for pr in available() {
