@@ -8,6 +8,8 @@ version 0.1.0, no release tag.
 
 The factory menu follows the selected instrument and derives its label from the sound
 parameters, including after recall. The Sound tab follows the magnetic pickup layout.
+The label treats all three centre positions as Both on dual-pickup models and ignores
+controls for absent pickups and unavailable coil splits.
 Host parameter IDs and selector values stay unchanged. The tuning row now explains
 how to edit a string.
 

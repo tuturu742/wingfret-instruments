@@ -111,6 +111,14 @@ pub enum SelectorParam {
     Neck,
 }
 
+pub(crate) fn effective_position(count: usize, value: SelectorParam) -> SelectorParam {
+    use SelectorParam::*;
+    match (count, value) {
+        (2, BridgeMiddle | MiddleNeck) => Middle,
+        _ => value,
+    }
+}
+
 #[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArticulationParam {
     #[id = "normal"]
