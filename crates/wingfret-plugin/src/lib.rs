@@ -269,7 +269,16 @@ fn to_input(ev: &NoteEvent<()>) -> Option<InputEvent> {
             }
         }
         NoteEvent::MidiPitchBend { channel, value, .. } => {
-            InputEvent::PitchBend { channel, value: (value - 0.5) * 2.0 }
+            // MIDI centre is 8192 of 16383. Hosts may also send exactly 0.5.
+            let raw = value.clamp(0., 1.) * 16383. - 8192.;
+            let value = if !value.is_finite() || raw.abs() <= 0.5 {
+                0.
+            } else if raw < 0. {
+                raw / 8192.
+            } else {
+                raw / 8191.
+            };
+            InputEvent::PitchBend { channel, value }
         }
         NoteEvent::MidiChannelPressure { channel, pressure, .. } => {
             InputEvent::ChannelPressure { channel, value: pressure }
@@ -664,6 +673,17 @@ mod tests {
                 + wingfret_perform::Articulation::KEYSWITCHES.len() as f32
                 + 4.0;
             assert!(top <= lowest, "{name}: keyswitches reach {top}, lowest note {lowest}");
+        }
+    }
+
+    #[test]
+    fn pitch_wheel_maps_midi_center_and_both_limits_exactly() {
+        for (lo, hi, expected) in [(0, 0, -1.), (0, 64, 0.), (127, 127, 1.)] {
+            let event = NoteEvent::from_midi(0, &[0xe3, lo, hi]).unwrap();
+            let Some(InputEvent::PitchBend { channel: 3, value }) = to_input(&event) else {
+                panic!()
+            };
+            assert_eq!(value, expected);
         }
     }
 
