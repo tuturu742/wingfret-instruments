@@ -13,6 +13,10 @@ held keys and panel settings.
 
 ## Editor fixes · 2027-01-01
 
+Electric instruments now show individual wood finishes, edge binding, tuners,
+pickup poles and bridge saddles. Previous and next buttons step through the
+family, and the tuning and preset menus have separate labels.
+
 The factory menu follows the selected instrument and derives its label from the sound
 parameters, including after recall. The Sound tab follows the magnetic pickup layout.
 The label treats all three centre positions as Both on dual-pickup models and ignores
